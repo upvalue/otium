@@ -63,3 +63,39 @@ def json_controls(t):
     data = json.loads(result.stdout)
     t.check(data['message'] == 'a\x1bb\x00c', data)
     t.check(data['path'] == 'p\x01q', data)
+
+
+@test('diagnostic paths')
+def paths(t):
+    """Runtime error paths drop . and .. and are shown relative to the current
+    directory, however the program was named."""
+    expected = (ROOT / 'tests/diagnostics/output/arity.txt').read_text()
+    for path in ['./tests/../tests/diagnostics/output/./arity.ot',
+                 str(ROOT / 'tests/diagnostics/output/arity.ot')]:
+        result = t.run(t.command(path))
+        t.check(result.stderr == expected, path, f'--- actual\n{result.stderr}')
+
+
+@test('diagnostic report')
+def report(t):
+    """report tidies the runtime's paths, turns reached places into notes and
+    ranks candidate names; a span the runtime did not supply is left alone."""
+    path = t.scratch / 'report.ot'
+    path.write_text('''(require otium.diagnostics :as d)
+(display (d/report {:code "E0201" :message "unbound name `m/lenth`" :name "m/lenth"}
+                   {:span {:path "/nowhere/./a/../b.ot" :line 2 :column 3}
+                    :reached [nil {:path "x/./y/../z.ot" :line 4 :column 1}]
+                    :candidates ["length" "lenth" "lengths" "length" "lent" "tenth" "x"]}))
+(display (d/report {:message "plain" :span {:path "./kept/../as-is.ot" :line 1 :column 1}} nil))
+''')
+    result = t.expect(t.otium(path))
+    expected = '''error[E0201]: unbound name `m/lenth`
+ --> /nowhere/b.ot:2:3
+  |
+  = note: reached from x/z.ot:4:1
+  = help: did you mean `m/length` or `m/lengths` or `m/lent`?
+  = note: run `otium explain E0201` for details
+error: plain
+ --> ./kept/../as-is.ot:1:1
+'''
+    t.check(result.stdout == expected, f'--- actual\n{result.stdout}')

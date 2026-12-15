@@ -1,0 +1,4 @@
+(ns spelling)
+
+(def total 1)
+(def totals 2)

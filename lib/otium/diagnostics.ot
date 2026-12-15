@@ -156,6 +156,106 @@
           (buffer-push! out pad " = note: run `otium explain " code "` for details\n"))))
     (buffer->string out)))
 
+(def- (display-path path here)
+  ;; path without . and .. segments, relative to the directory here when it
+  ;; lies beneath it.
+  (let ((absolute (string-starts-with? path "/"))
+        (kept (reduce (fn (kept part)
+                        (cond
+                          ((or (equal? part "") (equal? part ".")) kept)
+                          ((and (equal? part "..") (pair? kept) (not (equal? (car kept) ".."))) (cdr kept))
+                          (else (cons part kept))))
+                      '()
+                      (string-split path "/")))
+        (out (str (if absolute
+                      "/"
+                      "")
+                  (string-join "/" (reverse kept))))
+        (h (if (and absolute here)
+               (string-length here)
+               0)))
+    (if (and (> h 1)
+             (> (string-length out) (+ h 1))
+             (string-starts-with? out here)
+             (equal? (substring out h (+ h 1)) "/"))
+        (substring out (+ h 1))
+        out)))
+
+(def- (edit-distance a b)
+  ;; Levenshtein distance between a and b, or 3 when they differ in length by
+  ;; more than two.
+  (let ((n (string-length a))
+        (m (string-length b)))
+    (if (> (abs (- n m)) 2)
+        3
+        (let ((row (for ((j :range (+ m 1)) (row :collect-array j)) => row)))
+          (dotimes (i n)
+            (let ((diagonal (row 0))
+                  (c (string-ref a i)))
+              (put! row 0 (+ i 1))
+              (dotimes (j m)
+                (let ((above (row (+ j 1))))
+                  (put! row
+                        (+ j 1)
+                        (min (+ above 1)
+                             (+ (row j) 1)
+                             (if (char=? c (string-ref b j))
+                                 diagonal
+                                 (+ diagonal 1))))
+                  (set! diagonal above)))))
+          (row m)))))
+
+(def- (suggestions name candidates)
+  ;; Up to three candidates within a small edit distance of name, sorted and
+  ;; qualified as name is, or nil.
+  (let ((slash (string-index name "/"))
+        (prefix (if (and slash (> slash 0))
+                    (substring name 0 (+ slash 1))
+                    ""))
+        (base (substring name (string-length prefix)))
+        (limit (if (< (string-length base) 5)
+                   1
+                   2))
+        (seen {})
+        (close (for ((c :in candidates)
+                     (close :collect c
+                            :when (and (not (equal? c base))
+                                       (not (get seen c))
+                                       (<= (string-length c) 255)
+                                       (<= (edit-distance base c) limit)
+                                       (begin
+                                         (put! seen c #t)
+                                         #t))))
+                 => close)))
+    (when (pair? close) (apply array (map (fn (c) (str prefix c)) (take 3 (sort (take 64 close))))))))
+
+(def (report d where)
+  "Runtime error d as rendered text. where is nil, or the runtime's record of
+where d happened: :span, :frames, :reached, the spans of the forms that loaded
+the failing file, and :candidates, names that might be meant for an unbound
+name. Its spans carry paths as recorded, which are shown tidied."
+  (when where
+    (let ((here (try
+                  (current-directory)
+                  (catch _ nil)))
+          (tidy! (fn (span)
+                   (when span (put! span :path (display-path (span :path) here)))
+                   span))
+          (frames (get where :frames))
+          (reached (get where :reached))
+          (candidates (get where :candidates)))
+      (put! d :span (tidy! (get where :span)))
+      (when frames
+        (for-each (fn (frame) (tidy! (frame :span))) frames)
+        (put! d :frames frames))
+      (when reached
+        (put! d
+              :notes (for ((span :in reached)
+                           (notes :collect-array (str "reached from " (location (tidy! span))) :when span))
+                       => notes)))
+      (when (and candidates (string? (get d :name))) (put! d :suggestions (suggestions (d :name) candidates)))))
+  (render d))
+
 (def (render-short d)
   "Diagnostic d on one line: PATH:LINE:COLUMN: SEVERITY[CODE]: MESSAGE."
   (let ((span (get d :span)))

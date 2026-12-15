@@ -1,0 +1,4 @@
+;; count here shadows the core count, and is suggested once.
+(def (count x) x)
+
+(coutn 1)

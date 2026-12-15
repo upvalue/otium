@@ -1,7 +1,6 @@
 #include "internal.h"
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 /* Error locations and reports. Errors record where they happened as source
  * ids and byte offsets, without touching the managed heap; ot_report_error
@@ -240,53 +239,6 @@ static const char* source_text(oti_report* r, uint32_t source, size_t* length) {
   return text;
 }
 
-/* Path without . and .. segments, relative to the current directory when it
- * lies beneath it. Owned, or NULL. */
-static char* display_path(const char* path) {
-  size_t n = strlen(path);
-  char* out = malloc(n + 2);
-  if (!out) return NULL;
-  bool absolute = path[0] == '/';
-  size_t used = 0, segments = 0;
-  size_t* starts = malloc((n / 2 + 2) * sizeof(size_t));
-  if (!starts) {
-    free(out);
-    return NULL;
-  }
-  if (absolute) out[used++] = '/';
-  for (size_t i = 0; i <= n;) {
-    size_t end = i;
-    while (end < n && path[end] != '/') end++;
-    size_t length = end - i;
-    if (!length || (length == 1 && path[i] == '.')) {
-    } else if (length == 2 && path[i] == '.' && path[i + 1] == '.' && segments &&
-               strncmp(out + starts[segments - 1], "..", 2)) {
-      used = starts[--segments];
-      if (used > (size_t)absolute) used--;
-    } else {
-      if (segments) out[used++] = '/';
-      starts[segments++] = used;
-      memcpy(out + used, path + i, length);
-      used += length;
-    }
-    i = end + 1;
-  }
-  out[used] = 0;
-  free(starts);
-#ifdef OTIUM_FREESTANDING
-  char* here = NULL;
-#else
-  char* here = absolute ? getcwd(NULL, 0) : NULL;
-#endif
-  if (here) {
-    size_t h = strlen(here);
-    if (h > 1 && used > h + 1 && !strncmp(out, here, h) && out[h] == '/')
-      memmove(out, out + h + 1, used - h);
-    free(here);
-  }
-  return out;
-}
-
 static bool push(ot_state* rt, ot_value v) {
   size_t n = rt->sp;
   if (!v || !oti_stack(rt, n + 1)) return false;
@@ -347,17 +299,15 @@ static bool push_span(oti_report* r, uint32_t source, size_t start, size_t end) 
       line++;
       line_start = i + 1;
     }
-  char* path = display_path(source_path(r, source));
   size_t table = rt->sp;
   size_t first = characters(text, 0, start);
-  bool ok =
-      path && push(rt, oti_table_new(rt)) && push_text(rt, path) && put(rt, table, ":path") &&
-      push(rt, ot_int((intptr_t)line)) && put(rt, table, ":line") &&
-      push(rt, ot_int((intptr_t)characters(text, line_start, start) + 1)) &&
-      put(rt, table, ":column") && push(rt, ot_int((intptr_t)first)) && put(rt, table, ":start") &&
-      push(rt, ot_int((intptr_t)(first + characters(text, start, end)))) && put(rt, table, ":end");
-  free(path);
-  return ok;
+  return push(rt, oti_table_new(rt)) && push_text(rt, source_path(r, source)) &&
+         put(rt, table, ":path") && push(rt, ot_int((intptr_t)line)) && put(rt, table, ":line") &&
+         push(rt, ot_int((intptr_t)characters(text, line_start, start) + 1)) &&
+         put(rt, table, ":column") && push(rt, ot_int((intptr_t)first)) &&
+         put(rt, table, ":start") &&
+         push(rt, ot_int((intptr_t)(first + characters(text, start, end)))) &&
+         put(rt, table, ":end");
 }
 
 static bool boundary(char c) {
@@ -381,69 +331,29 @@ static size_t token_in_form(oti_report* r, uint32_t source, size_t start, const 
   return SIZE_MAX;
 }
 
-static size_t edit_distance(const char* a, const char* b) {
-  size_t n = strlen(a), m = strlen(b);
-  if ((n > m ? n - m : m - n) > 2 || m > 255) return 3;
-  size_t row[256];
-  for (size_t j = 0; j <= m; j++) row[j] = j;
-  for (size_t i = 1; i <= n; i++) {
-    size_t diagonal = row[0];
-    row[0] = i;
-    for (size_t j = 1; j <= m; j++) {
-      size_t above = row[j], best = above + 1;
-      if (row[j - 1] + 1 < best) best = row[j - 1] + 1;
-      if (diagonal + (a[i - 1] != b[j - 1]) < best) best = diagonal + (a[i - 1] != b[j - 1]);
-      row[j] = best;
-      diagonal = above;
-    }
-  }
-  return row[m];
-}
-
-static int compare_suggestions(const void* a, const void* b) {
-  return strcmp(*(const char* const*)a, *(const char* const*)b);
-}
-
-/* Push an array of up to three close spellings of the name of e among the
- * globals visible in its namespace, qualified as it is, or nil. */
-static bool push_suggestions(ot_state* rt, const oti_error_record* e) {
-  const char* close[64];
-  const char *name = e->name + e->qualifier, *prefix = e->name;
-  uint32_t space = e->space;
-  size_t count = 0, limit = strlen(name) < 5 ? 1 : 2;
-  for (size_t i = 0; i < rt->global_count && count < 64; i++) {
+/* Push an array of the names visible from the namespace of e that are close
+ * enough in length to the unbound name of e for otium.diagnostics to suggest. */
+static bool push_candidates(ot_state* rt, const oti_error_record* e) {
+  size_t n = strlen(e->name + e->qualifier), limit = n < 5 ? 1 : 2, base = rt->sp;
+  for (size_t i = 0; i < rt->global_count; i++) {
     const oti_global_info* info = &rt->global_info[i];
-    if ((info->space != space && (info->space != 0 || info->is_private || e->qualifier)) ||
-        oti_unbound(oti_global_value(rt, (uint32_t)i)) || !strcmp(info->name, name) ||
-        edit_distance(name, info->name) > limit)
+    if ((info->space != e->space && (info->space != 0 || info->is_private || e->qualifier)) ||
+        (info->length > n ? info->length - n : n - info->length) > limit ||
+        oti_unbound(oti_global_value(rt, (uint32_t)i)))
       continue;
-    bool seen = false;
-    for (size_t j = 0; j < count && !seen; j++) seen = !strcmp(close[j], info->name);
-    if (!seen) close[count++] = info->name;
-  }
-  if (!count) return push(rt, OT_NIL);
-  qsort(close, count, sizeof(close[0]), compare_suggestions);
-  size_t base = rt->sp;
-  for (size_t i = 0; i < count && i < 3; i++) {
-    size_t n = e->qualifier + strlen(close[i]);
-    char* text = malloc(n + 1);
-    if (!text) return false;
-    memcpy(text, prefix, e->qualifier);
-    memcpy(text + e->qualifier, close[i], n - e->qualifier + 1);
-    bool ok = push_text(rt, text);
-    free(text);
-    if (!ok) return false;
+    if (!push_text(rt, info->name)) return false;
   }
   return push_array(rt, base);
 }
 
-/* Add :span, :frames, :notes and :suggestions to the diagnostic in slot d,
- * from where e happened. */
+/* Push where e happened, for otium.diagnostics/report: a table of :span,
+ * :frames, :reached and :candidates, or nil when the diagnostic in slot d
+ * already has a span. */
 static bool locate(oti_report* r, const oti_error_record* e, size_t d) {
   ot_state* rt = r->rt;
   ot_value existing = field_get(rt, d, ":span");
   if (!existing) return false;
-  if (existing != OT_NIL) return true;
+  if (existing != OT_NIL) return push(rt, OT_NIL);
   /* The condition keeps the code once handlers have seen the error. */
   char code[sizeof(e->code)] = "";
   ot_value code_value = field_get(rt, d, ":code");
@@ -456,21 +366,22 @@ static bool locate(oti_report* r, const oti_error_record* e, size_t d) {
       code[n] = 0;
     }
   }
-  bool ok = true;
+  size_t w = rt->sp;
+  bool ok = push(rt, oti_table_new(rt));
   const oti_error_place* inner = e->frame_count ? &e->frames[0] : NULL;
   oti_error_place at = {e->source, (uint32_t)e->offset, NULL};
   if (!inner && e->located) inner = &at;
   size_t token = SIZE_MAX;
   if (e->name && !strcmp(code, "E0201")) {
-    ok = push_suggestions(rt, e) && put(rt, d, ":suggestions");
+    ok = ok && push_candidates(rt, e) && put(rt, w, ":candidates");
     if (inner) token = token_in_form(r, inner->source, inner->offset, e->name);
   }
 
   if (!ok) return false;
   if (token != SIZE_MAX) {
-    ok = push_span(r, inner->source, token, token + strlen(e->name)) && put(rt, d, ":span");
+    ok = push_span(r, inner->source, token, token + strlen(e->name)) && put(rt, w, ":span");
   } else if (e->frame_count) {
-    ok = push_span(r, inner->source, inner->offset, 0) && put(rt, d, ":span");
+    ok = push_span(r, inner->source, inner->offset, 0) && put(rt, w, ":span");
     size_t base = rt->sp;
     for (size_t i = 0; ok && i < e->frame_count; i++) {
       size_t frame = rt->sp;
@@ -479,48 +390,21 @@ static bool locate(oti_report* r, const oti_error_record* e, size_t d) {
            put(rt, frame, ":name") && push_span(r, e->frames[i].source, e->frames[i].offset, 0) &&
            put(rt, frame, ":span");
     }
-    ok = ok && push_array(rt, base) && put(rt, d, ":frames");
+    ok = ok && push_array(rt, base) && put(rt, w, ":frames");
   } else if (e->located) {
     /* A read error points at the character where the problem starts. */
     bool read = !strncmp(code, "E00", 3);
-
-    ok = push_span(r, e->source, e->offset, read ? e->offset + 1 : 0) && put(rt, d, ":span");
+    ok = push_span(r, e->source, e->offset, read ? e->offset + 1 : 0) && put(rt, w, ":span");
   }
   if (!ok || !e->reached_count) return ok;
   size_t base = rt->sp;
-  for (size_t i = 0; ok && i < e->reached_count; i++) {
-    size_t length;
-    const char* text = source_text(r, e->reached[i].source, &length);
-    const char* path = source_path(r, e->reached[i].source);
-    char* shown = path ? display_path(path) : NULL;
-    if (!text || !shown || e->reached[i].offset > length) {
-      free(shown);
-      continue;
-    }
-    size_t line = 1, line_start = 0;
-    for (size_t j = 0; j < e->reached[i].offset; j++)
-      if (text[j] == '\n') {
-        line++;
-        line_start = j + 1;
-      }
-    char note[64];
-    size_t column = characters(text, line_start, e->reached[i].offset) + 1;
-    snprintf(note, sizeof(note), ":%zu:%zu", line, column);
-    size_t n = strlen(shown), m = strlen(note);
-    char* full = malloc(sizeof("reached from ") + n + m);
-    if (full) {
-      memcpy(full, "reached from ", 13);
-      memcpy(full + 13, shown, n);
-      memcpy(full + 13 + n, note, m + 1);
-      ok = push_text(rt, full);
-    }
-    free(full);
-    free(shown);
-  }
-  return ok && push_array(rt, base) && put(rt, d, ":notes");
+  for (size_t i = 0; ok && i < e->reached_count; i++)
+    ok = push_span(r, e->reached[i].source, e->reached[i].offset, e->reached[i].offset + 1);
+  return ok && push_array(rt, base) && put(rt, w, ":reached");
 }
 
-/* Render the diagnostic in values[0] with otium.diagnostics into values[1].
+/* Render the diagnostic in values[0], located by values[1], with
+ * otium.diagnostics into values[2].
  * Loading and calling it reuse the VM stack from the bottom, so the values
  * are rooted where they are. */
 static bool render(ot_state* rt, ot_value* values) {
@@ -529,9 +413,9 @@ static bool render(ot_state* rt, ot_value* values) {
   bool ok = oti_require(rt, &name);
   rt->current_namespace = space;
   ot_value result;
-  ok = ok && ot_call(rt, "otium.diagnostics/render", &values[0], 1, &result) &&
+  ok = ok && ot_call(rt, "otium.diagnostics/report", &values[0], 2, &result) &&
        oti_kind(result, K_STRING);
-  if (ok) values[1] = result;
+  if (ok) values[2] = result;
   return ok;
 }
 
@@ -562,9 +446,9 @@ bool ot_report_error(ot_state* rt, const char* path, FILE* out) {
   size_t height = rt->sp, d = height;
   ot_value condition = raised ? saved[0] : oti_condition_of(rt, &e);
   bool ok = condition && oti_kind(condition, K_TABLE) && push(rt, condition) && locate(&r, &e, d);
-  ot_value values[] = {ok ? rt->stack[d] : OT_NIL, OT_NIL};
+  ot_value values[] = {ok ? rt->stack[d] : OT_NIL, ok ? rt->stack[d + 1] : OT_NIL, OT_NIL};
   oti_roots values_root;
-  oti_roots_push(&rt->heap, &values_root, values, 2);
+  oti_roots_push(&rt->heap, &values_root, values, 3);
   drop_to(rt, height);
   char* failure = NULL;
   if (ok) {
@@ -572,7 +456,7 @@ bool ot_report_error(ot_state* rt, const char* path, FILE* out) {
     ok = render(rt, values);
     if (ok) {
       size_t n;
-      const char* text = oti_text_bytes(values[1], &n);
+      const char* text = oti_text_bytes(values[2], &n);
       fwrite(text, 1, n, out);
     } else if (oti_failed(rt)) failure = copy_string(ot_error(rt));
   }

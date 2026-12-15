@@ -1,0 +1,8 @@
+error[E0201]: unbound name `coutn`
+ --> tests/diagnostics/output/shadowed-name.ot:4:2
+  |
+4 | (coutn 1)
+  |  ^^^^^
+  |
+  = help: did you mean `count`?
+  = note: run `otium explain E0201` for details

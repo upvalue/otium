@@ -1,0 +1,8 @@
+error[E0201]: unbound name `sp/totl`
+ --> tests/diagnostics/output/qualified-name.ot:3:11
+  |
+3 | (display (sp/totl))
+  |           ^^^^^^^
+  |
+  = help: did you mean `sp/total`?
+  = note: run `otium explain E0201` for details

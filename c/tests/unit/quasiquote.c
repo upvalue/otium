@@ -42,17 +42,18 @@ TEST(templates_build_and_share_structure) {
   check_error(rt, "`(,@[1 2] 3)", "proper list");
   check_error(rt, "`(,@'(1 . 2) 3)", "proper list");
   check_error(rt, "(let ((x (cons 1 nil))) (set-cdr! x x) `(,@x 2))", "cyclic");
-  check_error(rt, "`(unquote)", "operand");
+  check_error(rt, "`(unquote)", "expected a pair");
   check_error(rt, "`,@(unquote 1)", "outside");
   check_error(rt, ",1", "outside");
-  check_error(rt, "(quasiquote 1 2)", "one datum");
+  check_error(rt, "(quasiquote 1 2)", "malformed form");
   eval(rt, "(def cons (fn (a b) 99)) (def append (fn (a b) 99))");
   check_true(rt, "(equal? `(a ,@'(b c) ,42) '(a b c 42))");
   ot_destroy(rt);
 }
 
 TEST(long_flat_template) {
-  ot_state* rt = new_runtime(1024 * 1024, 32768);
+  /* Compiling the template takes a few megabytes. */
+  ot_state* rt = new_runtime(8 * 1024 * 1024, 32768);
   const size_t length = 8000;
   char* source = malloc(length * 3 + 64);
   CHECK(source);
@@ -73,17 +74,20 @@ TEST(long_flat_template) {
 TEST(allocation_failure_recovers) {
   ot_state* rt = new_runtime(2048, 4096);
   char source[512];
-  strcpy(source, "`(");
-  for (size_t i = 0; i < 200; i++) strcat(source, "1 ");
-  strcat(source, ")");
-  check_error(rt, source, "heap exhausted");
-  check_int(rt, "42", 42);
-  ot_gc_stress(rt, true);
   strcpy(source, "(def x '(");
   for (size_t i = 0; i < 40; i++) strcat(source, "1 ");
-  strcat(source, ")) `(,@x 9)");
-  check_error(rt, source, "heap exhausted");
-  check_int(rt, "(car x)", 1);
+  strcat(source, ")) (def (spliced) `(,@x 9))");
+  eval(rt, source);
+  ot_value result;
+  for (int stress = 0; stress < 2; stress++) {
+    fill_heap(rt, 8);
+    ot_gc_stress(rt, stress);
+    CHECK(!ot_call(rt, "spliced", NULL, 0, &result));
+    CHECK(strstr(ot_error(rt), "heap exhausted"));
+    release_heap(rt);
+    check_int(rt, "(car x)", 1);
+    check_int(rt, "(length (spliced))", 41);
+  }
   ot_destroy(rt);
 }
 

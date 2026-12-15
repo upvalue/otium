@@ -3,7 +3,6 @@ heap
 reader
 tokens
 runtime
-compiler
 vm
 builtins
 numeric
@@ -34,3 +33,4 @@ diagnostics
 natives
 codegen
 threads
+fasl

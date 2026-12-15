@@ -1,0 +1,199 @@
+;; Representative forms, each printed with its value or error message, as
+;; this process compiles them: with the bytecode compiler on the VM and the
+;; native compiler natively. tests.py compares the two. Every form of the
+;; boot sources is also compiled to bytecode, in either process.
+;;
+;;   checks.ot -- LIBRARY PRIMITIVES
+
+(require otium.compiler.bytecode :as bytecode)
+(require otium.compiler.boot :as boot)
+(require otium.compiler.fasl :as fasl)
+
+;; A value as write prints it.
+(def (repr value)
+  (let ((port (open-output-string)))
+    (write-to port value)
+    (get-output-string port)))
+
+;; A form's value as write prints it, or its error message, evaluated in the
+;; current namespace.
+(def (outcome text)
+  (try
+    (repr (%native-evaluate (read-string text)))
+    (catch (error? e) (str "error: " (condition-message e)))))
+
+(def (show text)
+  (println text " => " (outcome text)))
+
+(def- forms
+  '( ;; Constants and immediates
+    "42"
+    "-7"
+    "1073741824"
+    "-1073741825"
+    "4611686018427387903"
+    "1.5"
+    "\"text\""
+    "#\\a"
+    ":key"
+    "'sym"
+    "'(1 2 . 3)"
+    "[1 2 3]"
+    "{:a 1}"
+    "nil"
+    "#t"
+    "#f"
+    "'()"
+    ;; Primitives, inline and with immediate operands
+    "(+ 1 2)"
+    "(- 10 3)"
+    "(* 6 7)"
+    "(+ 1.5 2)"
+    "(- 5 0)"
+    "(- 0.0 0)"
+    "(+ 4611686018427387903 1)"
+    "(let ((x 5)) (list (+ x 1) (+ 1 x) (- x 1) (- x -32768) (+ x 40000)))"
+    "(let ((x 3) (y 4)) (list (< x y) (<= x y) (> x y) (>= x y) (= x y) (eq? x y)))"
+    "(let ((x 3)) (list (< x 4) (< 4 x) (>= 2 x) (= 3 x)))"
+    "(cons 1 2)"
+    "(car '(1 2))"
+    "(cdr '(1 2))"
+    "(car 5)"
+    "(cdr nil)"
+    "(not nil)"
+    "(null? '())"
+    "(pair? '(1))"
+    "(< 1 'a)"
+    "(+ 1 \"a\")"
+    "(< 1 +nan.0)"
+    ;; Conditionals, branches fused with primitives, and/or as values and tests
+    "(if 1 2 3)"
+    "(if nil 2 3)"
+    "(if #f 2)"
+    "(if (< 1 2) 'yes 'no)"
+    "(let ((x '(a))) (if (and (pair? x) (eq? (car x) 'a)) 'match 'no))"
+    "(let ((x 0)) (if (or (null? x) (= x 0)) 'zero 'other))"
+    "(let ((x 3)) (if (not (< x 2)) 'big 'small))"
+    "(and)"
+    "(or)"
+    "(and 1 2 3)"
+    "(and 1 nil 3)"
+    "(or nil #f 3)"
+    "(or nil #f)"
+    "(let ((logic 4)) (if logic logic (+ logic 1)))"
+    "(cond ((= 1 2) 'a) ((assq 'b '((b . 1)))) (else 'c))"
+    "(cond (nil 1))"
+    "(let ((k :b)) (cond ((eq? k :a) 1) ((eq? :b k) 2) (else 3)))"
+    "(let ((s 'x)) (list (eq? s 'x) (eq? 'y s)))"
+    ;; Bindings, scopes and body definitions
+    "(let ((x 10) (y (+ x 2))) (* x y))"
+    "(let () (def a 1) (def (f) (+ a 1)) (f))"
+    "(let () (def (ev? n) (if (= n 0) #t (od? (- n 1)))) (def (od? n) (if (= n 0) #f (ev? (- n 1)))) (list (ev? 10) (od? 7)))"
+    "(let () (def x 1) (def x 2) x)"
+    "(let () (def (f) g) (def g 5) (f))"
+    "(let () (def (f) g) (f) (def g 5))"
+    "(let ((x 1)) (set! x (+ x 1)) x)"
+    "(let ((x 1)) (list (set! x 5) x))"
+    ;; Closures: by value, boxed when assigned, fresh per round
+    "(let ((n 0)) (let ((inc (fn () (set! n (+ n 1)) n))) (inc) (inc) (list n (inc))))"
+    "(map (fn (f) (f)) (let loop ((i 0) (acc '())) (if (= i 3) acc (loop (+ i 1) (cons (fn () i) acc)))))"
+    "(map (fn (f) (f 1)) (map (fn (n) (fn (x) (+ x n))) '(1 10 100)))"
+    "(let ((a 1)) ((fn () ((fn () a)))))"
+    "(let ((a 1)) (let ((g (fn () (set! a (+ a 1)) (fn () a)))) ((g)) ((g))))"
+    ;; Loops
+    "(let loop ((i 0) (acc 0)) (if (= i 100) acc (loop (+ i 1) (+ acc i))))"
+    "(list (let loop ((i 0)) (if (< i 5) (loop (+ i 1)) i)) 'after)"
+    "(let loop ((a 1) (b 2) (n 3)) (if (= n 0) (list a b) (loop b a (- n 1))))"
+    "(let loop ((i 3)) (if (= i 0) (list loop) (loop (- i 1))))"
+    "(let loop ((i 3)) (if (= i 0) (begin (set! loop nil) (list i loop)) (loop (- i 1))))"
+    "(let loop ((i 0) (fs '())) (if (= i 3) (map (fn (f) (f)) fs) (loop (+ i 1) (cons (fn () (* i i)) fs))))"
+    "(let ((i 0) (acc '())) (while (< i 3) (set! acc (cons i acc)) (set! i (+ i 1))) acc)"
+    "(let ((i 0)) (while (< i 3) (def j (* i 2)) (set! i (+ i 1))) i)"
+    "(for ((x :in '(1 2 3)) (out :collect (* x x))) => out)"
+    "(dotimes (i 3) i)"
+    ;; Functions: optional and rest parameters, arity, self tail calls
+    "((fn (a &optional (b (* a 2)) (c (+ a b))) (list a b c)) 1)"
+    "((fn (a &optional (b (* a 2)) (c (+ a b))) (list a b c)) 1 5)"
+    "((fn (a . more) (list a more)) 1 2 3)"
+    "((fn args args))"
+    "(apply (fn (a . more) (list a more)) 1 '(4 5))"
+    "((fn (a b) a) 1)"
+    "((fn (a) a) 1 2)"
+    "(let () (def (count n acc) (if (= n 0) acc (count (- n 1) (+ acc 1)))) (count 100000 0))"
+    "(let () (def (f n) (if (= n 0) (fn () 'done) (f (- n 1)))) ((f 3)))"
+    "(let () (def (many a b c d e f g h) (list h g f e d c b a)) (many 1 2 3 4 5 6 7 8))"
+    ;; Quasiquote
+    "`(a ,(+ 1 2) ,@(list 4 5) . tail)"
+    "`(1 `(2 ,(3 ,(+ 1 3))))"
+    "`[1 ,(+ 1 1)]"
+    ;; Errors and recovery
+    "no-such-global-anywhere"
+    "(no-such-function-anywhere 1)"
+    "(try (car 5) (catch e (condition-message e)))"
+    "(try (error \"boom\") (catch (string? e) 'string) (catch (error? e) (list 'error (condition-message e))))"
+    "(try (try (error \"inner\") (catch (string? e) 'string)) (catch e (list 'outer (condition-message e))))"
+    "(let ((log '())) (try (defer (error \"x\") (set! log (cons 'cleaned log))) (catch e (list (condition-message e) log))))"
+    "(let ((seen '())) (handler-bind ((error? (fn (c) (set! seen (cons 'handled seen)) nil))) (signal \"note\")) seen)"
+    "(let ((log '())) (list (unwind-protect 1 (set! log (cons 'a log))) log))"
+    "(handler-bind ((error? (fn (c) nil))) (+ 1 2))"
+    "(restart-case (invoke-restart 'use 7) (use (v) (* v 2)))"
+    "(restart-case 5 (use \"Use a value.\" (v) v))"
+    "(handler-bind ((error? (fn (c) (invoke-restart 'skip)))) (restart-case (error \"bad\") (skip () 'skipped)))"
+    ;; Dynamic parameters
+    "(let ((p (make-param 1))) (list (p) (with-params ((p 2)) (p)) (p)))"
+    ;; Collections and calls of values
+    "(let ((t {:a 1})) (put! t :b 2) (list (t :a) (:b t) (get t :c 9) (length t)))"
+    "(let ((a [1 2 3])) (list (a 0) (get a 5) (length a)))"
+    "(let ((f car)) (f '(1 2)))"
+    "(apply + 1 2 '(3 4))"
+    "(eval '(+ 1 2))"
+    "(let ((e eval)) (e '(* 2 3)))"))
+
+;; Top-level definitions, run in order, each checked against compiler.c's
+;; result for the same text in its own fresh names.
+(def- definitions
+  '("(def bc-check-x 10)"
+    "(def (bc-check-f y) (+ bc-check-x y))"
+    "(bc-check-f 5)"
+    "(set! bc-check-x 20)"
+    "(bc-check-f 5)"
+    "(defparam bc-check-p 3)"
+    "(list (bc-check-p) (with-params ((bc-check-p 4)) (bc-check-p)))"
+    "(defrecord BcPoint (x y))"
+    "(let ((p (make-bc-point :x 1 :y 2))) (set-bc-point-y! p 5) (list (bc-point-x p) (bc-point-y p)))"
+    "(defgeneric (bc-area shape))"
+    "(defclass BcSquare (side :init 1))"
+    "(defmethod (bc-area (s BcSquare)) (* (s :side) (s :side)))"
+    "(list (bc-area (make BcSquare :side 3)) (bc-area (make BcSquare)))"
+    "(set! car 1)"
+    "(def + 1)"))
+
+(for ((text :in forms))
+  (show text))
+
+;; Definitions build on each other, in a namespace of their own.
+(let ((saved (current-ns)))
+  (%set-namespace 'bc-check)
+  (for ((text :in definitions))
+    (show text))
+  (%set-namespace saved))
+
+;; Every form the boot sources compile, compiled to bytecode too.
+(def boot-forms 0)
+
+(def failures 0)
+
+(def (compile-only form)
+  (set! boot-forms (+ boot-forms 1))
+  (try
+    (bytecode/compile-top form)
+    (catch (error? e)
+      (set! failures (+ failures 1))
+      (println "FAIL boot form at offset " (%source-offset form) ": " (condition-message e)))))
+
+(let ((args (otium.process/arguments))
+      (w (fasl/make-writer)))
+  (fasl/set-fasl-writer-compile! w compile-only)
+  (boot/boot! w (car args) (car (cdr args)) boot/standard-modules))
+
+(println "bytecode: " boot-forms " boot forms compiled, " failures " failures")

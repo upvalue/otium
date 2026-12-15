@@ -358,6 +358,7 @@ enum {
   B_DEV_PREPARE_IN,
   B_DEV_SET_PARAM_DEFAULT,
   B_NATIVE_INSTALL,
+  B_BYTECODE_INSTALL,
   B_NATIVE_CELL,
   B_NATIVE_CELL_BUILTIN,
   B_NATIVE_CELL_NAME,
@@ -901,6 +902,10 @@ struct ot_state {
 #define OTI_SOURCE_LIMIT ((size_t)16 * 1024 * 1024)
 
 void oti_free_function(oti_function* fn);
+uint32_t oti_new_function(ot_state* rt);
+void oti_release_function(ot_state* rt, uint32_t id);
+/* Install a bytecode unit, returning the closure that runs it (codegen.c). */
+ot_value oti_bytecode_install(ot_state* rt, size_t slot);
 /* Read a whole source file. The result is NUL-terminated and owned by the
  * caller; what names the file in error messages. When the file can't be
  * opened, returns NULL with *open_error set and no error recorded. Builds
@@ -1078,13 +1083,13 @@ ot_value oti_eval_value(ot_state* rt, ot_value value);
  * 3=thunk whose result is discarded (defonce). */
 ot_value oti_prepare_value(ot_state* rt, ot_value value, int* prepared);
 oti_ast* oti_syntax_value(ot_state* rt, ot_value value, oti_arena* arena);
+/* The same, with offset for lists that carry none (reader.c). */
+oti_ast* oti_syntax_value_at(ot_state* rt, ot_value value, oti_arena* arena, size_t offset);
 ot_value oti_read_string(ot_state* rt, ot_value string);
 /* A form as data. With locate, lists carry their source offsets, as the
  * expander sees them. */
 ot_value oti_ast_datum(ot_state* rt, const oti_ast* form, bool locate);
 oti_ast* oti_expand_form(ot_state* rt, const oti_ast* form, oti_arena* arena);
-bool oti_compile(ot_state* rt, const oti_ast* form, uint32_t* function);
-bool oti_execute(ot_state* rt, uint32_t function, ot_value* result);
 bool oti_drive(ot_state* rt, size_t stop_frames);
 bool oti_invoke(ot_state* rt, size_t argc, ot_value* result);
 bool oti_apply(ot_state* rt, size_t call, size_t argc, bool tail);
@@ -1232,12 +1237,12 @@ void oti_native_sweep(ot_state* rt);
 bool oti_native_evaluator(ot_state* rt, ot_value v, uint32_t space);
 ot_value oti_native_make_evaluator(ot_state* rt, uint32_t space);
 _Noreturn void oti_native_raise(ot_state* rt);
+#endif
 /* Boot files and fasls (fasl.c). */
 bool oti_load_boot(ot_state* rt, const char* path);
 bool oti_load_fasl(ot_state* rt, const char* path);
 bool oti_boot_module(ot_state* rt, const char* name, bool* found);
 void oti_boot_destroy(ot_state* rt);
-#endif
 /* Evaluate a form read at top level, as from a file (runtime.c). */
 bool oti_evaluate_form(ot_state* rt, const oti_ast* form, ot_value* result);
 /* Load a module by namespace, as require does without options. */

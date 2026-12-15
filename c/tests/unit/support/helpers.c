@@ -3,8 +3,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Every runtime starts from its boot file, which holds the expander, core and
+ * the compiler and needs heap of its own, so tests ask for the heap they use
+ * beyond it. */
+#define BOOT_HEAP ((size_t)512 * 1024)
+
 ot_state* new_runtime(size_t heap_bytes, size_t stack_limit) {
-  ot_state* rt = ot_create(heap_bytes, stack_limit);
+  ot_state* rt = ot_create(heap_bytes + BOOT_HEAP, stack_limit);
   CHECK(rt);
   return rt;
 }
@@ -21,6 +26,24 @@ ot_value eval(ot_state* rt, const char* source) {
   if (!ot_eval(rt, source, strlen(source), &result))
     test_fail(__FILE__, __LINE__, "%s\n  error: %s", source, ot_error(rt));
   return result;
+}
+
+void fill_heap(ot_state* rt, unsigned spare) {
+  eval(rt, "(def hog nil) (def (hog-free n) (if (= n 0) nil (begin (set! hog (car hog)) "
+           "(hog-free (- n 1))))) (def (hog-release) (set! hog nil))");
+  ot_gc_stress(rt, false);
+  const char* fill = "(while #t (set! hog (cons hog nil)))";
+  ot_value result, count = ot_int((intptr_t)spare);
+  if (ot_eval(rt, fill, strlen(fill), &result) || !strstr(ot_error(rt), "heap exhausted"))
+    test_fail(__FILE__, __LINE__, "filling the heap: %s", ot_error(rt));
+  if (!ot_call(rt, "hog-free", &count, 1, &result))
+    test_fail(__FILE__, __LINE__, "freeing part of the heap: %s", ot_error(rt));
+}
+
+void release_heap(ot_state* rt) {
+  ot_value result;
+  if (!ot_call(rt, "hog-release", NULL, 0, &result))
+    test_fail(__FILE__, __LINE__, "releasing the heap: %s", ot_error(rt));
 }
 
 void eval_file(ot_state* rt, const char* path) {

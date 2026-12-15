@@ -193,7 +193,6 @@ static bool load_module(ot_state* rt, uint32_t space, bool reload) {
   if (m->items[index].state == 2 && !reload) return true;
   m->items[index].state = 0;
   if (m->depth >= 128) return oti_error(rt, "module nesting limit exceeded");
-#ifdef OTIUM_NATIVE
   if (rt->boot) {
     /* A module compiled into the boot file loads from there. */
     uint32_t caller = rt->current_namespace, expected = rt->required_namespace;
@@ -210,7 +209,6 @@ static bool load_module(ot_state* rt, uint32_t space, bool reload) {
     rt->source = caller_source;
     if (found || !ok) return ok;
   }
-#endif
   const char* defaults[] = {".", "lib"};
   size_t paths = m->path_count + 2;
   char *source = NULL, *found = NULL;

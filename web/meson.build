@@ -40,7 +40,7 @@ helpers = static_library('otium-helpers',
 # otium launcher beside it, with the library read from the source tree.
 paths = {
   'OTIUM_LIBRARY_DIR': root / 'lib',
-  'OTIUM_BOOTSTRAP_FILE': root / 'c/src/primitives.ot',
+  'OTIUM_VM_BOOT_FILE': root / 'c/otium-vm.boot',
   'OTIUM_DEV_FILE': root / 'c/src/dev.ot',
 }
 node_args = []
@@ -56,18 +56,18 @@ custom_target('launcher', input: 'otium.in', output: 'otium',
 # For the browser REPL, run in a worker: repl.c replaces main.c and keeps one
 # runtime alive between entries. The library is embedded under /otium.
 library_files = run_command('find', root / 'lib', '-type', 'f', check: true).stdout().strip().split('\n')
-web_args = ['-DOTIUM_LIBRARY_DIR="/otium/lib"', '-DOTIUM_BOOTSTRAP_FILE="/otium/primitives.ot"',
+web_args = ['-DOTIUM_LIBRARY_DIR="/otium/lib"', '-DOTIUM_VM_BOOT_FILE="/otium/otium-vm.boot"',
   '-DOTIUM_DEV_FILE="/otium/dev.ot"']
 executable('otium-web', files(runtime_dir / 'src/runtime.c', 'repl.c'),
   c_args: web_args, include_directories: runtime_include, implicit_include_directories: false,
   link_with: [common, helpers],
-  link_depends: library_files + files('../c/src/primitives.ot', '../c/src/dev.ot'),
+  link_depends: library_files + files('../c/otium-vm.boot', '../c/src/dev.ot'),
   link_args: ['-sALLOW_MEMORY_GROWTH=1', '-sSTACK_SIZE=8MB', '--no-entry',
     '-sMODULARIZE=1', '-sEXPORT_ES6=1', '-sENVIRONMENT=worker',
     '-sEXPORTED_FUNCTIONS=_otium_start,_otium_eval',
     '-sEXPORTED_RUNTIME_METHODS=FS,ccall',
     '--embed-file', root / 'lib@/otium/lib',
-    '--embed-file', root / 'c/src/primitives.ot@/otium/primitives.ot',
+    '--embed-file', root / 'c/otium-vm.boot@/otium/otium-vm.boot',
     '--embed-file', root / 'c/src/dev.ot@/otium/dev.ot'])
 foreach page : ['index.html', 'worker.js']
   configure_file(input: page, output: page, copy: true)

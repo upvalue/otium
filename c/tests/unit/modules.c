@@ -110,7 +110,7 @@ TEST(modules_load_refer_and_reload) {
   check_true(rt, "(equal? s/value \"first-directory\")");
   check_true(rt, "(equal? value \"first-directory\")");
   check_true(rt, "(equal? (old) \"ot\")");
-  const char* nested = "form not implemented by the compiler";
+  const char* nested = "form requires top-level context";
 
   const struct {
     const char* source;

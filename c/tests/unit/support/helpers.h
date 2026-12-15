@@ -18,6 +18,12 @@ ot_state* new_runtime(size_t heap_bytes, size_t stack_limit);
 ot_state* new_core_runtime(void);
 
 ot_value eval(ot_state* rt, const char* source);
+/* Fill the heap with a list in the global hog, then free about spare pairs
+ * of it, so a bigger allocation fails. Compiling needs heap too, so code
+ * that runs while the heap is full must be defined before; this turns off
+ * GC stress. release_heap frees the list. */
+void fill_heap(ot_state* rt, unsigned spare);
+void release_heap(ot_state* rt);
 void eval_file(ot_state* rt, const char* path);
 void check_true(ot_state* rt, const char* source);
 void check_int(ot_state* rt, const char* source, intptr_t expected);

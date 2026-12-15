@@ -11,6 +11,37 @@ void oti_free_function(oti_function* fn) {
   free(fn);
 }
 
+/* A fresh function in the first free slot of the function table, in the
+ * current namespace and source. */
+uint32_t oti_new_function(ot_state* rt) {
+  size_t id = rt->function_free;
+  while (id < rt->function_count && rt->functions[id]) id++;
+  if (id >= UINT32_MAX || !oti_grow(rt, (void**)&rt->functions, &rt->function_capacity, id + 1,
+                                    sizeof(oti_function*))) {
+    oti_error(rt, "too many functions");
+    return UINT32_MAX;
+  }
+  oti_function* f = calloc(1, sizeof(*f));
+  if (!f) {
+    oti_error(rt, "out of host memory");
+    return UINT32_MAX;
+  }
+  f->namespace = rt->current_namespace;
+  f->source = rt->source;
+  if (id == rt->function_count) rt->function_count++;
+  rt->function_free = id + 1;
+  rt->functions[id] = f;
+  return (uint32_t)id;
+}
+
+/* Free a function no code refers to yet, as when compiling it failed. */
+void oti_release_function(ot_state* rt, uint32_t id) {
+  if (id >= rt->function_count) return;
+  oti_free_function(rt->functions[id]);
+  rt->functions[id] = NULL;
+  if (id < rt->function_free) rt->function_free = id;
+}
+
 typedef struct {
   ot_value value;
   bool function;

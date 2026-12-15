@@ -27,7 +27,7 @@ subdir('vendor/compiler-rt')
 
 # The Otium C runtime from c/, built with OTIUM_FREESTANDING: no FFI, threads
 # or POSIX file calls. The kernel's I/O host supplies the console and files.
-# The bootstrap library is read from the embedded c/src/primitives.ot.
+# The expander, core and compiler load from the embedded c/otium-vm.boot.
 runtime_dir = '../c'
 fs = import('fs')
 runtime_names = []
@@ -45,19 +45,19 @@ endforeach
 platform_args = ['-D_POSIX_MONOTONIC_CLOCK=200809L']
 runtime = static_library('otium', runtime_sources,
   c_args: platform_args + ['-DOTIUM_FREESTANDING',
-    '-DOTIUM_BOOTSTRAP_FILE="/c/src/primitives.ot"', '-Wno-unused-parameter'],
+    '-DOTIUM_VM_BOOT_FILE="/c/otium-vm.boot"', '-Wno-unused-parameter'],
   include_directories: include_directories(runtime_dir / 'include', runtime_dir / 'src', '../native'),
   dependencies: picolibc,
   override_options: ['c_std=c11'])
 
-# lib/ and the bootstrap library from the language tree, readable at /lib and
-# /c/src/primitives.ot inside the kernel.
+# lib/ and the boot file from the language tree, readable at /lib and
+# /c/otium-vm.boot inside the kernel.
 embedded_files = custom_target('files.c',
   output: 'files.c',
   depfile: 'files.c.d',
   command: [find_program('python3'), files('tools/embed-files.py'),
             '@OUTPUT@', '@DEPFILE@', meson.current_source_dir() / '..',
-            'c/src/primitives.ot', 'lib'])
+            'c/otium-vm.boot', 'lib'])
 
 # The board: QEMU's mps2-an505, a Cortex-M33 laid out like the Fruit Jam.
 linker_script = meson.current_source_dir() / 'src/mps2.ld'

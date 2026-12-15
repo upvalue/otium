@@ -2,10 +2,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Builtins the native compiler (lib/otium/compiler) uses to resolve names
- * and source positions the way compiler.c does, and to install the units it
- * produces. All but %native-install work in the VM too, which runs the
- * compiler to build boot files. */
+/* Builtins the compilers (lib/otium/compiler) use to resolve names and
+ * source positions, and to install the units they produce: native units in a
+ * native process, bytecode units in a VM. */
 
 static bool cell_arg(ot_state* rt, const char* who, ot_value v, uint32_t* cell) {
   if (!ot_is_int(v) || ot_to_int(v) < 0 || (size_t)ot_to_int(v) >= rt->global_count)
@@ -25,7 +24,7 @@ static ot_value codegen_install(ot_state* rt, size_t first, size_t count) {
 }
 
 /* The cell a global name resolves to here, created in the current namespace
- * when nothing else matches, as compiler.c resolves names. */
+ * when nothing else matches. */
 static ot_value codegen_cell(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "%native-cell", count, 1, 1)) return 0;
   ot_value name = rt->stack[first];
@@ -249,7 +248,191 @@ static ot_value codegen_cell_bound(ot_state* rt, size_t first, size_t count) {
   return ot_bool(!oti_unbound(oti_global_value(rt, cell)));
 }
 
+/* --- Bytecode units --------------------------------------------------------
+ *
+ * The bytecode compiler (lib/otium/compiler/bytecode.ot) makes a unit for
+ * each top-level form: [functions literals cells builtins], the form's own
+ * function first. A function is [name arity optional rest? locals code
+ * captures points]: code has 8 bytes an instruction, op and x then a, b and
+ * c little-endian; a capture is index * 4 + local * 2 + boxed; points are pc
+ * and source offset pairs. Cells are global numbers. builtins are [literal
+ * name] pairs, which make those literals the builtins named. CONST and
+ * BR_EQK operands number the unit's literals, CLOSURE operands its
+ * functions, and global operands its cells, renumbered here as they're
+ * installed. */
+
+/* Item i of an array, or 0. Read through the stack slot each time, since an
+ * allocation can move the unit. */
+static ot_value bytecode_item(ot_value array, size_t i) {
+  if (!oti_kind(array, K_ARRAY) || i >= oti_as_array(array)->length) return 0;
+  return oti_as_array_data(oti_as_array(array)->data)->items[i];
+}
+
+static size_t bytecode_length(ot_value array) {
+  return oti_kind(array, K_ARRAY) ? oti_as_array(array)->length : 0;
+}
+
+static bool bytecode_number(ot_value v, uint32_t limit, uint32_t* out) {
+  if (!ot_is_int(v) || ot_to_int(v) < 0 || (uintmax_t)ot_to_int(v) > limit) return false;
+  *out = (uint32_t)ot_to_int(v);
+  return true;
+}
+
+static bool bytecode_malformed(ot_state* rt) { return oti_error(rt, "bytecode unit: malformed"); }
+
+/* Numbers the unit's literals, functions and cells have here. */
+typedef struct {
+  uint32_t *constants, *functions, *cells;
+  size_t constant_count, function_count, cell_count;
+} oti_unit_map;
+
+static bool bytecode_function(ot_state* rt, ot_value d, oti_function* f, const oti_unit_map* m) {
+  ot_value name = bytecode_item(d, 0), code = bytecode_item(d, 5), captures = bytecode_item(d, 6),
+           points = bytecode_item(d, 7);
+  uint32_t arity, optional, locals;
+  if (bytecode_length(d) != 8 || !bytecode_number(bytecode_item(d, 1), UINT16_MAX, &arity) ||
+      !bytecode_number(bytecode_item(d, 2), UINT16_MAX, &optional) ||
+      !bytecode_number(bytecode_item(d, 4), UINT16_MAX - 1, &locals) ||
+      !oti_kind(code, K_BYTEVECTOR) || !oti_bytes_length(code) || oti_bytes_length(code) % 8)
+    return bytecode_malformed(rt);
+  f->arity = arity;
+  f->optional = optional;
+  f->rest = oti_truth(bytecode_item(d, 3));
+  f->variadic = f->rest || f->optional;
+  f->locals = locals;
+  if (arity + optional + f->rest > locals) return bytecode_malformed(rt);
+  if (oti_kind(name, K_SYMBOL) || oti_kind(name, K_STRING)) {
+    size_t length;
+    const char* text = oti_text_bytes(name, &length);
+    if (!(f->name = oti_strndup(rt, text, length))) return false;
+  }
+  size_t count = oti_bytes_length(code) / 8;
+  if (count > UINT32_MAX || !(f->code = malloc(count * sizeof(oti_instruction))))
+    return oti_error(rt, "out of host memory");
+  f->count = f->capacity = count;
+  const unsigned char* p = oti_bytes_data(code);
+  for (size_t i = 0; i < count; i++, p += 8) {
+    oti_instruction in = {p[0], p[1], (uint16_t)(p[2] | p[3] << 8), (uint16_t)(p[4] | p[5] << 8),
+                          (uint16_t)(p[6] | p[7] << 8)};
+    uint32_t bc = oti_instruction_bc(in);
+    if (in.op >= OP_COUNT) return bytecode_malformed(rt);
+    if (in.op == OP_CONST || in.op == OP_BR_EQK) {
+      if (bc >= m->constant_count) return bytecode_malformed(rt);
+      bc = m->constants[bc];
+    } else if (in.op == OP_CLOSURE) {
+      if (bc >= m->function_count) return bytecode_malformed(rt);
+      bc = m->functions[bc];
+    } else if (in.op == OP_GLOBAL || in.op == OP_SET_GLOBAL || in.op == OP_DEFINE_GLOBAL ||
+               in.op == OP_CALL_GLOBAL || in.op == OP_TAIL_CALL_GLOBAL) {
+      if (bc >= m->cell_count) return bytecode_malformed(rt);
+      bc = m->cells[bc];
+    } else if ((in.op == OP_JUMP || in.op == OP_JFALSE || in.op == OP_JTRUE || in.op == OP_JBOUND ||
+                in.op == OP_TRY) &&
+               bc >= count)
+      return bytecode_malformed(rt);
+    in.b = (uint16_t)(bc & 0xffff);
+    in.c = (uint16_t)(bc >> 16);
+    f->code[i] = in;
+  }
+  /* Code can't run off its end. */
+  unsigned last = f->code[count - 1].op;
+  if (last != OP_RETURN && last != OP_RETURN_IMM && last != OP_JUMP && last != OP_TAIL_CALL &&
+      last != OP_TAIL_CALL_GLOBAL && last != OP_RAISE)
+    return bytecode_malformed(rt);
+  size_t capture_count = bytecode_length(captures), point_count = bytecode_length(points) / 2;
+  if (capture_count > UINT16_MAX) return bytecode_malformed(rt);
+  if (capture_count && !(f->captures = malloc(capture_count * sizeof(oti_capture))))
+    return oti_error(rt, "out of host memory");
+  f->capture_count = f->capture_capacity = capture_count;
+  for (size_t i = 0; i < capture_count; i++) {
+    uint32_t v;
+    if (!bytecode_number(bytecode_item(captures, i), UINT16_MAX * 4 + 3, &v))
+      return bytecode_malformed(rt);
+    f->captures[i] = (oti_capture){v >> 2, (v & 2) != 0, (v & 1) != 0};
+  }
+  if (point_count && !(f->points = malloc(point_count * sizeof(oti_source_point))))
+    return oti_error(rt, "out of host memory");
+  f->point_count = f->point_capacity = point_count;
+  for (size_t i = 0; i < point_count; i++) {
+    uint32_t pc, offset;
+    if (!bytecode_number(bytecode_item(points, 2 * i), UINT32_MAX - 1, &pc) ||
+        !bytecode_number(bytecode_item(points, 2 * i + 1), UINT32_MAX - 1, &offset))
+      return bytecode_malformed(rt);
+    f->points[i] = (oti_source_point){pc, offset};
+  }
+  return true;
+}
+
+/* The builtin named by a unit, as %native-builtin names them. */
+static bool bytecode_builtin(ot_state* rt, ot_value name, ot_value* out) {
+  if (!oti_kind(name, K_STRING)) return bytecode_malformed(rt);
+  size_t length;
+  const char* text = oti_text_bytes(name, &length);
+  char* copy = oti_strndup(rt, text, length);
+  if (!copy) return false;
+  int id = !strcmp(copy, "qq-append") ? B_QQ_APPEND : oti_builtin_index(copy);
+  free(copy);
+  if (id < 0) return oti_errorf(rt, "bytecode unit: no builtin %.*s", (int)length, text);
+  *out = ((ot_value)id << 8) | TAG_BUILTIN;
+  return true;
+}
+
+/* The closure that runs the unit in rt->stack[slot]. */
+ot_value oti_bytecode_install(ot_state* rt, size_t slot) {
+#define UNIT_PART(i) bytecode_item(rt->stack[slot], i)
+  oti_unit_map m = {.function_count = bytecode_length(UNIT_PART(0)),
+                    .constant_count = bytecode_length(UNIT_PART(1)),
+                    .cell_count = bytecode_length(UNIT_PART(2))};
+  size_t builtin_count = bytecode_length(UNIT_PART(3)), made = 0;
+  if (bytecode_length(rt->stack[slot]) != 4 || !m.function_count) {
+    bytecode_malformed(rt);
+    return 0;
+  }
+  m.constants = calloc(m.constant_count + 1, sizeof(uint32_t));
+  m.functions = calloc(m.function_count, sizeof(uint32_t));
+  m.cells = calloc(m.cell_count + 1, sizeof(uint32_t));
+  bool ok = m.constants && m.functions && m.cells;
+  if (!ok) oti_error(rt, "out of host memory");
+  for (size_t i = 0; ok && i < m.cell_count; i++)
+    ok = (bytecode_number(bytecode_item(UNIT_PART(2), i), UINT32_MAX - 1, &m.cells[i]) &&
+          m.cells[i] < rt->global_count) ||
+         bytecode_malformed(rt);
+  for (size_t i = 0; ok && i < m.constant_count; i++)
+    ok = (m.constants[i] = oti_constant(rt, bytecode_item(UNIT_PART(1), i))) != UINT32_MAX;
+  for (size_t i = 0; ok && i < builtin_count; i++) {
+    ot_value pair = bytecode_item(UNIT_PART(3), i), builtin;
+    uint32_t literal;
+    ok = bytecode_length(pair) == 2 &&
+         bytecode_number(bytecode_item(pair, 0), (uint32_t)m.constant_count, &literal) &&
+         literal < m.constant_count;
+    if (!ok) bytecode_malformed(rt);
+    else
+      ok = bytecode_builtin(rt, bytecode_item(pair, 1), &builtin) &&
+           (m.constants[literal] = oti_constant(rt, builtin)) != UINT32_MAX;
+  }
+  for (; ok && made < m.function_count; made++)
+    ok = (m.functions[made] = oti_new_function(rt)) != UINT32_MAX;
+  for (size_t i = 0; ok && i < m.function_count; i++)
+    ok = bytecode_function(rt, bytecode_item(UNIT_PART(0), i), rt->functions[m.functions[i]], &m);
+#undef UNIT_PART
+  ot_value closure = ok ? oti_alloc_closure(rt, 0) : 0;
+  if (closure) oti_closure_set_function(closure, m.functions[0]);
+  else
+    for (size_t i = 0; i < made; i++) oti_release_function(rt, m.functions[i]);
+  free(m.constants);
+  free(m.functions);
+  free(m.cells);
+  return closure;
+}
+
+/* (%bytecode-install unit): the closure that runs a unit's form. */
+static ot_value codegen_bytecode_install(ot_state* rt, size_t first, size_t count) {
+  if (!oti_check_arity(rt, "%bytecode-install", count, 1, 1)) return 0;
+  return oti_bytecode_install(rt, first);
+}
+
 const oti_builtin_def oti_codegen_builtins[] = {
+    {B_BYTECODE_INSTALL, "%bytecode-install", codegen_bytecode_install},
     {B_NATIVE_CELL_BOUND, "%native-cell-bound?", codegen_cell_bound},
     {B_EVALUATE, "%native-evaluate", codegen_evaluate},
     {B_READ_FORMS, "%read-forms", codegen_read_forms},

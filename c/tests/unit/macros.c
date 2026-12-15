@@ -19,11 +19,12 @@ TEST(macros_expand_and_redefine) {
   check_int(rt, "(def twice (fn (x) x)) (twice 7)", 7);
   CHECK(eval(rt, "(defmacro empty (x)) (empty 42)") == OT_NIL);
   check_int(rt, "(defmacro closure-result () (fn () 42)) ((closure-result))", 42);
-  check_error(rt, "(defmacro)", "defmacro needs a name and parameters");
-  check_error(rt, "(defmacro bad)", "defmacro needs a name and parameters");
+  check_error(rt, "(defmacro)", "malformed form");
+  check_error(rt, "(defmacro bad)", "malformed form");
   check_error(rt, "(outer)", "wrong number of arguments");
   check_error(rt, "(defmacro forever () '(forever)) (forever)", "macro expansion limit exceeded");
-  check_error(rt, "(defmacro cycle () (let ((x (list 1))) (set-cdr! x x) x)) (cycle)", "cyclic");
+  check_error(rt, "(defmacro cycle () (let ((x (list 1))) (set-cdr! x x) x)) (cycle)",
+              "proper list");
   for (size_t i = 0; i < 200; i++) check_int(rt, "(defmacro again (x) `(+ ,x 1)) (again 41)", 42);
   ot_destroy(rt);
 }

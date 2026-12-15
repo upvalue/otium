@@ -45,6 +45,25 @@ otium = executable('otium', 'c/src/main.c',
   c_args: runtime_args, include_directories: native_include, link_with: line.get_static_lib(),
   dependencies: libotium_dep, override_options: runtime_options)
 
+# The boot file VM processes start from: the expander, core and the bytecode
+# compiler, in bytecode. Nothing can compile them before they're loaded, so a
+# VM started from the checked-in c/otium-vm.boot compiles them (stage 1), and
+# one started from stage 1 compiles them again with today's sources. Refresh
+# the seed with just vm-seed.
+vm_boot_sources = files('lib/otium/expander.ot', 'lib/otium/core.ot', 'lib/otium/loop.ot',
+  'c/src/primitives.ot', 'lib/otium/compiler/convert.ot', 'lib/otium/compiler/known.ot',
+  'lib/otium/compiler/options.ot', 'lib/otium/compiler/bytecode.ot',
+  'lib/otium/compiler/boot.ot', 'lib/otium/compiler/fasl.ot')
+vm_boot_command = [otium, '--c.vm', '--no-project', '-L', source_root / 'lib', '-e',
+  '(require otium.compiler.boot :as boot) (boot/build-vm "@OUTPUT@" "@0@" "@1@") (exit 0)'.format(
+    source_root / 'lib', source_root / 'c/src/primitives.ot')]
+vm_boot_stage1 = custom_target('otium-vm-stage1.boot', output: 'otium-vm-stage1.boot',
+  depend_files: vm_boot_sources + files('c/otium-vm.boot'), command: vm_boot_command,
+  env: {'OTIUM_VM_BOOT': source_root / 'c/otium-vm.boot'})
+vm_boot = custom_target('otium-vm.boot', output: 'otium-vm.boot', depend_files: vm_boot_sources,
+  depends: vm_boot_stage1, command: vm_boot_command,
+  env: {'OTIUM_VM_BOOT': vm_boot_stage1.full_path()}, build_by_default: true)
+
 # The boot file native processes start from: the VM compiles the expander,
 # core and the native compiler to native code.
 if native_enabled
@@ -58,11 +77,11 @@ if native_enabled
     '(require otium.compiler.boot :as boot) (boot/build-standard "@OUTPUT@" "@0@" "@1@") (exit 0)'.format(
       source_root / 'lib', source_root / 'c/src/primitives.ot')]
   custom_target('otium.boot', output: 'otium.boot', depend_files: boot_sources,
-    command: boot_command, build_by_default: true)
+    depends: vm_boot, command: boot_command, build_by_default: true)
   # The same, compiled with the optimizer switched off, for comparing
   # (benchmarks/opt-compare.py): OTIUM_BOOT picks it.
   custom_target('otium-noopt.boot', output: 'otium-noopt.boot', depend_files: boot_sources,
-    command: boot_command, env: {'OTIUM_OPT': 'none'}, build_by_default: true)
+    depends: vm_boot, command: boot_command, env: {'OTIUM_OPT': 'none'}, build_by_default: true)
 endif
 
 # The optional UI bridge: SDL_GPU rendering (native/ui/gpu-sdl.c), SDL_ttf text

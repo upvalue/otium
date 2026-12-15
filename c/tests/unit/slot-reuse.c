@@ -46,8 +46,8 @@ TEST(captured_and_nested_scopes) {
   check_int(rt, "((fn (a . xs) (let ((x 1)) x) (+ a (car xs))) 40 2)", 42);
   check_int(rt,
             "(let ((result 0) (i 0)) (while (< i 20) "
-            "(def x (+ i 1)) (if (< i 10) (let ((x 1)) (set! result (+ result x))) "
-            "(let ((x 2)) (set! result (+ result x)))) (set! i x)) "
+            "(let () (def x (+ i 1)) (if (< i 10) (let ((x 1)) (set! result (+ result x))) "
+            "(let ((x 2)) (set! result (+ result x)))) (set! i x))) "
             "(let ((x 12)) (+ result x)))",
             42);
   ot_destroy(rt);

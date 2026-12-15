@@ -1,0 +1,1065 @@
+;; bytecode.ot -- the tree IR to the register VM's bytecode.
+;;
+;; The portable backend, which compiles everything a VM process evaluates:
+;; convert's tree IR (convert.ot) compiled to the instructions c/src/vm.c
+;; runs. compile-top turns a top-level form into a unit, which
+;; %bytecode-install (c/src/codegen.c) makes into the closure that runs it,
+;; and which boot files hold (boot.ot, fasl.ot):
+;;
+;;   [functions literals cells builtins]
+;;
+;; The form's own function comes first. A function is
+;;
+;;   [name arity optional rest? locals code captures points]
+;;
+;; with code 8 bytes an instruction (op and x, then a, b and c as 16-bit
+;; little-endian), each capture index * 4 + local * 2 + boxed, and points
+;; pc and source offset pairs. CONST and BR_EQK operands number the unit's
+;; literals, CLOSURE operands its functions, and GLOBAL, SET_GLOBAL,
+;; DEFINE_GLOBAL and the global calls its cells, which are global numbers
+;; here and names in a fasl. builtins are [literal name] pairs: those
+;; literals are the builtins named, found by name where the unit loads, so
+;; units don't depend on how a runtime numbers its builtins.
+;;
+;; Registers are given out in stack order: register 0 holds the running
+;; closure, then come the parameters, then bindings and
+;; temporaries. A call's callee goes in the topmost register with its
+;; arguments above it. A captured variable is boxed when it's assigned, or
+;; captured before it's initialized.
+
+(ns otium.compiler.bytecode (:require (otium.compiler.convert :as cv)))
+
+;; --- Instructions -------------------------------------------------------------
+
+;; Opcodes, as numbered in c/src/internal.h.
+(def- op-move 0)
+
+(def- op-imm 1)
+
+(def- op-const 2)
+
+(def- op-global 3)
+
+(def- op-set-global 4)
+
+(def- op-define-global 5)
+
+(def- op-upvalue 6)
+
+(def- op-upvalue-box 7)
+
+(def- op-set-upvalue 8)
+
+(def- op-box 9)
+
+(def- op-unbox 10)
+
+(def- op-set-box 11)
+
+(def- op-check 12)
+
+(def- op-clear 13)
+
+(def- op-closure 14)
+
+(def- op-jump 15)
+
+(def- op-jfalse 16)
+
+(def- op-jtrue 17)
+
+(def- op-jbound 18)
+
+(def- op-call 19)
+
+(def- op-tail-call 20)
+
+(def- op-call-global 21)
+
+(def- op-tail-call-global 22)
+
+(def- op-return 23)
+
+(def- op-return-imm 24)
+
+(def- op-try 25)
+
+(def- op-end-try 26)
+
+(def- op-raise 27)
+
+(def- op-cleanup 28)
+
+(def- op-run-cleanup 29)
+
+(def- op-restarts 30)
+
+(def- op-result 31)
+
+(def- op-end-restarts 32)
+
+(def- op-bind-handlers 33)
+
+(def- op-unbind-handlers 34)
+
+(def- op-make-param 35)
+
+(def- op-bind-param 36)
+
+(def- op-unbind-params 37)
+
+(def- op-add 38)
+
+(def- op-sub 39)
+
+(def- op-addi 41)
+
+(def- op-cons 48)
+
+(def- op-br-lt 54)
+
+(def- op-br-numeq 58)
+
+(def- op-br-eq 59)
+
+(def- op-br-eqk 67)
+
+;; BR_LTI to BR_NUMEQI follow BR_LT to BR_NUMEQ, in the same order.
+(def- immediate-branch 6)
+
+;; Primitives convert leaves as [:prim off name args], by opcode.
+(def- prim-ops
+  {'+ op-add
+   '- op-sub
+   '* 40
+   '< 42
+   '<= 43
+   '> 44
+   '>= 45
+   '= 46
+   'eq? 47
+   'cons 48
+   'car 49
+   'cdr 50
+   'not 51
+   'null? 52
+   'pair? 53})
+
+;; The primitives with a branching form.
+(def- branch-ops {'< 54 '<= 55 '> 56 '>= 57 '= 58 'eq? 59 'null? 65 'pair? 66})
+
+(def- word-unbound 18)
+
+;; The machine word of a constant that IMM can load, sign extended from 32
+;; bits, as c/src/internal.h tags them; else nil.
+(def- (immediate-word v)
+  (cond
+    ((int? v) (and (>= v -1073741824) (<= v 1073741823) (+ (* v 2) 1)))
+    ((nil? v) 2)
+    ((eq? v #f) 6)
+    ((eq? v #t) 10)
+    ((null? v) 14)
+    ((eof-object? v) 30)
+    ((char? v) (+ (* (char->integer v) 256) 22))
+    (else nil)))
+
+(def- (lo16 n)
+  (bitwise-and n 65535))
+
+(def- (hi16 n)
+  (bitwise-and (bitwise-arithmetic-shift n -16) 65535))
+
+;; The global eval reads as an evaluator for the reading function's namespace.
+(def- eval-cell (%native-cell 'otium.core/eval))
+
+;; The builtins convert calls by value, by machine word.
+(def- builtin-names
+  (let ((t {}))
+    (for ((name :in '("qq-append")))
+      (put! t (%native-builtin name) name))
+    t))
+
+;; --- Units and functions --------------------------------------------------------
+
+;; A unit being compiled: its functions and literals, its cells and their
+;; numbers here by cell (cell-map), and its builtins.
+(defrecord Unit (functions literals cells cell-map builtins))
+
+;; A function being compiled: its unit, its convert record (info), the code
+;; of its parent, words (op x a b c for each instruction, in one array), points, the source offset of the
+;; node being compiled, the furthest jump target so far (label), the next
+;; free register (top) and the highest used (locals), the registers of its
+;; variables and the capture numbers of others', by variable id.
+(defrecord Code (unit info parent words points offset label top locals regs captures))
+
+(def- (fail message)
+  (error (str "bytecode compiler: " message)))
+
+(def- (all? pred items)
+  (let loop ((i 0)) (or (= i (length items)) (and (pred (get items i)) (loop (+ i 1))))))
+
+(def- (any? pred items)
+  (let loop ((i 0)) (and (< i (length items)) (or (pred (get items i)) (loop (+ i 1))))))
+
+(def- (emit! c op x a b k)
+  (when (or (> a 65535) (> b 65535) (> k 65535)) (fail "function too large"))
+  (let ((words (code-words c))
+        (points (code-points c))
+        (off (code-offset c)))
+    (let ((pc (quotient (length words) 5))
+          (n (length points)))
+      (when (or (= n 0) (not (= (get points (- n 1)) off)))
+        (push! points pc)
+        (push! points off))
+      (push! words op x a b k)
+      pc)))
+
+;; An instruction with a 32-bit operand in b and c.
+(def- (emit-bc! c op a bc)
+  (emit! c op 0 a (lo16 bc) (hi16 bc)))
+
+(def- (here c)
+  (quotient (length (code-words c)) 5))
+
+(def- (patch! c at target)
+  (let ((words (code-words c)))
+    (put! words (+ (* at 5) 3) (lo16 target))
+    (put! words (+ (* at 5) 4) (hi16 target))
+    (when (> target (code-label c)) (set-code-label! c target))))
+
+;; Drop a final store of a constant or copy into the unused register t, made
+;; since start, unless a jump lands after it.
+(def- (drop-unused! c start t)
+  (let ((words (code-words c))
+        (points (code-points c)))
+    (let ((n (here c)))
+      (when (and (> n start) (< (code-label c) n))
+        (let ((op (get words (* (- n 1) 5))))
+          (when (and (or (= op op-imm) (= op op-const) (= op op-move)) (= (get words (+ (* (- n 1) 5) 2)) t))
+            (dotimes (i 5)
+              (pop! words))
+            (when (= (get points (- (length points) 2)) (- n 1))
+              (pop! points)
+              (pop! points))))))))
+
+(def- (patch-all! c jumps)
+  (for ((at :in jumps))
+    (patch! c at (here c))))
+
+(def- (next-reg! c)
+  (let ((r (code-top c)))
+    (when (>= r 65535) (fail "function too large"))
+    (set-code-top! c (+ r 1))
+    (when (> r (code-locals c)) (set-code-locals! c r))
+    r))
+
+;; Registers from saved on are free again; a scope left other than by a
+;; return clears them, so frames don't keep dead values alive.
+(def- (scope-end! c saved tail)
+  (when (and (not tail) (> (code-top c) saved)) (emit! c op-clear 0 saved (- (code-top c) saved) 0))
+  (set-code-top! c saved))
+
+(def- (literal! c value)
+  (let ((literals (unit-literals (code-unit c))))
+    (push! literals value)
+    (- (length literals) 1)))
+
+;; The unit's number for a global cell.
+(def- (cell! c cell)
+  (let ((u (code-unit c)))
+    (or (get (unit-cell-map u) cell)
+        (let ((n (length (unit-cells u))))
+          (push! (unit-cells u) cell)
+          (put! (unit-cell-map u) cell n)
+          n))))
+
+(def- (finish! c dst tail)
+  (when tail (emit! c op-return 0 dst 0 0)))
+
+(def- (move! c dst src)
+  (unless (= dst src) (emit! c op-move 0 dst src 0)))
+
+;; --- Variables ------------------------------------------------------------------
+
+(def- (boxed? v)
+  (and (cv/var-captured v) (or (cv/var-assigned v) (cv/var-early v)) (not (cv/var-self v))))
+
+(def- (own? c v)
+  (eq? (cv/var-owner v) (code-info c)))
+
+;; Where a variable lives: [:reg r boxed?] in this frame, or [:up i boxed?]
+;; in the closure. A function's own self variable is its closure, register 0.
+(def- (place c v)
+  (cond
+    ((and (cv/var-self v) (own? c v)) [:reg 0 #f])
+    ((own? c v)
+     (let ((r (get (code-regs c) (cv/var-id v))))
+       (unless r (fail (str "no register for " (cv/var-name v))))
+       [:reg r (boxed? v)]))
+    (else (let ((i (get (code-captures c) (cv/var-id v))))
+            (unless i (fail (str "no capture of " (cv/var-name v))))
+            [:up i (boxed? v)]))))
+
+;; Give v register r, whose value is its initial one.
+(def- (bind! c v r)
+  (put! (code-regs c) (cv/var-id v) r)
+  (when (boxed? v) (emit! c op-box 0 r 0 0)))
+
+(def- (lref! c node dst tail)
+  (let ((p (place c (get node 2))))
+    (cond
+      ((eq? (get p 0) :up)
+       (emit! c
+              (if (get p 2)
+                  op-upvalue-box
+                  op-upvalue)
+              0
+              dst
+              (get p 1)
+              0)
+       (finish! c dst tail))
+      ((get p 2) (emit! c op-unbox 0 dst (get p 1) 0) (finish! c dst tail))
+      (else (when (get node 3) (emit! c op-check 0 (get p 1) 0 0))
+            ;; A local in tail position is returned from its own register.
+            (if tail
+                (finish! c (get p 1) tail)
+                (move! c dst (get p 1)))))))
+
+;; Store register src in v.
+(def- (assign! c v src)
+  (let ((p (place c v)))
+    (cond
+      ((eq? (get p 0) :up)
+       (unless (get p 2) (fail (str "assigning unboxed capture " (cv/var-name v))))
+       (emit! c op-set-upvalue 0 src (get p 1) 0))
+      ((get p 2) (emit! c op-set-box 0 (get p 1) src 0))
+      (else (move! c (get p 1) src)))))
+
+;; An assignment's value is the value assigned, in dst unless that's nil. A
+;; leaf, primitive or closure reads what it needs before it writes, so may
+;; write a plain local directly.
+(def- (lset! c node dst tail)
+  (let ((v (get node 2))
+        (value (get node 3))
+        (saved (code-top c)))
+    (let ((p (place c v)))
+      (if (and (eq? (get p 0) :reg)
+               (not (get p 2))
+               (or (leaf? value) (eq? (get value 0) :prim) (eq? (get value 0) :fn)))
+          (begin
+            (expr! c value (get p 1) #f)
+            (when dst (move! c dst (get p 1))))
+          (let ((t (next-reg! c)))
+            (expr! c value t #f)
+            (assign! c v t)
+            (when dst (move! c dst t)))))
+    (set-code-top! c saved)
+    (when dst (finish! c dst tail))))
+
+;; --- Expressions ------------------------------------------------------------
+
+(def- (constant! c value dst tail)
+  (let ((w (immediate-word value)))
+    (cond
+      ((and w tail) (emit-bc! c op-return-imm 0 w))
+      (w (emit-bc! c op-imm dst w))
+      (else (emit-bc! c op-const dst (literal! c value)) (finish! c dst tail)))))
+
+;; Nodes that read no state that can change, so a later operand can't
+;; assign a local an earlier one reads in place.
+(def- (leaf? node)
+  (memq (get node 0) '(:const :lref :gref :unbound :evaluator)))
+
+;; Nodes with no effects, left out where their value isn't used.
+(def- (pure? node)
+  (let ((kind (get node 0))) (or (memq kind '(:const :unbound :fn)) (and (eq? kind :lref) (not (get node 3))))))
+
+;; A node that runs no user code and leaves globals alone: a constant, an
+;; initialized variable of this function, or an inline primitive of those.
+(def- (simple? c node)
+  (case (get node 0)
+    ((:const :unbound) #t)
+    ((:lref) (and (not (get node 3)) (own? c (get node 2))))
+    ((:prim) (all? (fn (a) (simple? c a)) (get node 3)))
+    (else #f)))
+
+(def- (small-int node)
+  (and (eq? (get node 0) :const) (int? (get node 2)) (<= -32768 (get node 2) 32767) (get node 2)))
+
+;; An operand's register. A plain local is used in place when no later
+;; operand can assign it.
+(def- (operand! c node later-leaves)
+  (or (and later-leaves
+           (eq? (get node 0) :lref)
+           (not (get node 3))
+           (let ((p (place c (get node 2)))) (and (eq? (get p 0) :reg) (not (get p 2)) (get p 1))))
+      (let ((r (next-reg! c)))
+        (expr! c node r #f)
+        r)))
+
+(def- (operands! c args)
+  (let ((regs [])
+        (n (length args)))
+    (dotimes (i n)
+      (let ((later #t))
+        (for ((j :range (+ i 1) n))
+          (unless (leaf? (get args j)) (set! later #f)))
+        (push! regs (operand! c (get args i) later))))
+    regs))
+
+;; A list built of conses, (cons a (cons b ... tail)), as quasiquote and list
+;; make: its elements and tail when it has two conses or more, else nil.
+(def- (cons-chain node)
+  (let loop ((n node)
+             (items []))
+    (if (and (eq? (get n 0) :prim) (eq? (get n 2) 'cons))
+        (begin
+          (push! items (get (get n 3) 0))
+          (loop (get (get n 3) 1) items))
+        (when (> (length items) 1) [items n]))))
+
+;; A list's elements go to registers in order, then the conses are made from
+;; the tail, so a long one compiles without deep recursion.
+(def- (cons-chain! c chain dst tail)
+  (let ((saved (code-top c))
+        (items (get chain 0))
+        (regs []))
+    (for ((item :in items))
+      (let ((r (next-reg! c)))
+        (expr! c item r #f)
+        (push! regs r)))
+    (let ((acc (next-reg! c)))
+      (expr! c (get chain 1) acc #f)
+      (let loop ((i (- (length regs) 1)))
+        (when (>= i 0)
+          (emit! c
+                 op-cons
+                 0
+                 (if (= i 0)
+                     dst
+                     (get regs i))
+                 (get regs i)
+                 (if (= i (- (length regs) 1))
+                     acc
+                     (get regs (+ i 1))))
+          (loop (- i 1)))))
+    (set-code-top! c saved)
+    (finish! c dst tail)))
+
+(def- (prim! c node dst tail)
+  (let ((chain (and (eq? (get node 2) 'cons) (cons-chain node))))
+    (if chain
+        (cons-chain! c chain dst tail)
+        (single-prim! c node dst tail))))
+
+(def- (single-prim! c node dst tail)
+  (let ((op (get prim-ops (get node 2)))
+        (args (get node 3))
+        (saved (code-top c)))
+    (unless op (fail (str "no instruction for " (get node 2))))
+    (let ((k0 (small-int (get args 0)))
+          (k1 (and (= (length args) 2) (small-int (get args 1)))))
+      (cond
+        ((and (= op op-add) k0) (emit! c op-addi 0 dst (operand! c (get args 1) #t) (lo16 k0)))
+        ;; x - k is x + -k; not for 0, since builtin addition turns -0.0 to 0.0.
+        ((and k1 (or (= op op-add) (and (= op op-sub) (not (= k1 0)) (not (= k1 -32768)))))
+         (emit! c
+                op-addi
+                0
+                dst
+                (operand! c (get args 0) #t)
+                (lo16 (if (= op op-sub)
+                          (- k1)
+                          k1))))
+        (else (let ((regs (operands! c args)))
+                (emit! c
+                       op
+                       0
+                       dst
+                       (get regs 0)
+                       (if (= (length regs) 2)
+                           (get regs 1)
+                           0))))))
+    (set-code-top! c saved)
+    (finish! c dst tail)))
+
+;; --- Branches ---------------------------------------------------------------
+
+;; convert makes (and a b) (let ((v a)) (if v b v)) and (or a b), and a cond
+;; clause of only a test, (let ((v a)) (if v v b)). Those are [:and a b] and
+;; [:or a b] here, when nothing else uses v; else nil.
+(def- (logic node)
+  (when (and (eq? (get node 0) :let) (= (length (get node 2)) 1))
+    (let ((v (get (get node 2) 0))
+          (body (get node 4)))
+      (when (and (eq? (get body 0) :if) (not (cv/var-captured v)) (var-ref? (get body 2) v))
+        (cond
+          ((and (var-ref? (get body 4) v) (not (uses? (get body 3) v))) [:and (get (get node 3) 0) (get body 3)])
+          ((and (var-ref? (get body 3) v) (not (uses? (get body 4) v))) [:or (get (get node 3) 0) (get body 4)])
+          (else nil))))))
+
+(def- (var-ref? node v)
+  (and (eq? (get node 0) :lref) (eq? (get node 2) v) (not (get node 3))))
+
+;; Whether a tree mentions v outside closures, which can't capture it here.
+(def- (uses? x v)
+  (cond
+    ((eq? x v) #t)
+    ((not (array? x)) #f)
+    ((eq? (get x 0) :const) #f)
+    (else (any? (fn (item) (uses? item v)) x))))
+
+;; Jump, adding the jump to jumps, when node's truth equals truth.
+(def- (branch! c node truth jumps)
+  (let ((outer (code-offset c)))
+    (set-code-offset! c (or (get node 1) outer))
+    (branch-node! c node truth jumps)
+    (set-code-offset! c outer)))
+
+(def- (branch-node! c node truth jumps)
+  (let ((kind (get node 0))
+        (l (logic node)))
+    (cond
+      ((eq? kind :const)
+       (when (eq? (not (or (nil? (get node 2)) (eq? (get node 2) #f))) truth) (push! jumps (emit-bc! c op-jump 0 0))))
+      ((and (eq? kind :prim) (eq? (get node 2) 'not)) (branch! c (get (get node 3) 0) (not truth) jumps))
+      ((and (eq? kind :prim) (get branch-ops (get node 2))) (branch-prim! c node truth jumps))
+      ;; (and a b) jumps when false as soon as a test is false, and when
+      ;; true only if the last test is reached and true; or the other way.
+      (l (let ((early (eq? (get l 0) :or)))
+           (if (eq? truth early)
+               (begin
+                 (branch! c (get l 1) truth jumps)
+                 (branch! c (get l 2) truth jumps))
+               (let ((skip []))
+                 (branch! c (get l 1) early skip)
+                 (branch! c (get l 2) truth jumps)
+                 (patch-all! c skip)))))
+      (else (let ((saved (code-top c)))
+              (let ((r (operand! c node #t)))
+                (push! jumps
+                       (emit-bc! c
+                                 (if truth
+                                     op-jtrue
+                                     op-jfalse)
+                                 r
+                                 0)))
+              (set-code-top! c saved))))))
+
+;; A branching primitive, followed by the jump word it takes when the test
+;; is truth.
+(def- (branch-prim! c node truth jumps)
+  (let ((op (get branch-ops (get node 2)))
+        (args (get node 3))
+        (saved (code-top c))
+        (x (if truth
+               1
+               0)))
+    (let ((constant (and (= op op-br-eq)
+                         (or (and (eq? (get (get args 1) 0) :const) 1) (and (eq? (get (get args 0) 0) :const) 0)))))
+      (cond
+        (constant (let ((k (literal! c (get (get args constant) 2)))
+                        (r (operand! c (get args (- 1 constant)) #t)))
+                    (emit! c op-br-eqk x r (lo16 k) (hi16 k))))
+        ((and (<= op op-br-numeq) (small-int (get args 1)))
+         (emit! c (+ op immediate-branch) x (operand! c (get args 0) #t) 0 (lo16 (small-int (get args 1)))))
+        ((and (<= op op-br-numeq) (small-int (get args 0)))
+         ;; k < x is x > k.
+         (let ((swapped (get {54 56 55 57 56 54 57 55} op op)))
+           (emit! c (+ swapped immediate-branch) x (operand! c (get args 1) #t) 0 (lo16 (small-int (get args 0))))))
+        (else (let ((regs (operands! c args)))
+                (emit! c
+                       op
+                       x
+                       (get regs 0)
+                       (if (= (length regs) 2)
+                           (get regs 1)
+                           0)
+                       0)))))
+    (push! jumps (emit-bc! c op-jump 0 0))
+    (set-code-top! c saved)))
+
+(def- (if! c node dst tail)
+  (let ((otherwise []))
+    (branch! c (get node 2) #f otherwise)
+    (expr! c (get node 3) dst tail)
+    ;; A test that is never false leaves the alternative out.
+    (unless (= (length otherwise) 0)
+      (let ((done (unless tail (emit-bc! c op-jump 0 0))))
+        (patch-all! c otherwise)
+        (expr! c (get node 4) dst tail)
+        (when done (patch! c done (here c)))))))
+
+;; (and a b) as a value: a's value when it's false, else b's.
+(def- (logic-value! c l dst tail)
+  (expr! c (get l 1) dst #f)
+  (let ((skip (emit-bc! c
+                        (if (eq? (get l 0) :and)
+                            op-jfalse
+                            op-jtrue)
+                        dst
+                        0)))
+    (expr! c (get l 2) dst tail)
+    (patch! c skip (here c))
+    (finish! c dst tail)))
+
+;; --- Bindings and loops -----------------------------------------------------
+
+(def- (let! c node dst tail)
+  (let ((l (logic node)))
+    (if l
+        (logic-value! c l dst tail)
+        (let ((vars (get node 2))
+              (inits (get node 3))
+              (saved (code-top c)))
+          (dotimes (i (length vars))
+            (let ((r (next-reg! c))
+                  (v (get vars i))
+                  (init (get inits i)))
+              (if (and (cv/var-early v) (boxed? v) (not (eq? (get init 0) :unbound)))
+                  ;; The initial value captures the variable, as a loop
+                  ;; function whose name is assigned does: its box comes first.
+                  (let ((t (next-reg! c)))
+                    (emit-bc! c op-imm r word-unbound)
+                    (bind! c v r)
+                    (expr! c init t #f)
+                    (emit! c op-set-box 0 r t 0)
+                    (set-code-top! c t))
+                  (begin
+                    (expr! c init r #f)
+                    (bind! c v r)))))
+          (expr! c (get node 4) dst tail)
+          (scope-end! c saved tail)))))
+
+;; A loop in this frame: its variables are bound where recur jumps back to,
+;; after the initial values, so each round boxes afresh.
+(def- (loop! c node dst tail)
+  (let ((loop (get node 2))
+        (inits (get node 3))
+        (saved (code-top c)))
+    (for ((init :in inits))
+      (expr! c init (next-reg! c) #f))
+    (let ((vars (loop :vars))
+          (target (here c)))
+      (dotimes (i (length vars))
+        (bind! c (get vars i) (+ saved i)))
+      (put! loop :bc-first saved)
+      (put! loop :bc-target target)
+      (expr! c (get node 4) dst tail)
+      (scope-end! c saved tail))))
+
+(def- (same-register? c node r)
+  (and (eq? (get node 0) :lref)
+       (not (get node 3))
+       (own? c (get node 2))
+       (not (cv/var-self (get node 2)))
+       (let ((p (place c (get node 2)))) (and (not (get p 2)) (= (get p 1) r)))))
+
+;; Move args into the registers from first on and jump to target, as a loop
+;; or a self tail call does. Arguments go to temporaries first, but one that
+;; passes its own register through needs none, and the last can be computed
+;; in place when it reads its operands before writing.
+(def- (jump-to! c args first target)
+  (let ((saved (code-top c))
+        (n (length args))
+        (temps []))
+    (let ((last (and (> n 0) (get args (- n 1)))))
+      (let ((in-place (and last (or (leaf? last) (eq? (get last 0) :prim)))))
+        (dotimes (i n)
+          (let ((a (get args i))
+                (r (+ first i)))
+            (cond
+              ((same-register? c a r) (push! temps #f))
+              ((and in-place (= i (- n 1))) (expr! c a r #f) (push! temps #f))
+              (else (let ((t (next-reg! c)))
+                      (expr! c a t #f)
+                      (push! temps t))))))))
+    (dotimes (i n)
+      (when (get temps i) (move! c (+ first i) (get temps i))))
+    (set-code-top! c saved)
+    (emit-bc! c op-jump 0 target)))
+
+(def- (while! c node dst tail)
+  ;; The test follows the body, so a round takes one branch.
+  (let ((entry (emit-bc! c op-jump 0 0))
+        (start (here c))
+        (again []))
+    (effect! c (get node 3))
+    (patch! c entry (here c))
+    (branch! c (get node 2) #t again)
+    (for ((at :in again))
+      (patch! c at start)))
+  (constant! c nil dst tail))
+
+(def- (seq! c node dst tail)
+  (let ((nodes (get node 2)))
+    (let ((n (length nodes)))
+      (dotimes (i (- n 1))
+        (effect! c (get nodes i)))
+      (if (= n 0)
+          (constant! c nil dst tail)
+          (expr! c (get nodes (- n 1)) dst tail)))))
+
+;; Compile node for its effects only.
+(def- (effect! c node)
+  (let ((outer (code-offset c)))
+    (set-code-offset! c (or (get node 1) outer))
+    (case (get node 0)
+      ((:seq)
+       (for ((n :in (get node 2)))
+         (effect! c n)))
+      ((:lset) (lset! c node nil #f))
+      (else (unless (pure? node)
+              (let ((saved (code-top c))
+                    (start (here c)))
+                (let ((t (next-reg! c)))
+                  (expr! c node t #f)
+                  (drop-unused! c start t))
+                (set-code-top! c saved)))))
+    (set-code-offset! c outer)))
+
+;; --- Calls ------------------------------------------------------------------
+
+;; The callee goes in the topmost register, so every register above it is
+;; free when its frame starts there; a destination that is topmost is used.
+(def- (call-base! c dst tail)
+  (if (and (not tail) (= (+ dst 1) (code-top c)))
+      dst
+      (next-reg! c)))
+
+(def- (call-end! c base n saved dst tail)
+  (emit! c
+         (if tail
+             op-tail-call
+             op-call)
+         0
+         base
+         n
+         0)
+  (set-code-top! c saved)
+  (unless tail (move! c dst base)))
+
+;; A tail call of this function's own self variable with exactly its
+;; parameters.
+(def- (self-call? c f n)
+  (let ((info (code-info c)))
+    (and (eq? (get f 0) :lref)
+         (cv/var-self (get f 2))
+         (own? c (get f 2))
+         (= n (length (cv/fn-params info)))
+         (= (length (cv/fn-optionals info)) 0)
+         (not (cv/fn-rest info)))))
+
+(def- (call! c node dst tail)
+  (let ((f (get node 2))
+        (args (get node 3)))
+    (if (and tail (self-call? c f (length args)))
+        (jump-to! c args 1 0)
+        (let ((saved (code-top c))
+              (base (call-base! c dst tail)))
+          (expr! c f base #f)
+          (for ((a :in args))
+            (expr! c a (next-reg! c) #f))
+          (call-end! c base (length args) saved dst tail)))))
+
+;; A call of the function in a global cell. The call instruction reads the
+;; cell itself when reading it after the arguments can't be told apart from
+;; reading it before.
+(def- (global-call! c cell args dst tail)
+  (let ((saved (code-top c))
+        (n (length args)))
+    (let ((base (call-base! c dst tail))
+          (direct (and (<= n 255) (all? (fn (a) (simple? c a)) args))))
+      (unless direct (emit-bc! c op-global base (cell! c cell)))
+      (for ((a :in args))
+        (expr! c a (next-reg! c) #f))
+      (if direct
+          (begin
+            (emit! c
+                   (if tail
+                       op-tail-call-global
+                       op-call-global)
+                   n
+                   base
+                   (lo16 (cell! c cell))
+                   (hi16 (cell! c cell)))
+            (set-code-top! c saved)
+            (unless tail (move! c dst base)))
+          (call-end! c base n saved dst tail)))))
+
+;; A builtin by value, which a redefined global of the same name doesn't
+;; change: a literal the unit's builtins name.
+(def- (builtin-call! c word args dst tail)
+  (let ((saved (code-top c))
+        (base (call-base! c dst tail))
+        (name (get builtin-names word)))
+    (unless name (fail (str "no name for builtin " word)))
+    (let ((k (literal! c nil)))
+      (push! (unit-builtins (code-unit c)) [k name])
+      (emit-bc! c op-const base k))
+    (for ((a :in args))
+      (expr! c a (next-reg! c) #f))
+    (call-end! c base (length args) saved dst tail)))
+
+;; --- Control forms ----------------------------------------------------------
+
+(def- (try! c node dst tail)
+  (let ((saved (code-top c))
+        (condition (next-reg! c))
+        (done []))
+    (let ((handler (emit-bc! c op-try condition 0)))
+      (expr! c (get node 2) dst #f)
+      (emit! c op-end-try 0 0 0 0)
+      (let ((normal (emit-bc! c op-jump 0 0)))
+        (patch! c handler (here c))
+        (for ((clause :in (get node 4)))
+          (let ((s (code-top c))
+                (skip nil))
+            (when (get clause 0)
+              (let ((base (next-reg! c)))
+                (expr! c (get clause 0) base #f)
+                (move! c (next-reg! c) condition)
+                (emit! c op-call 0 base 1 0)
+                (set! skip (emit-bc! c op-jfalse base 0))
+                (set-code-top! c s)))
+            (let ((slot (next-reg! c)))
+              (move! c slot condition)
+              (bind! c (get clause 1) slot)
+              (expr! c (get clause 2) dst tail)
+              (scope-end! c s tail)
+              (unless tail (push! done (emit-bc! c op-jump 0 0)))
+              (when skip (patch! c skip (here c))))))
+        (emit! c op-raise 0 condition 0 0)
+        (patch! c normal (here c))
+        (patch-all! c done)
+        (emit! c op-clear 0 condition 1 0)))
+    (set-code-top! c saved)
+    (finish! c dst tail)))
+
+(def- (cleanup! c node dst tail)
+  (if (get node 3)
+      ;; (%call-with-cleanup thunk cleanup): the thunk is called with the
+      ;; cleanup installed above it, and told the outcome.
+      (let ((saved (code-top c))
+            (base (call-base! c dst #f)))
+        (expr! c (get (get node 4) 2) base #f)
+        (let ((cleanup (next-reg! c)))
+          (expr! c (get node 2) cleanup #f)
+          (emit! c op-cleanup 1 cleanup 0 0)
+          (set-code-top! c cleanup))
+        (call-end! c base 0 saved dst #f))
+      (let ((saved (code-top c))
+            (cleanup (next-reg! c)))
+        (expr! c (get node 2) cleanup #f)
+        (emit! c op-cleanup 0 cleanup 0 0)
+        (set-code-top! c saved)
+        (expr! c (get node 4) dst #f)))
+  (emit! c op-run-cleanup 0 0 0 0)
+  (finish! c dst tail))
+
+(def- (handlers! c node dst tail)
+  (let ((saved (code-top c))
+        (pairs (get node 2)))
+    (for ((pair :in pairs))
+      (expr! c (get pair 0) (next-reg! c) #f)
+      (expr! c (get pair 1) (next-reg! c) #f))
+    (emit! c op-bind-handlers 0 saved (length pairs) 0)
+    (set-code-top! c saved)
+    (expr! c (get node 3) dst #f)
+    (emit! c op-unbind-handlers 0 0 (length pairs) 0)
+    (finish! c dst tail)))
+
+(def- (params! c node dst tail)
+  (let ((pairs (get node 2)))
+    (for ((pair :in pairs))
+      (let ((saved (code-top c))
+            (param (next-reg! c))
+            (value (next-reg! c)))
+        (expr! c (get pair 0) param #f)
+        (expr! c (get pair 1) value #f)
+        (emit! c op-bind-param 0 param value 0)
+        (set-code-top! c saved)))
+    (expr! c (get node 3) dst #f)
+    (emit! c op-unbind-params 0 0 (length pairs) 0)
+    (finish! c dst tail)))
+
+;; Restarts are [name description function] triples in registers. RESTARTS
+;; is followed by the word a transfer jumps to, where RESULT takes the
+;; restart's value.
+(def- (restarts! c node dst tail)
+  (let ((saved (code-top c))
+        (clauses (get node 2)))
+    (for ((clause :in clauses))
+      (for ((part :in clause))
+        (expr! c part (next-reg! c) #f)))
+    (emit! c op-restarts 0 saved (length clauses) 0)
+    (let ((target (emit-bc! c op-jump 0 0)))
+      (set-code-top! c saved)
+      (expr! c (get node 3) dst #f)
+      (let ((done (emit-bc! c op-jump 0 0)))
+        (patch! c target (here c))
+        (emit! c op-result 0 dst 0 0)
+        (patch! c done (here c))))
+    (emit! c op-end-restarts 0 0 0 0)
+    (finish! c dst tail)))
+
+(def- (make-param! c node dst tail)
+  (let ((saved (code-top c))
+        (name (next-reg! c))
+        (init (next-reg! c)))
+    (expr! c (get node 2) name #f)
+    (expr! c (get node 3) init #f)
+    (emit! c op-make-param 0 dst name init)
+    (set-code-top! c saved)
+    (finish! c dst tail)))
+
+;; --- Dispatch -----------------------------------------------------------------
+
+;; Compile node so its value is in register dst, or returned when tail.
+(def (expr! c node dst tail)
+  (let ((outer (code-offset c)))
+    (set-code-offset! c (or (get node 1) outer))
+    (case (get node 0)
+      ((:const) (constant! c (get node 2) dst tail))
+      ((:lref) (lref! c node dst tail))
+      ((:lset) (lset! c node dst tail))
+      ((:gref) (emit-bc! c op-global dst (cell! c (get node 2))) (finish! c dst tail))
+      ((:gset)
+       (let ((saved (code-top c))
+             (t (next-reg! c)))
+         (expr! c (get node 3) t #f)
+         (emit-bc! c op-set-global t (cell! c (get node 2)))
+         (move! c dst t)
+         (set-code-top! c saved)
+         (finish! c dst tail)))
+      ((:gdef)
+       (expr! c (get node 3) dst #f)
+       (emit-bc! c op-define-global dst (cell! c (get node 2)))
+       (finish! c dst tail))
+      ((:if) (if! c node dst tail))
+      ((:seq) (seq! c node dst tail))
+      ((:let) (let! c node dst tail))
+      ((:fn) (emit-bc! c op-closure dst (function! (code-unit c) (get node 2) c)) (finish! c dst tail))
+      ((:call) (call! c node dst tail))
+      ((:gcall) (global-call! c (get node 2) (get node 3) dst tail))
+      ((:gprim) (global-call! c (get node 3) (get node 4) dst tail))
+      ((:known) (global-call! c (get node 3) (get node 4) dst tail))
+      ((:bcall) (builtin-call! c (get node 2) (get node 3) dst tail))
+      ((:prim) (prim! c node dst tail))
+      ((:loop) (loop! c node dst tail))
+      ((:recur) (let ((loop (get node 2))) (jump-to! c (get node 3) (loop :bc-first) (loop :bc-target))))
+      ((:while) (while! c node dst tail))
+      ((:try) (try! c node dst tail))
+      ((:cleanup) (cleanup! c node dst tail))
+      ((:handlers) (handlers! c node dst tail))
+      ((:params) (params! c node dst tail))
+      ((:restarts) (restarts! c node dst tail))
+      ((:make-param) (make-param! c node dst tail))
+      ((:evaluator) (emit-bc! c op-global dst (cell! c eval-cell)) (finish! c dst tail))
+      ((:unbound) (emit-bc! c op-imm dst word-unbound) (finish! c dst tail))
+      (else (fail (str "no bytecode for " (get node 0)))))
+    (set-code-offset! c outer)))
+
+;; --- Functions --------------------------------------------------------------
+
+;; How a closure made in parent gets variable v.
+(def- (capture-word parent v)
+  (cond
+    ((and (cv/var-self v) (own? parent v)) 2)
+    ((own? parent v)
+     (let ((r (get (code-regs parent) (cv/var-id v))))
+       (unless r (fail (str "no register to capture " (cv/var-name v))))
+       (+ (* r 4)
+          2
+          (if (boxed? v)
+              1
+              0))))
+    (else (let ((i (get (code-captures parent) (cv/var-id v))))
+            (unless i (fail (str "no capture to capture " (cv/var-name v))))
+            (+ (* i 4)
+               (if (boxed? v)
+                   1
+                   0))))))
+
+(def- (code-bytes words)
+  (let ((bytes (make-bytevector (* 8 (quotient (length words) 5)) 0)))
+    (dotimes (n (quotient (length words) 5))
+      (let ((at (* n 8))
+            (w (* n 5)))
+        (bytevector-u8-set! bytes at (get words w))
+        (bytevector-u8-set! bytes (+ at 1) (get words (+ w 1)))
+        (for ((i :range 2 5))
+          (bytevector-u8-set! bytes (+ at (* 2 (- i 1))) (bitwise-and (get words (+ w i)) 255))
+          (bytevector-u8-set! bytes (+ at (* 2 (- i 1)) 1) (bitwise-arithmetic-shift (get words (+ w i)) -8)))))
+    bytes))
+
+;; Compile the function info into unit, its closure made in parent's code,
+;; and return its number there. Parameters take the first registers, then
+;; the rest parameter or the optionals, whose defaults run when they're
+;; unbound.
+(def (function! unit info parent)
+  (let ((index (length (unit-functions unit)))
+        (c (make-code :unit unit
+                      :info info
+                      :parent parent
+                      :words []
+                      :points []
+                      :offset (or (cv/fn-offset info) 0)
+                      :label 0
+                      :top 1
+                      :locals 0
+                      :regs {}
+                      :captures {}))
+        (params (cv/fn-params info))
+        (optionals (cv/fn-optionals info))
+        (rest (cv/fn-rest info)))
+    (push! (unit-functions unit) nil)
+    (let ((captures (cv/fn-captures info)))
+      (dotimes (i (length captures))
+        (put! (code-captures c) (cv/var-id (get captures i)) i)))
+    (for ((v :in params))
+      (put! (code-regs c) (cv/var-id v) (next-reg! c)))
+    (when rest (put! (code-regs c) (cv/var-id rest) (next-reg! c)))
+    (let ((first-optional (code-top c)))
+      (dotimes (i (length optionals))
+        (next-reg! c))
+      (for ((v :in params))
+        (when (boxed? v) (emit! c op-box 0 (get (code-regs c) (cv/var-id v)) 0 0)))
+      (when (and rest (boxed? rest)) (emit! c op-box 0 (get (code-regs c) (cv/var-id rest)) 0 0))
+      (dotimes (i (length optionals))
+        (let ((slot (+ first-optional i))
+              (pair (get optionals i)))
+          (let ((present (emit-bc! c op-jbound slot 0)))
+            (expr! c (get pair 1) slot #f)
+            (patch! c present (here c))
+            (bind! c (get pair 0) slot)))))
+    (expr! c (cv/fn-body info) (next-reg! c) #t)
+    (put! (unit-functions unit)
+          index
+          [(cv/fn-name info)
+           (length params)
+           (length optionals)
+           (if rest
+               #t
+               #f)
+           (code-locals c)
+           (code-bytes (code-words c))
+           (list-to-array (map (fn (v) (capture-word parent v)) (array-to-list (cv/fn-captures info))))
+           (code-points c)])
+    index))
+
+;; --- Top level --------------------------------------------------------------
+
+;; The unit of a converted top-level form.
+(def (compile-info info)
+  (let ((unit (make-unit :functions [] :literals [] :cells [] :cell-map {} :builtins [])))
+    (function! unit info nil)
+    [(unit-functions unit) (unit-literals unit) (unit-cells unit) (unit-builtins unit)]))
+
+;; The unit of an expanded top-level form.
+(def (compile-top form)
+  (compile-info (cv/convert-top form)))
+
+;; The closure that runs an expanded top-level form.
+(def (install-top form)
+  (%bytecode-install (compile-top form)))

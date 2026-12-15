@@ -24,9 +24,9 @@ runtime_include = include_directories('include', 'src')
 runtime_deps = [dependency('libffi'), dependency('threads'), dl, libm]
 runtime_args = [
   '-DOTIUM_LIBRARY_DIR="@0@"'.format(source_root / 'lib'),
-  '-DOTIUM_BOOTSTRAP_FILE="@0@"'.format(source_root / 'c/src/primitives.ot'),
   '-DOTIUM_DEV_FILE="@0@"'.format(source_root / 'c/src/dev.ot'),
   '-DOTIUM_BOOT_FILE="@0@"'.format(build_root / 'otium.boot'),
+  '-DOTIUM_VM_BOOT_FILE="@0@"'.format(build_root / 'otium-vm.boot'),
   '-DOTIUM_TEST_FIXTURE_DIR="@0@"'.format(build_root),
   '-DOTIUM_TEST_LIBRARY_EXTENSION="@0@"'.format(extension),
 ]
@@ -67,7 +67,7 @@ native_sources = []
 runtime_link = []
 sljit_include = include_directories('../native/vendor/sljit')
 if native_enabled
-  native_sources = files('src/native.c', 'src/fasl.c')
+  native_sources = files('src/native.c')
   runtime_link += static_library('otium-sljit', 'src/sljit.c',
     include_directories: [sljit_include, include_directories('src')],
     override_options: ['warning_level=0', 'werror=false'], pic: false, kwargs: no_implicit)

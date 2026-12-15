@@ -15,8 +15,8 @@
 #ifndef OTIUM_BOOT_FILE
 #define OTIUM_BOOT_FILE "otium.boot"
 #endif
-#ifndef OTIUM_BOOTSTRAP_FILE
-#define OTIUM_BOOTSTRAP_FILE "c/src/primitives.ot"
+#ifndef OTIUM_VM_BOOT_FILE
+#define OTIUM_VM_BOOT_FILE "otium-vm.boot"
 #endif
 
 bool oti_host_entry(ot_state* rt) {
@@ -859,8 +859,8 @@ void ot_destroy(ot_state* rt) {
 #endif
   /* Before oti_native_destroy, which unmaps the native stacks. */
   oti_exec_free(rt, &rt->exec);
-#ifdef OTIUM_NATIVE
   oti_boot_destroy(rt);
+#ifdef OTIUM_NATIVE
   oti_native_destroy(rt);
 #endif
   for (size_t i = 0; i < rt->function_count; i++) {
@@ -900,41 +900,91 @@ static bool document(ot_state* rt, uint32_t index, const oti_ast* doc) {
   return true;
 }
 
-#ifdef OTIUM_NATIVE
-/* Compile a form with the native compiler, loading it on first use, and run
- * it. */
 static bool load_boot(ot_state* rt);
 
-static bool native_evaluate(ot_state* rt, const oti_ast* form, ot_value* result, bool prepare) {
+/* What compiling a form may use beyond the program's own limits: the
+ * compiler runs in the program's VM, but its stack and frames aren't the
+ * program's, so they don't count against its limits or its statistics. */
+#define OTI_COMPILER_STACK ((size_t)256 * 1024)
+#define OTI_COMPILER_FRAMES ((size_t)16 * 1024)
+
+typedef struct {
+  size_t stack_limit, frame_limit, max_frames;
+} oti_program_limits;
+
+static oti_program_limits compiler_limits(ot_state* rt) {
+  oti_program_limits saved = {rt->stack_limit, rt->frame_limit, rt->max_frames};
+  if (rt->stack_limit < rt->sp + OTI_COMPILER_STACK) rt->stack_limit = rt->sp + OTI_COMPILER_STACK;
+  if (rt->frame_limit < rt->frame_count + OTI_COMPILER_FRAMES)
+    rt->frame_limit = rt->frame_count + OTI_COMPILER_FRAMES;
+  return saved;
+}
+
+static void program_limits(ot_state* rt, oti_program_limits saved) {
+  rt->stack_limit = saved.stack_limit;
+  rt->stack_room = rt->stack_capacity < rt->stack_limit ? rt->stack_capacity : rt->stack_limit;
+  rt->frame_limit = saved.frame_limit;
+  /* The call fast path relies on frame_capacity never exceeding frame_limit. */
+  if (rt->frame_capacity > rt->frame_limit) rt->frame_capacity = rt->frame_limit;
+  rt->max_frames = saved.max_frames;
+}
+
+/* Load the boot file, if this runtime hasn't, as anything evaluated first
+ * needs: a host that never loaded the core library hasn't. */
+static bool booted(ot_state* rt) {
+  if (rt->boot) return true;
+  uint32_t saved = rt->current_namespace;
+  oti_program_limits limits = compiler_limits(rt);
+  bool ok = load_boot(rt);
+  program_limits(rt, limits);
+  rt->current_namespace = saved;
+  return ok;
+}
+
+/* Compile a form with the compiler in the boot file, loading the boot file
+ * and the compiler on first use, and run it: natively in a native process,
+ * as bytecode in a VM. */
+static bool compiled_evaluate(ot_state* rt, const oti_ast* form, ot_value* result, bool prepare) {
   /* The compiler lives in the boot file, which a host that never loaded the
    * core library hasn't loaded either. */
-  if (!rt->boot) {
-    uint32_t saved = rt->current_namespace;
-    bool ok = load_boot(rt);
-    rt->current_namespace = saved;
-    if (!ok) return false;
-  }
-  uint32_t space = oti_namespace(rt, "otium.compiler", 14);
+  if (!booted(rt)) return false;
+  const char* module = rt->native_mode ? "otium.compiler" : "otium.compiler.bytecode";
+  uint32_t space = oti_namespace(rt, module, strlen(module));
   if (space == UINT32_MAX) return false;
   uint32_t cell = oti_binding_global(rt, space, "install-top", 11, false);
   if (cell == UINT32_MAX || oti_unbound(oti_global_value(rt, cell))) {
     if (!oti_load_module(rt, space)) return false;
     cell = oti_binding_global(rt, space, "install-top", 11, false);
     if (cell == UINT32_MAX || oti_unbound(oti_global_value(rt, cell)))
-      return oti_error(rt, "native compiler is not available");
+      return oti_error(rt, "the compiler is not available");
   }
   ot_value datum = oti_ast_datum(rt, form, true);
-  if (!datum || !oti_native_args(rt, 1)) return false;
-  rt->native.args[0] = datum;
+  if (!datum) return false;
   bool compiling = rt->compiling;
   rt->compiling = true;
-  ot_value thunk = oti_native_invoke(rt, oti_global_value(rt, cell), 1);
+  ot_value thunk;
+#ifdef OTIUM_NATIVE
+  if (rt->native_mode) {
+    if (!oti_native_args(rt, 1)) return false;
+    rt->native.args[0] = datum;
+    thunk = oti_native_invoke(rt, oti_global_value(rt, cell), 1);
+  } else
+#endif
+  {
+    oti_program_limits saved = compiler_limits(rt);
+    ot_value args = oti_cons(rt, datum, OT_EMPTY);
+    thunk = args ? oti_call_list(rt, oti_global_value(rt, cell), args) : 0;
+    program_limits(rt, saved);
+  }
   rt->compiling = compiling;
   if (!thunk || oti_failed(rt)) return false;
-  *result = prepare ? thunk : oti_native_invoke(rt, thunk, 0);
+  if (prepare) *result = thunk;
+#ifdef OTIUM_NATIVE
+  else if (rt->native_mode) *result = oti_native_invoke(rt, thunk, 0);
+#endif
+  else *result = oti_call_list(rt, thunk, OT_EMPTY);
   return *result != 0;
 }
-#endif
 
 /* Top-level begin forms are evaluated in order, so declarations from earlier
  * forms are visible before later forms are compiled. */
@@ -986,8 +1036,6 @@ static bool evaluate_raw_mode(ot_state* rt, const oti_ast* form, ot_value* resul
     *result = OT_NIL;
     return true;
   }
-  bool ok;
-  uint32_t function;
   if (form->kind == AST_LIST && oti_ast_symbol(form->as.list.first, "require")) {
     if (form->as.list.tail) return oti_error(rt, "require needs a proper specification list");
     if (!oti_require(rt, form->as.list.first->next)) return false;
@@ -1041,22 +1089,8 @@ static bool evaluate_raw_mode(ot_state* rt, const oti_ast* form, ot_value* resul
     replacement.as.list.first = &head;
     form = &replacement;
   }
-#ifdef OTIUM_NATIVE
-  if (rt->native_mode) {
-    if (!native_evaluate(rt, form, result, prepared != NULL)) return false;
-    if (prepared) *prepared = 1;
-  } else
-#endif
-  {
-    bool compiling = rt->compiling;
-    rt->compiling = true;
-    ok = oti_compile(rt, form, &function);
-    rt->compiling = compiling;
-    /* Reclaim unreachable code at the next idle boundary. Macro execution can
-     * retain constants and nested eval closures even if this compile fails. */
-    if (!ok || oti_failed(rt)) return false;
-    if (!oti_execute(rt, function, result)) return false;
-  }
+  if (!compiled_evaluate(rt, form, result, prepared != NULL)) return false;
+  if (prepared) *prepared = 1;
   if (form->kind == AST_LIST) {
     const oti_ast* definition = form->as.list.first;
     if (oti_ast_symbol(definition, "def") || oti_ast_symbol(definition, "def-") ||
@@ -1080,9 +1114,34 @@ bool oti_evaluate_form(ot_state* rt, const oti_ast* form, ot_value* result) {
   return evaluate_raw(rt, form, result);
 }
 
+/* A form expanded by the shared expander, as syntax in arena. */
+oti_ast* oti_expand_form(ot_state* rt, const oti_ast* form, oti_arena* arena) {
+  ot_value values[2] = {OT_NIL, OT_EMPTY};
+  oti_roots roots;
+  oti_roots_push(&rt->heap, &roots, values, 2);
+  values[0] = oti_ast_datum(rt, form, true);
+  if (values[0]) values[1] = oti_cons(rt, values[0], OT_EMPTY);
+  oti_ast* result = NULL;
+  uint32_t global = oti_binding_global(rt, 0, "*expander*", 10, false);
+  if (values[0] && values[1] && global != UINT32_MAX) {
+    bool expanding = rt->expanding;
+    rt->expanding = true;
+    if (!expanding) rt->expansion_calls = 0;
+    /* Expanding is compiling, which doesn't count against the program's
+     * limits. */
+    oti_program_limits saved = compiler_limits(rt);
+    ot_value expanded = oti_call_list(rt, oti_global_value(rt, global), values[1]);
+    program_limits(rt, saved);
+    rt->expanding = expanding;
+    if (expanded) result = oti_syntax_value_at(rt, expanded, arena, form->offset);
+  }
+  oti_roots_pop(&rt->heap, &roots);
+  return result;
+}
+
 static bool evaluate_expanded_mode(ot_state* rt, const oti_ast* form, ot_value* result,
                                    int* prepared) {
-  if (!rt->shared_expander) return evaluate_raw_mode(rt, form, result, prepared);
+  if (!booted(rt)) return false;
   const oti_ast* head = form->kind == AST_LIST ? form->as.list.first : NULL;
   if (oti_ast_symbol(head, "begin") || oti_ast_symbol(head, "require") ||
       oti_ast_symbol(head, "ns"))
@@ -1248,44 +1307,27 @@ char* oti_read_source_file(ot_state* rt, const char* path, size_t limit, const c
   return buffer;
 }
 
-/* Evaluate a runtime library file in the root namespace. */
-static bool eval_library_file(ot_state* rt, const char* path, const char* what) {
-  size_t length;
-  int error;
-  char* source = oti_read_source_file(rt, path, OTI_SOURCE_LIMIT, what, &length, &error);
-  if (error) return oti_errorf(rt, "cannot open %s", what);
-  if (!source) return false;
-  uint32_t saved = rt->current_namespace, source_id = rt->source;
-  rt->current_namespace = 0;
-  rt->source = OTI_NO_SOURCE;
-  ot_value result;
-  bool ok = ot_eval(rt, source, length, &result);
-  rt->current_namespace = saved;
-  rt->source = source_id;
-  free(source);
-  return ok;
-}
-
-/* Join a library directory and a relative path. NULL when out of memory. */
-static char* library_path(ot_state* rt, const char* directory, const char* file) {
-  size_t n = strlen(directory) + strlen(file) + 2;
-  char* path = malloc(n);
-  if (!path) {
-    oti_error(rt, "out of host memory");
-    return NULL;
-  }
-  snprintf(path, n, "%s/%s", directory, file);
-  return path;
-}
-
-#ifdef OTIUM_NATIVE
-/* A native process loads the compiled expander and core together. */
+/* A process loads the compiled expander and core together, from the boot
+ * file for its mode. */
 static bool load_boot(ot_state* rt) {
-  const char* path = getenv("OTIUM_BOOT");
-  if (!path || !*path) path = OTIUM_BOOT_FILE;
-  if (!oti_classes_init(rt) || !oti_load_boot(rt, path)) return false;
+  const char* path = getenv(rt->native_mode ? "OTIUM_BOOT" : "OTIUM_VM_BOOT");
+  if (!path || !*path) path = rt->native_mode ? OTIUM_BOOT_FILE : OTIUM_VM_BOOT_FILE;
+  /* The boot file can load while a module is being required, whose name its
+   * own ns forms mustn't be checked against. */
+  uint32_t required = rt->required_namespace;
+  rt->required_namespace = UINT32_MAX;
+  bool ok = oti_classes_init(rt) && oti_load_boot(rt, path);
+  /* A VM compiles every form it evaluates, so it loads the compiler with the
+   * boot file. */
+  if (ok && !rt->native_mode) {
+    uint32_t space = oti_namespace(rt, "otium.compiler.bytecode", 23);
+    ok = space != UINT32_MAX && oti_load_module(rt, space);
+  }
+  rt->required_namespace = required;
+  if (!ok) return false;
   rt->shared_expander = rt->core_loaded = true;
   rt->core_locked = !rt->core_unlocked;
+#ifdef OTIUM_NATIVE
   /* Programs compiled ahead of time, for testing the compiler. */
   const char* program = getenv("OTIUM_FASL");
   if (program && *program && !oti_load_fasl(rt, program)) {
@@ -1299,59 +1341,22 @@ static bool load_boot(ot_state* rt) {
     }
     exit(1);
   }
+#endif
   return true;
 }
-#endif
 
+/* The expander and core come from the boot file, compiled. ot_load_core adds
+ * the library directory, but it returns early once the boot file has loaded
+ * core, so this does too. */
 bool ot_load_expander(ot_state* rt, const char* directory) {
   if (!oti_host_entry(rt)) return false;
   if (rt->shared_expander) return true;
-#ifdef OTIUM_NATIVE
-  /* ot_load_core adds the library directory, but it returns early once the
-   * boot file has loaded core. */
-  if (rt->native_mode) return load_boot(rt) && ot_add_load_path(rt, directory);
-#endif
-  if (!oti_classes_init(rt)) return false;
-  char* path = library_path(rt, directory, "otium/expander.ot");
-  if (!path) return false;
-  bool ok = eval_library_file(rt, path, "shared expander");
-  free(path);
-  if (ok) {
-    const char* adapters =
-        "(def (macroexpand-1 form) (expander-expand-head form #t)) "
-        "(def (macroexpand form) (expander-expand-head form #f)) "
-        "(def (macroexpand-all form) (*expander* form)) "
-        "(def (type-pred type) (fn (condition) (condition-of-type? condition type)))";
-    uint32_t saved = rt->current_namespace;
-    rt->current_namespace = 0;
-    ot_value result;
-    uint32_t source_id = rt->source;
-    rt->source = OTI_NO_SOURCE;
-    ok = ot_eval(rt, adapters, strlen(adapters), &result);
-    rt->source = source_id;
-    rt->current_namespace = saved;
-  }
-  if (ok) rt->shared_expander = true;
-  return ok;
+  return load_boot(rt) && ot_add_load_path(rt, directory);
 }
 
 bool ot_load_core(ot_state* rt, const char* directory) {
   if (!oti_host_entry(rt)) return false;
-  if (rt->core_loaded) return true;
-  if (!ot_load_expander(rt, directory)) return false;
-  /* A native process's boot file holds core as well. */
-  if (rt->core_loaded) return true;
-  if (!ot_add_load_path(rt, directory)) return false;
-  char* path = library_path(rt, directory, "otium/core.ot");
-  if (!path) return false;
-  bool ok = eval_library_file(rt, OTIUM_BOOTSTRAP_FILE, "bootstrap library") &&
-            eval_library_file(rt, path, "core library");
-  free(path);
-  if (ok) {
-    rt->core_loaded = true;
-    rt->core_locked = !rt->core_unlocked;
-  }
-  return ok;
+  return rt->core_loaded || ot_load_expander(rt, directory);
 }
 
 void ot_unlock_core(ot_state* rt) {

@@ -1,14 +1,13 @@
 #include "internal.h"
 
-/* Loading fasls and boot files in native processes. The format is described
- * in lib/otium/compiler/fasl.ot, which writes them: units to install and
- * run, and directives that replay what the evaluator does around them. A
- * boot file is a fasl whose main entries load the expander and core, with
- * module sections that require loads instead of source. */
+/* Loading fasls and boot files. The format is described in
+ * lib/otium/compiler/fasl.ot, which writes them: units to install and run,
+ * and directives that replay what the evaluator does around them. A boot
+ * file is a fasl whose main entries load the expander and core, with module
+ * sections that require loads instead of source. Native processes load
+ * native units, and VM processes bytecode units, which start with an array
+ * of functions where native units start with their code. */
 
-#ifdef OTIUM_NATIVE
-
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -109,14 +108,14 @@ static const char* f_text(oti_fasl* f, size_t* length) {
   return text;
 }
 
-static bool push(ot_state* rt, ot_value v) {
+static bool fasl_push(ot_state* rt, ot_value v) {
   if (!v || !oti_stack(rt, rt->sp + 1)) return false;
   rt->stack[rt->sp] = v;
   rt->sp = rt->sp + 1;
   return true;
 }
 
-static ot_value pop(ot_state* rt) {
+static ot_value fasl_pop(ot_state* rt) {
   rt->sp = rt->sp - 1;
   return rt->stack[rt->sp];
 }
@@ -150,68 +149,76 @@ static bool malformed(oti_fasl* f) {
 }
 
 /* Read a datum and push it on rt->stack. */
-static bool datum(oti_fasl* f, unsigned depth) {
+static bool fasl_datum(oti_fasl* f, unsigned depth) {
   ot_state* rt = f->rt;
   if (f->bad || f->p >= f->end || depth > 10000) return malformed(f);
   unsigned tag = *f->p++;
   size_t length;
   const char* text;
   switch (tag) {
-    case D_NIL: return push(rt, OT_NIL);
-    case D_TRUE: return push(rt, OT_TRUE);
-    case D_FALSE: return push(rt, OT_FALSE);
-    case D_EMPTY: return push(rt, OT_EMPTY);
-    case D_EOF: return push(rt, OT_EOF);
-    case D_INT: return push(rt, ot_int((intptr_t)f_signed(f)));
-    case D_CHAR: return push(rt, ((ot_value)f_unsigned(f) << 8) | TAG_CHAR);
+    case D_NIL: return fasl_push(rt, OT_NIL);
+    case D_TRUE: return fasl_push(rt, OT_TRUE);
+    case D_FALSE: return fasl_push(rt, OT_FALSE);
+    case D_EMPTY: return fasl_push(rt, OT_EMPTY);
+    case D_EOF: return fasl_push(rt, OT_EOF);
+    case D_INT: {
+      /* A fasl made on a 64-bit machine can hold integers too big here. */
+      int64_t n = f_signed(f);
+      if (n < INTPTR_MIN / 2 || n > INTPTR_MAX / 2)
+        return oti_error(rt, "fasl integer exceeds immediate range");
+      return fasl_push(rt, ot_int((intptr_t)n));
+    }
+    case D_CHAR: return fasl_push(rt, ((ot_value)f_unsigned(f) << 8) | TAG_CHAR);
     case D_FLOAT: {
       text = f_text(f, &length);
       char buffer[64];
       if (length >= sizeof(buffer)) return malformed(f);
       memcpy(buffer, text, length);
       buffer[length] = 0;
-      return push(rt, oti_float(rt, strtod(buffer, NULL)));
+      return fasl_push(rt, oti_float(rt, strtod(buffer, NULL)));
     }
-    case D_STRING: text = f_text(f, &length); return push(rt, oti_text(rt, K_STRING, text, length));
+    case D_STRING:
+      text = f_text(f, &length);
+      return fasl_push(rt, oti_text(rt, K_STRING, text, length));
     case D_SYMBOL:
       text = f_text(f, &length);
-      return push(rt, oti_intern(rt, K_SYMBOL, text, length));
+      return fasl_push(rt, oti_intern(rt, K_SYMBOL, text, length));
     case D_GENSYM: {
       text = f_text(f, &length);
-      return push(rt, gensym(f, text, length, f_unsigned(f)));
+      return fasl_push(rt, gensym(f, text, length, f_unsigned(f)));
     }
     case D_KEYWORD: {
       text = f_text(f, &length);
       oti_span parts[] = {{":", 1}, {text, length}};
-      return push(rt, oti_intern_join(rt, K_KEYWORD, parts, 2));
+      return fasl_push(rt, oti_intern_join(rt, K_KEYWORD, parts, 2));
     }
     case D_LIST: {
       size_t count = (size_t)f_unsigned(f);
       for (size_t i = 0; i < count; i++)
-        if (!datum(f, depth + 1)) return false;
-      if (!datum(f, depth + 1)) return false;
+        if (!fasl_datum(f, depth + 1)) return false;
+      if (!fasl_datum(f, depth + 1)) return false;
       for (size_t i = 0; i < count; i++) {
         ot_value pair = oti_alloc(rt, K_PAIR, 2, 0);
         if (!pair) return false;
-        oti_as_pair(pair)->cdr = pop(rt);
-        oti_as_pair(pair)->car = pop(rt);
-        if (!push(rt, pair)) return false;
+        oti_as_pair(pair)->cdr = fasl_pop(rt);
+        oti_as_pair(pair)->car = fasl_pop(rt);
+        if (!fasl_push(rt, pair)) return false;
       }
       return true;
     }
     case D_ARRAY: {
       size_t count = (size_t)f_unsigned(f), base = rt->sp;
       for (size_t i = 0; i < count; i++)
-        if (!datum(f, depth + 1)) return false;
+        if (!fasl_datum(f, depth + 1)) return false;
       ot_value array = oti_array_from(rt, base, count);
       rt->sp = base;
-      return push(rt, array);
+      return fasl_push(rt, array);
     }
     case D_BYTES: {
       text = f_text(f, &length);
       ot_value bytes = oti_bytes_new(rt, length);
       if (bytes) memcpy(oti_bytes_data(bytes), text, length);
-      return push(rt, bytes);
+      return fasl_push(rt, bytes);
     }
     case D_CELL: {
       size_t space_length, name_length;
@@ -221,11 +228,11 @@ static bool datum(oti_fasl* f, unsigned depth) {
       if (space == UINT32_MAX) return false;
       uint32_t cell = oti_binding_global(rt, space, name, name_length, true);
       if (cell == UINT32_MAX) return false;
-      return push(rt, ot_int((intptr_t)cell));
+      return fasl_push(rt, ot_int((intptr_t)cell));
     }
     case D_OBJECT_CLASS:
       if (!oti_classes_init(rt)) return false;
-      return push(rt, rt->classes[C_OBJECT]);
+      return fasl_push(rt, rt->classes[C_OBJECT]);
     default: return malformed(f);
   }
 }
@@ -236,7 +243,7 @@ static bool fasl_error(oti_fasl* f) {
 }
 
 /* Skip one datum without building it. */
-static bool skip_datum(oti_fasl* f) {
+static bool fasl_skip_datum(oti_fasl* f) {
   if (f->p >= f->end) return malformed(f);
   unsigned tag = *f->p++;
   size_t length;
@@ -265,13 +272,13 @@ static bool skip_datum(oti_fasl* f) {
     case D_LIST: {
       size_t count = (size_t)f_unsigned(f);
       for (size_t i = 0; i <= count; i++)
-        if (!skip_datum(f)) return false;
+        if (!fasl_skip_datum(f)) return false;
       return true;
     }
     case D_ARRAY: {
       size_t count = (size_t)f_unsigned(f);
       for (size_t i = 0; i < count; i++)
-        if (!skip_datum(f)) return false;
+        if (!fasl_skip_datum(f)) return false;
       return true;
     }
     default: return malformed(f);
@@ -286,12 +293,12 @@ static bool skip_entry(oti_fasl* f) {
     case F_FORM:
     case F_DEFONCE:
     case F_NAMESPACE:
-    case F_SOURCE: return skip_datum(f);
-    case F_MACRO: return skip_datum(f) && skip_datum(f);
-    case F_DOC: return skip_datum(f) && skip_datum(f) && skip_datum(f);
+    case F_SOURCE: return fasl_skip_datum(f);
+    case F_MACRO: return fasl_skip_datum(f) && fasl_skip_datum(f);
+    case F_DOC: return fasl_skip_datum(f) && fasl_skip_datum(f) && fasl_skip_datum(f);
     case F_END_MODULE: return true;
     case F_MODULE:
-      if (!skip_datum(f)) return false;
+      if (!fasl_skip_datum(f)) return false;
       while (f->p < f->end && *f->p != F_END_MODULE)
         if (!skip_entry(f)) return false;
       if (f->p >= f->end) return malformed(f);
@@ -344,14 +351,28 @@ static bool run(oti_fasl* f, bool in_module) {
     bool ok = true;
     switch (tag) {
       case F_UNIT: {
-        if (!datum(f, 0)) return f->bad ? fasl_error(f) : false;
-        ot_value thunk = oti_native_install(rt, rt->sp - 1);
+        if (!fasl_datum(f, 0)) return f->bad ? fasl_error(f) : false;
+        ot_value unit = rt->stack[rt->sp - 1];
+        bool native = oti_kind(unit, K_ARRAY) && oti_as_array(unit)->length &&
+                      oti_kind(oti_as_array_data(oti_as_array(unit)->data)->items[0], K_BYTEVECTOR);
+        if (native != rt->native_mode)
+          return oti_error(rt, native ? "a native fasl needs a native process"
+                                      : "a bytecode fasl needs a VM process");
+#ifdef OTIUM_NATIVE
+        if (native) {
+          ot_value thunk = oti_native_install(rt, rt->sp - 1);
+          rt->sp = base;
+          ok = thunk && oti_native_invoke(rt, thunk, 0);
+          break;
+        }
+#endif
+        ot_value thunk = oti_bytecode_install(rt, rt->sp - 1);
         rt->sp = base;
-        ok = thunk && oti_native_invoke(rt, thunk, 0);
+        ok = thunk && oti_call_list(rt, thunk, OT_EMPTY);
         break;
       }
       case F_FORM: {
-        if (!datum(f, 0)) return f->bad ? fasl_error(f) : false;
+        if (!fasl_datum(f, 0)) return f->bad ? fasl_error(f) : false;
         oti_arena arena;
         oti_arena_init(&arena, OTI_SOURCE_LIMIT);
         oti_ast* form = oti_syntax_value(rt, rt->stack[rt->sp - 1], &arena);
@@ -361,7 +382,7 @@ static bool run(oti_fasl* f, bool in_module) {
         break;
       }
       case F_MACRO: {
-        if (!datum(f, 0) || !datum(f, 0)) return f->bad ? fasl_error(f) : false;
+        if (!fasl_datum(f, 0) || !fasl_datum(f, 0)) return f->bad ? fasl_error(f) : false;
         uint32_t cell = current_global(rt, rt->stack[base]);
         ok = cell != UINT32_MAX;
         ot_value macro = ok ? oti_alloc(rt, K_MACRO, 1, 0) : 0;
@@ -375,7 +396,8 @@ static bool run(oti_fasl* f, bool in_module) {
         break;
       }
       case F_DOC: {
-        if (!datum(f, 0) || !datum(f, 0) || !datum(f, 0)) return f->bad ? fasl_error(f) : false;
+        if (!fasl_datum(f, 0) || !fasl_datum(f, 0) || !fasl_datum(f, 0))
+          return f->bad ? fasl_error(f) : false;
         uint32_t cell = current_global(rt, rt->stack[base]);
         ok = cell != UINT32_MAX;
         if (ok) {
@@ -385,7 +407,7 @@ static bool run(oti_fasl* f, bool in_module) {
         break;
       }
       case F_DEFONCE: {
-        if (!datum(f, 0)) return f->bad ? fasl_error(f) : false;
+        if (!fasl_datum(f, 0)) return f->bad ? fasl_error(f) : false;
         uint32_t cell = current_global(rt, rt->stack[base]);
         ok = cell != UINT32_MAX;
         /* The definition and its doc entry are skipped together. */
@@ -397,7 +419,7 @@ static bool run(oti_fasl* f, bool in_module) {
         break;
       }
       case F_NAMESPACE: {
-        if (!datum(f, 0)) return f->bad ? fasl_error(f) : false;
+        if (!fasl_datum(f, 0)) return f->bad ? fasl_error(f) : false;
         size_t length;
         const char* text = oti_text_bytes(rt->stack[base], &length);
         uint32_t space = oti_namespace(rt, text, length);
@@ -406,13 +428,27 @@ static bool run(oti_fasl* f, bool in_module) {
         break;
       }
       case F_SOURCE: {
-        if (!datum(f, 0)) return f->bad ? fasl_error(f) : false;
+        if (!fasl_datum(f, 0)) return f->bad ? fasl_error(f) : false;
         ot_value path = rt->stack[base];
         if (oti_kind(path, K_STRING)) {
           size_t length;
           const char* text = oti_text_bytes(path, &length);
           char* copy = oti_strndup(rt, text, length);
           if (!copy) return false;
+#ifdef OTIUM_LIBRARY_DIR
+          /* A boot file names its modules relative to the library. */
+          if (in_module && copy[0] != '/') {
+            size_t n = strlen(OTIUM_LIBRARY_DIR) + length + 2;
+            char* joined = malloc(n);
+            if (!joined) {
+              free(copy);
+              return oti_error(rt, "out of host memory");
+            }
+            snprintf(joined, n, "%s/%s", OTIUM_LIBRARY_DIR, copy);
+            free(copy);
+            copy = joined;
+          }
+#endif
           rt->source = oti_source_id(rt, copy);
           free(copy);
         } else rt->source = OTI_NO_SOURCE;
@@ -425,8 +461,8 @@ static bool run(oti_fasl* f, bool in_module) {
   }
 }
 
-static bool load(ot_state* rt, const unsigned char* bytes, size_t length, size_t start,
-                 bool in_module) {
+static bool fasl_load(ot_state* rt, const unsigned char* bytes, size_t length, size_t start,
+                      bool in_module) {
   oti_fasl f = {.rt = rt, .base = bytes, .p = bytes + start, .end = bytes + length};
   oti_roots_push(&rt->heap, &f.gensym_roots, NULL, 0);
   bool ok = run(&f, in_module);
@@ -467,32 +503,26 @@ static bool index_modules(ot_state* rt, oti_boot* boot) {
   return true;
 }
 
-static unsigned char* read_file(const char* path, size_t* length) {
-  FILE* file = fopen(path, "rb");
-  if (!file) return NULL;
-  fseek(file, 0, SEEK_END);
-  long size = ftell(file);
-  fseek(file, 0, SEEK_SET);
-  unsigned char* bytes = size > 0 ? malloc((size_t)size) : NULL;
-  if (bytes && fread(bytes, 1, (size_t)size, file) != (size_t)size) {
+/* A fasl's bytes, read as source files are, or NULL with an error. */
+static unsigned char* read_fasl(ot_state* rt, const char* path, size_t* length) {
+  int open_error;
+  char* bytes = oti_read_source_file(rt, path, OTI_SOURCE_LIMIT, path, length, &open_error);
+  if (!bytes && open_error) oti_errorf(rt, "cannot open %s", path);
+  if (bytes && (*length < 8 || memcmp(bytes, "OTFASL01", 8))) {
     free(bytes);
-    bytes = NULL;
+    oti_errorf(rt, "not a fasl: %s", path);
+    return NULL;
   }
-  fclose(file);
-  *length = bytes ? (size_t)size : 0;
-  return bytes;
+  return (unsigned char*)bytes;
 }
 
 /* Run a fasl's entries once. */
 bool oti_load_fasl(ot_state* rt, const char* path) {
   size_t length;
-  unsigned char* bytes = read_file(path, &length);
-  if (!bytes || length < 8 || memcmp(bytes, "OTFASL01", 8)) {
-    free(bytes);
-    return oti_errorf(rt, "not a fasl: %s", path);
-  }
+  unsigned char* bytes = read_fasl(rt, path, &length);
+  if (!bytes) return false;
   uint32_t space = rt->current_namespace, source = rt->source;
-  bool ok = load(rt, bytes, length, 8, false);
+  bool ok = fasl_load(rt, bytes, length, 8, false);
   rt->current_namespace = space;
   rt->source = source;
   free(bytes);
@@ -500,29 +530,16 @@ bool oti_load_fasl(ot_state* rt, const char* path) {
 }
 
 bool oti_load_boot(ot_state* rt, const char* path) {
-  FILE* file = fopen(path, "rb");
-  if (!file) return oti_errorf(rt, "cannot open boot file %s", path);
   oti_boot* boot = calloc(1, sizeof(*boot));
-  if (!boot) {
-    fclose(file);
-    return oti_error(rt, "out of host memory");
-  }
-  fseek(file, 0, SEEK_END);
-  long size = ftell(file);
-  fseek(file, 0, SEEK_SET);
-  boot->bytes = size > 0 ? malloc((size_t)size) : NULL;
-  bool ok = boot->bytes && fread(boot->bytes, 1, (size_t)size, file) == (size_t)size;
-  fclose(file);
-  boot->length = ok ? (size_t)size : 0;
-  if (!ok || boot->length < 8 || memcmp(boot->bytes, "OTFASL01", 8)) {
-    free(boot->bytes);
+  if (!boot) return oti_error(rt, "out of host memory");
+  if (!(boot->bytes = read_fasl(rt, path, &boot->length))) {
     free(boot);
-    return oti_errorf(rt, "not a boot file: %s", path);
+    return false;
   }
   rt->boot = boot;
   if (!index_modules(rt, boot)) return false;
   uint32_t space = rt->current_namespace, source = rt->source;
-  ok = load(rt, boot->bytes, boot->length, 8, false);
+  bool ok = fasl_load(rt, boot->bytes, boot->length, 8, false);
   rt->current_namespace = space;
   rt->source = source;
   return ok;
@@ -537,7 +554,7 @@ bool oti_boot_module(ot_state* rt, const char* name, bool* found) {
   for (size_t i = 0; i < boot->module_count; i++)
     if (!strcmp(boot->modules[i].name, name)) {
       *found = true;
-      return load(rt, boot->bytes, boot->modules[i].end, boot->modules[i].start, true);
+      return fasl_load(rt, boot->bytes, boot->modules[i].end, boot->modules[i].start, true);
     }
   return true;
 }
@@ -551,5 +568,3 @@ void oti_boot_destroy(ot_state* rt) {
   free(boot);
   rt->boot = NULL;
 }
-
-#endif

@@ -216,7 +216,7 @@ TEST(text_survives_collection_in_small_heap) {
            FIXTURE);
   eval(rt, source);
   check_printed(rt,
-                "(let loop ((n 10000) (value (text \"retained\"))) "
+                "(let loop ((n 100000) (value (text \"retained\"))) "
                 "(if (= n 0) value (loop (- n 1) (text value))))",
                 "retained");
   CHECK(ot_get_stats(rt).collections > 10);
@@ -226,8 +226,9 @@ TEST(text_survives_collection_in_small_heap) {
 TEST(allocation_reports_heap_exhaustion) {
   ot_state* rt = new_runtime(128, 64);
   ot_value result;
-  const char* exhaustion = "(otium.ffi/%alloc 5 1)";
-  CHECK(!ot_eval(rt, exhaustion, strlen(exhaustion), &result));
+  eval(rt, "(def (allocate) (otium.ffi/%alloc 5 1))");
+  fill_heap(rt, 0);
+  CHECK(!ot_call(rt, "allocate", NULL, 0, &result));
   CHECK(strstr(ot_error(rt), "heap exhausted"));
   CHECK(ot_call(rt, "otium.ffi/allocation-count", NULL, 0, &result) && result == ot_int(0));
   CHECK(ot_call(rt, "otium.ffi/allocation-bytes", NULL, 0, &result) && result == ot_int(0));

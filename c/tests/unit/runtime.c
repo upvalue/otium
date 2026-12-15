@@ -83,7 +83,7 @@ TEST(core_evaluation) {
   check_error(rt, "(set! missing 1)", "unbound");
   check_error(rt, "missing", "unbound");
   check_error(rt, "(fn (x x) x)", "duplicate");
-  check_error(rt, "(let ((x 1 2)) x)", "initializer");
+  check_error(rt, "(let ((x 1 2)) x)", "invalid binding");
   check_error(rt, "((fn (x) x) 1 2)", "arguments");
   check_error(rt, "(+ 1 #f)", "number");
   check_error(rt, "(/ 1 0)", "zero");
@@ -146,7 +146,8 @@ TEST(collection_keeps_live_values) {
             "  (if (= i 0) (+ (keep) (car p))"
             "      (loop (- i 1) (cons 1 nil)))))",
             43);
-  CHECK(ot_get_stats(rt).collections > 100);
+  /* The heap holds the boot file as well, so collections come less often. */
+  CHECK(ot_get_stats(rt).collections > 10);
   ot_gc_stress(rt, true);
   check_int(
       rt,
@@ -206,6 +207,8 @@ TEST(large_frame) {
 
 TEST(arrays) {
   ot_state* rt = new_runtime(32 * 1024, 4096);
+  /* get and push! are redefined below. */
+  ot_unlock_core(rt);
   ot_gc_stress(rt, true);
   check_true(rt, "(equal? [1 [2] '(3 . 4)] [1 [2] '(3 . 4)])");
   CHECK(eval(rt, "(equal? [1] [1.0])") == OT_FALSE);
@@ -268,6 +271,8 @@ TEST(long_list_equality) {
 
 TEST(tables) {
   ot_state* rt = new_runtime(256 * 1024, 8192);
+  /* put! is redefined below. */
+  ot_unlock_core(rt);
   ot_gc_stress(rt, true);
   CHECK(eval(rt, "(equal? {:a 1} {:a 1})") == OT_FALSE);
   check_true(rt, "(equal? (keys {:a 1 :b 2 :a 3}) [:a :b])");
@@ -365,8 +370,11 @@ TEST(rest_arguments) {
   CHECK(ot_get_stats(rt).collections == collections);
   ot_value many[512];
   for (size_t i = 0; i < 512; i++) many[i] = ot_int((intptr_t)i);
+  fill_heap(rt, 64);
   CHECK(!ot_call(rt, "gather", many, 512, &result));
   CHECK(strstr(ot_error(rt), "heap exhausted"));
+  release_heap(rt);
+  ot_gc_stress(rt, true);
   check_int(rt, "(+ 20 22)", 42);
   check_error(rt, "((fn (x & args) args))", "arguments");
   check_error(rt, "(fn (x & x) x)", "duplicate");
@@ -374,12 +382,14 @@ TEST(rest_arguments) {
   check_error(rt, "(fn (x &) x)", "rest");
   check_error(rt, "(fn (x & y z) x)", "rest");
   check_error(rt, "(fn (x & y . z) x)", "rest");
-  check_error(rt, "(fn (x . 1) x)", "rest");
+  check_error(rt, "(fn (x . 1) x)", "invalid parameter list");
   ot_destroy(rt);
 }
 
 TEST(apply_calls) {
   ot_state* rt = new_runtime(32768, 4096);
+  /* apply is redefined below. */
+  ot_unlock_core(rt);
   ot_gc_stress(rt, true);
   check_int(rt, "(apply + '(1 2 3))", 6);
   check_int(rt, "(apply + 1 2 [3 4])", 10);
@@ -475,7 +485,7 @@ TEST(optional_arguments) {
   check_error(rt, "(fn (&optional (x)) x)", "default");
   check_error(rt, "(fn (&optional (x 1 2)) x)", "default");
   check_error(rt, "(fn (&optional (x 1) & rest) x)", "default");
-  check_error(rt, "(fn (&optional (x 1) . rest) x)", "rest");
+  check_error(rt, "(fn (&optional (x 1) . rest) x)", "after &optional");
   check_error(rt, "(fn (x &optional (x 1)) x)", "duplicate");
   check_error(rt, "(fn (&optional (x 1) (x 2)) x)", "duplicate");
   ot_destroy(rt);

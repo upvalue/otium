@@ -87,6 +87,11 @@ loc *args:
 c-lint *args:
     c/tools/c-lint {{args}}
 
+# Refresh the checked-in boot file VM builds start from (c/otium-vm.boot)
+vm-seed: build
+    cp "$OTIUM_BUILD/otium-vm.boot" c/otium-vm.boot
+    meson compile -C "$OTIUM_BUILD"
+
 # Managed-pointer analysis of the C runtime; needs LLVM development tools
 gc-lint *args:
     c/tools/gc-lint/run {{args}}

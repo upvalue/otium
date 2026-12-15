@@ -1,4 +1,5 @@
 #include "internal.h"
+#include <stdlib.h>
 #include <string.h>
 
 /* GCC and Clang dispatch through a label table; other compilers, or builds with
@@ -159,14 +160,6 @@ bool oti_apply(ot_state* rt, size_t call, size_t argc, bool tail) {
     return true;
   }
   return oti_enter(rt, call, argc, tail);
-}
-
-bool oti_execute(ot_state* rt, uint32_t function, ot_value* result) {
-  ot_value closure = oti_alloc_closure(rt, 0);
-  if (!closure) return false;
-  oti_closure_set_function(closure, function);
-  *result = oti_call_list(rt, closure, OT_EMPTY);
-  return *result != 0;
 }
 
 bool oti_invoke(ot_state* rt, size_t argc, ot_value* result) {
@@ -1001,4 +994,49 @@ ot_value oti_call_list(ot_state* rt, ot_value function, ot_value args) {
   rt->callback_depth--;
   vm_height(rt, base);
   return result;
+}
+
+/* Eval values retain the namespace where they were obtained: each is a
+ * closure that calls eval-in-namespace with its namespace. */
+ot_value oti_evaluator(ot_state* rt, uint32_t space) {
+#ifdef OTIUM_NATIVE
+  if (rt->native_mode) {
+    for (size_t i = 0; i < rt->constant_count; i++)
+      if (rt->constant_state[i] && oti_native_evaluator(rt, rt->constants[i], space))
+        return rt->constants[i];
+    ot_value v = oti_native_make_evaluator(rt, space);
+    return v && oti_constant(rt, v) != UINT32_MAX ? v : 0;
+  }
+#endif
+  for (size_t i = 0; i < rt->constant_count; i++) {
+    ot_value v = rt->constants[i];
+    if (!oti_kind(v, K_CLOSURE)) continue;
+    oti_function* fn = rt->functions[oti_closure_function(v)];
+    if (fn->evaluator && fn->namespace == space) return v;
+  }
+  if (space > INT16_MAX) return oti_fail(rt, "too many namespaces for an evaluator");
+  uint32_t id = oti_new_function(rt);
+  if (id == UINT32_MAX) return 0;
+  oti_function* fn = rt->functions[id];
+  fn->code = malloc(4 * sizeof(oti_instruction));
+  if (!fn->code) {
+    oti_release_function(rt, id);
+    return oti_fail(rt, "out of host memory");
+  }
+  uint32_t builtin = ((uint32_t)B_EVAL_IN_NAMESPACE << 8) | TAG_BUILTIN;
+  uint32_t number = (uint32_t)ot_int((intptr_t)space);
+  /* r2 = eval-in-namespace, r3 = the namespace, r4 = the form. */
+  fn->code[0] = (oti_instruction){OP_IMM, 0, 2, (uint16_t)builtin, (uint16_t)(builtin >> 16)};
+  fn->code[1] = (oti_instruction){OP_IMM, 0, 3, (uint16_t)number, (uint16_t)(number >> 16)};
+  fn->code[2] = (oti_instruction){OP_MOVE, 0, 4, 1, 0};
+  fn->code[3] = (oti_instruction){OP_TAIL_CALL, 0, 2, 2, 0};
+  fn->count = fn->capacity = 4;
+  fn->namespace = space;
+  fn->evaluator = true;
+  fn->arity = 1;
+  fn->locals = 4;
+  ot_value value = oti_alloc_closure(rt, 0);
+  if (!value) return 0;
+  oti_closure_set_function(value, id);
+  return oti_constant(rt, value) == UINT32_MAX ? 0 : value;
 }

@@ -18,7 +18,7 @@ TEST(scopes_survive_collection_under_stress) {
             42);
   check_int(rt,
             "(def (loop-captures) (let ((saved []) (i 0)) "
-            "(while (< i 10) (def x i) (push! saved (fn () x)) (set! i (+ i 1))) "
+            "(while (< i 10) (let () (def x i) (push! saved (fn () x)) (set! i (+ i 1)))) "
             "(churn) (+ ((get saved 0)) ((get saved 9))))) (loop-captures)",
             9);
   check_int(rt, "(let ((p (let ((x (cons 42 nil))) x))) (churn) (car p))", 42);

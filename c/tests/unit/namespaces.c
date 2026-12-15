@@ -4,6 +4,8 @@
 /* Every step builds on the namespaces defined by the ones before it. */
 TEST(namespaces_isolate_and_share_definitions) {
   ot_state* rt = new_runtime(32768, 4096);
+  /* Counted after the boot file has made its namespaces. */
+  eval(rt, "nil");
   size_t initial_spaces = rt->namespace_count;
   ot_gc_stress(rt, true);
   check_int(rt,
@@ -63,7 +65,7 @@ TEST(namespaces_isolate_and_share_definitions) {
     CHECK_EQ_INT(rt->global_count, globals);
   }
   const char* symbol = "ns needs a namespace symbol";
-  const char* nested = "form not implemented by the compiler";
+  const char* nested = "form requires top-level context";
 
   const struct {
     const char* source;

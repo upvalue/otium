@@ -953,34 +953,6 @@ static bool translate(oti_bridge* b) {
 
 /* --- Function records -------------------------------------------------- */
 
-static uint32_t register_function(ot_state* rt) {
-  size_t id = rt->function_free;
-  while (id < rt->function_count && rt->functions[id]) id++;
-  if (id >= UINT32_MAX || !oti_grow(rt, (void**)&rt->functions, &rt->function_capacity, id + 1,
-                                    sizeof(oti_function*))) {
-    oti_error(rt, "too many functions");
-    return UINT32_MAX;
-  }
-  oti_function* f = calloc(1, sizeof(*f));
-  if (!f) {
-    oti_error(rt, "out of host memory");
-    return UINT32_MAX;
-  }
-  f->namespace = rt->current_namespace;
-  f->source = rt->source;
-  if (id == rt->function_count) rt->function_count++;
-  rt->function_free = id + 1;
-  rt->functions[id] = f;
-  return (uint32_t)id;
-}
-
-static void release_function(ot_state* rt, uint32_t id) {
-  if (id >= rt->function_count) return;
-  oti_free_function(rt->functions[id]);
-  rt->functions[id] = NULL;
-  if (id < rt->function_free) rt->function_free = id;
-}
-
 /* A constant slot nothing else shares, for a unit's static closures. */
 static uint32_t fresh_constant(ot_state* rt, ot_value value) {
   size_t index = rt->constant_free;
@@ -1101,7 +1073,7 @@ ot_value oti_native_install(ot_state* rt, size_t slot) {
     if (!ok) oti_error(rt, "native unit: bad cell");
   }
   for (size_t i = 0; ok && i < function_count; i++) {
-    uint32_t id = register_function(rt);
+    uint32_t id = oti_new_function(rt);
     if (id == UINT32_MAX) {
       ok = false;
       break;
@@ -1279,7 +1251,7 @@ ot_value oti_native_install(ot_state* rt, size_t slot) {
   if (installed) return ok ? result : 0;
   /* Nothing refers to a rejected unit's functions yet. Its constants are
    * left for oti_reclaim. */
-  for (size_t i = 0; i < made_functions; i++) release_function(rt, functions[i]);
+  for (size_t i = 0; i < made_functions; i++) oti_release_function(rt, functions[i]);
   free(functions);
   free(constants);
   free(code);
@@ -2245,7 +2217,7 @@ void oti_native_sweep(ot_state* rt) {
       n->codes[kept++] = c;
       continue;
     }
-    for (size_t f = 0; f < c->function_count; f++) release_function(rt, c->functions[f]);
+    for (size_t f = 0; f < c->function_count; f++) oti_release_function(rt, c->functions[f]);
     free_code(c);
   }
   n->code_count = kept;

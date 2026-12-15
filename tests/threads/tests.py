@@ -52,6 +52,7 @@ threads_test('actors real scheduler')(real('tests/threads/actors.ot'))
 threads_test('threads wait queue memory')(seeded('tests/threads/waitq-memory.ot'))
 threads_test('threads mailbox drain')(real('tests/threads/mailbox-drain.ot'))
 threads_test('stack segments')(real('tests/threads/segments.ot'))
+threads_test('threads shared reader')(seeded('tests/threads/shared-reader.ot'))
 
 
 @threads_test('threads preemption')

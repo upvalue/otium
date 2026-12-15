@@ -181,4 +181,86 @@
 (flush-output-port retry-output)
 (check "[7 8 9]" (str sent))
 (close-port retry-output)
+;; Reads and writes built in the core library on the bulk port primitives.
+(def long-line (string-repeat "é" 3000))
+
+(def drip-bytes (string->utf8 (string-append long-line "\r\nnext\n")))
+
+(def drip-offset 0)
+
+(def drip
+  (make-input-port "drip"
+                   {:read (fn (b start _end)
+                            (if (= drip-offset (bytevector-length drip-bytes))
+                                (eof-object)
+                                (begin
+                                  (put! b start (get drip-bytes drip-offset))
+                                  (set! drip-offset (+ drip-offset 1))
+                                  1)))}))
+
+(check long-line (read-line drip))
+(check "next" (read-line drip))
+(check #t (eof-object? (read-line drip)))
+
+(def wide (open-input-string "ééx yz"))
+
+(check 2 (skip-while "é" wide))
+(check "x" (read-until " " wide))
+(check "x yz" (read-all (open-input-string "x yz")))
+(check "yz" (begin (read-char wide) (read-string 5 wide)))
+
+;; Without threads a decode error leaves the bytes before it read, as before.
+(def bad-line (open-input-bytevector #u8(97 98 255 10 99)))
+
+(check 2 (try (read-line bad-line) (catch (error? e) (get e :position))))
+(check 255 (read-u8 bad-line))
+(check "" (read-line bad-line))
+(check "c" (read-line bad-line))
+(check 1 (try (read (open-input-bytevector #u8(97 195))) (catch (error? e) (get e :position))))
+(check 2 (try (read (open-input-bytevector #u8(35 92 195))) (catch (error? e) (get e :position))))
+
+;; A read refuses once the port has moved on, so a racing read starts over.
+(def racing (open-input-string "abc"))
+
+(def mark (%port-position racing))
+
+(read-char racing)
+(check #f (%port-take! racing mark 1 1 :string))
+(check #f (%port-scan racing mark 0 nil #f nil))
+(check #f (%port-byte racing mark 0))
+(check "bc" (read-all racing))
+
+(def wide-datums (open-input-string "#\\é \"é\\\"\" éa (é . #\\λ) #u8(1) ; ü\n:end"))
+
+(check #\é (read wide-datums))
+(check "é\"" (read wide-datums))
+(check 'éa (read wide-datums))
+(check '(é . #\λ) (read wide-datums))
+(check '(bytevector 1) (read wide-datums))
+(check :end (read wide-datums))
+(check #t (eof-object? (read wide-datums)))
+
+(def slices (open-output-string))
+
+(write-string "aé🙂b" slices 1 3)
+(write-string "xyz" slices 2)
+(write-char #\λ slices)
+(write-u8 33 slices)
+(check "é🙂zλ!" (get-output-string slices))
+(check #t (fails? (fn () (write-string "ab" slices 1 3))))
+(check #t (fails? (fn () (write-string #u8(1) slices))))
+(check #t (fails? (fn () (write-char 65 slices))))
+(check #t (fails? (fn () (write-u8 #\A slices))))
+(check #t (fails? (fn () (write-u8 -1 slices))))
+(check #t (fails? (fn () (read-until 1 (open-input-string "x")))))
+
+(def into (make-bytevector 4 0))
+
+(def few (open-input-bytevector #u8(1 2 3)))
+
+(check 2 (read-bytevector! into few 1 3))
+(check "#u8(0 1 2 0)" (str into))
+(check 1 (read-bytevector! into few))
+(check "#u8(3 1 2 0)" (str into))
+(check #t (eof-object? (read-bytevector 1 few)))
 (report "library ports")

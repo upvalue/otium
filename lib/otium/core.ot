@@ -1164,10 +1164,13 @@ Includes runtime builtins, special forms, and the Otium prelude."
       (begin
         (unless (eq? port %missing-argument) (error "read-string: string form takes one argument"))
         (%read-datum-string source))
-      (%read-characters source
-                        (if (eq? port %missing-argument)
-                            (current-input-port)
-                            port))))
+      (%port-text (if (eq? port %missing-argument)
+                      (current-input-port)
+                      port)
+                  nil
+                  #f
+                  source
+                  :string #t)))
 
 (defmethod (close (port Port) outcome)
   (close-port port))
@@ -1186,6 +1189,126 @@ Includes runtime builtins, special forms, and the Otium prelude."
 (def (write-file path text)
   "Write UTF-8 text to path, replacing its contents. Close the port on failure."
   (with ((port (open-output-file path))) (write-string text port)))
+
+;; Port reads look ahead with %port-scan, %port-fill and %port-byte, which
+;; consume nothing, so one that parks is simply made again. One %port-take!
+;; then consumes what they found. Every call after %port-position is passed
+;; the position it returned, and returns #f instead when another thread has
+;; read from the port since; the read then starts over.
+
+;; Scan for text with %port-scan and take it as into says; eof is whether
+;; finding none at the end of input gives the EOF object.
+(def- (%port-text port set until limit into eof)
+  (let ((at (%port-position port))
+        (end (%port-scan port at 0 set until limit)))
+    (cond
+      ((not end) (%port-text port set until limit into eof))
+      ((and eof (= end -1)) (eof-object))
+      (else (let ((n (if (< end 0)
+                         (- -1 end)
+                         end)))
+              (or (%port-take! port at n n into) (%port-text port set until limit into eof)))))))
+
+(def (read-line &optional (port (current-input-port)))
+  "(read-line [port])\nRead a line without its newline and preceding carriage return. Preserve a final unterminated line. Return EOF when no text remains."
+  (let ((at (%port-position port))
+        (end (%port-scan port at 0 "\n" #t nil)))
+    (cond
+      ((not end) (read-line port))
+      ((= end -1) (eof-object))
+      ((< end 0) (or (%port-take! port at (- -1 end) (- -1 end) :string) (read-line port)))
+      (else (let ((keep (if (and (> end 0) (eq? (%port-byte port at (- end 1)) 13))
+                            (- end 1)
+                            end)))
+              (or (%port-take! port at (+ end 1) keep :string) (read-line port)))))))
+
+(def (read-all &optional (port (current-input-port)))
+  "(read-all [port])\nRead the remaining input as UTF-8 text. Return an empty string at EOF."
+  (%port-text port nil #f nil :string #f))
+
+(def (read-until stops &optional (port (current-input-port)))
+  "(read-until stops [port])\nRead characters before the next member of stops, leaving that character unread. Return a string even at EOF."
+  (%port-text port stops #t nil :string #f))
+
+(def (read-while characters &optional (port (current-input-port)))
+  "(read-while characters [port])\nRead the longest prefix drawn from characters. Return a string even at EOF."
+  (%port-text port characters #f nil :string #f))
+
+(def (skip-while characters &optional (port (current-input-port)))
+  "(skip-while characters [port])\nSkip the longest prefix drawn from characters and return its character count."
+  (%port-text port characters #f nil :count #f))
+
+(def (read-bytevector count &optional (port (current-input-port)))
+  "(read-bytevector count [port])\nRead up to count bytes, stopping at EOF. Return EOF if none are available; count zero returns an empty bytevector."
+  (let ((at (%port-position port))
+        (n (min count (%port-fill port count))))
+    (if (and (= n 0) (> count 0))
+        (eof-object)
+        (or (%port-take! port at n n :bytevector) (read-bytevector count port)))))
+
+(def (read-bytevector! bytes &optional (port (current-input-port)) (start 0) (end nil))
+  "(read-bytevector! bytes [port [start [end]]])\nFill a half-open byte range without allocating a result buffer. Return the byte count, or EOF when no bytes are available."
+  (let ((at (%port-position port)))
+    (unless (bytevector? bytes) (error "read-bytevector!: expected bytevector" bytes))
+    (let ((stop (if (nil? end)
+                    (bytevector-length bytes)
+                    end)))
+      (unless (and (int? start) (int? stop) (<= 0 start stop (bytevector-length bytes)))
+        (error "read-bytevector!: invalid port slice" start end))
+      (let ((n (min (- stop start) (%port-fill port (- stop start)))))
+        (cond
+          ((= start stop) 0)
+          ((= n 0) (eof-object))
+          (else (or (%port-take! port at n n bytes start) (read-bytevector! bytes port start end))))))))
+
+(def (write-u8 byte &optional (port (current-output-port)))
+  "(write-u8 byte [port])\nWrite an exact integer byte from 0 to 255 and return nil."
+  (unless (int? byte) (error "write-u8: expected byte" byte))
+  (%port-write port byte))
+
+(def (write-char character &optional (port (current-output-port)))
+  "(write-char character [port])\nWrite one Unicode scalar as UTF-8 and return nil."
+  (unless (char? character) (error "write-char: expected character" character))
+  (%port-write port character))
+
+(def (write-string text &optional (port (current-output-port)) (start 0) (end nil))
+  "(write-string text [port [start [end]]])\nWrite a half-open character range as UTF-8; indexes cost O(end). Return nil."
+  (unless (string? text) (error "write-string: expected string" text))
+  (if (and (eq? start 0) (nil? end))
+      (%port-write port text)
+      (let ((stop (if (nil? end)
+                      (string-length text)
+                      end)))
+        (unless (and (int? start) (int? stop) (<= 0 start stop (string-length text)))
+          (error "write-string: invalid port slice" start end))
+        (%port-write port (substring text start stop)))))
+
+(def (write-bytevector bytes &optional (port (current-output-port)) (start 0) (end nil))
+  "(write-bytevector bytes [port [start [end]]])\nWrite a half-open byte range and return nil."
+  (unless (bytevector? bytes) (error "write-bytevector: expected bytevector" bytes))
+  (%port-write port
+               bytes
+               start
+               (if (nil? end)
+                   (bytevector-length bytes)
+                   end)))
+
+;; read finds where the next datum ends with %port-datum and leaves the
+;; syntax to the string reader.
+(def (read &optional (port (current-input-port)))
+  "(read [port])\nRead one Otium datum, or the EOF object."
+  (let ((at (%port-position port))
+        (end (%port-datum port at)))
+    (if (not end)
+        (read port)
+        (let ((text (let ((n (if (< end 0)
+                                 (- -1 end)
+                                 end)))
+                      (%port-take! port at n n :string))))
+          (cond
+            ((not text) (read port))
+            ((< end 0) (eof-object))
+            (else (%read-datum-string text)))))))
 
 (def- (%string-prefix? chars rest)
   (or (null? rest) (and (pair? chars) (eq? (car chars) (car rest)) (%string-prefix? (cdr chars) (cdr rest)))))

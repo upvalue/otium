@@ -1,0 +1,29 @@
+(require otium.test :refer (check report))
+(require otium.thread :as thread :refer (spawn))
+
+;; Threads reading one port each get whole lines and whole datums: a read
+;; another thread overtakes between finding its end and taking it starts over.
+(def lines (for ((i :range 2000) (out :collect (str "line-" i "-" (string-repeat "é" (remainder i 5))))) => out))
+
+(def (drain read-one port)
+  (let loop ((got '()))
+    (let ((item (read-one port)))
+      (if (eof-object? item)
+          got
+          (loop (cons item got))))))
+
+(def (shared read-one text)
+  (let ((port (open-input-string text)))
+    (apply append (map thread/join (map (fn (_) (spawn drain read-one port)) '(1 2 3 4))))))
+
+(check "lines" (sort lines)
+       (sort (shared read-line (apply string-append (map (fn (line) (str line "\r\n")) lines)))))
+
+(def datums (for ((i :range 500) (out :collect (list i (str "é\"" i) (symbol (str "λ" i)) #\é))) => out))
+
+(def (key datum) (car datum))
+
+(check "datums" datums
+       (sort-by key (shared read (apply string-append (map (fn (d) (str (with-output-to-string (fn () (write d))) " ; note\n")) datums)))))
+
+(report "shared reader")

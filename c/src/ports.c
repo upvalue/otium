@@ -711,6 +711,15 @@ static void consume(ot_value p, size_t n) {
   if (s->kind >= 2) s->offset += n;
 }
 
+/* Raise a decode error at offset ahead from the read point. Reads are only
+ * transactional where the thread can park; elsewhere the bytes before the
+ * invalid one are consumed, as they always were. */
+static ot_value decode_failure(ot_state* rt, ot_value port, size_t ahead) {
+  size_t position = port_object(port)->position + ahead;
+  if (!can_wait(rt)) consume(port, ahead);
+  return oti_decode_error(rt, position);
+}
+
 static int port_character(ot_state* rt, ot_value* port, size_t ahead, uint32_t* cp, size_t* width) {
   int first = peek(rt, port, ahead);
   if (first < 0) return first;
@@ -729,115 +738,11 @@ static int port_character(ot_state* rt, ot_value* port, size_t ahead, uint32_t* 
     else bytes[i] = (unsigned char)b;
   }
   if (!valid || !oti_utf8_scalar(bytes, 0, *width)) {
-    oti_decode_error(rt, port_object(*port)->position + ahead);
+    decode_failure(rt, *port, ahead);
     return -2;
   }
   oti_utf8_next((char*)bytes, *width, 0, cp);
   return 0;
-}
-
-static bool datum_space(uint32_t c) {
-  return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
-}
-
-static bool datum_delimiter(uint32_t c) {
-  return datum_space(c) || (c < 128 && strchr("()[]{}\";'`,", (int)c));
-}
-
-/* Only establish the boundary here; the shared reader validates the syntax. */
-static ot_value read_datum(ot_state* rt, ot_value* port) {
-  enum { NORMAL, ATOM, STRING, ESCAPE, COMMENT, CHAR_FIRST, CHAR_TOKEN } mode = NORMAL;
-
-  size_t depth = 0, length = 0, capacity = 0, token = 0, ahead = 0;
-  bool transaction = can_wait(rt);
-  char closers[512];
-  bool started = false, comma = false, done = false;
-  char* source = NULL;
-  while (!done) {
-    if (!ot_poll_interrupt(rt)) {
-      free(source);
-      return 0;
-    }
-    uint32_t cp;
-    size_t width;
-    int state = port_character(rt, port, ahead, &cp, &width);
-    if (state == -2) {
-      free(source);
-      return 0;
-    }
-    if (state == -1) break;
-    bool delim = datum_delimiter(cp);
-    if (mode == ATOM) {
-      if (length - token == 1 && source[token] == '#' && cp == '\\') mode = CHAR_FIRST;
-      else if (length - token == 1 && source[token] == '#' && cp == '`') mode = NORMAL;
-      else if (length - token == 3 && !memcmp(source + token, "#u8", 3) && cp == '(') {
-        if (depth < sizeof(closers)) closers[depth] = ')';
-        depth++;
-        mode = NORMAL;
-      } else if (delim) {
-        if (!depth) break;
-        mode = NORMAL;
-        continue;
-      }
-    } else if (mode == CHAR_FIRST) {
-      mode = delim ? NORMAL : CHAR_TOKEN;
-      if (delim && !depth) done = true;
-    } else if (mode == CHAR_TOKEN) {
-      if (delim) {
-        if (!depth) break;
-        mode = NORMAL;
-        continue;
-      }
-    } else if (mode == COMMENT) {
-      if (cp == '\n' || cp == '\r') mode = NORMAL;
-    } else if (mode == ESCAPE) mode = STRING;
-    else if (mode == STRING) {
-      if (cp == '\\') mode = ESCAPE;
-      else if (cp == '"') {
-        mode = NORMAL;
-        if (!depth) done = true;
-      }
-    } else {
-      if (comma && cp == '@') comma = false;
-      else {
-        comma = false;
-        if (cp == ';') mode = COMMENT;
-        else if (!datum_space(cp)) {
-          started = true;
-          if (cp == '(' || cp == '[' || cp == '{') {
-            if (depth < sizeof(closers)) closers[depth] = cp == '(' ? ')' : cp == '[' ? ']' : '}';
-            depth++;
-          } else if (cp == ')' || cp == ']' || cp == '}') {
-            if (!depth || closers[depth - 1] != (char)cp) done = true;
-            else if (!--depth) done = true;
-          } else if (cp == '"') mode = STRING;
-          else if (cp == ',' || cp == '\'' || cp == '`') comma = cp == ',';
-          else {
-            token = length;
-            mode = ATOM;
-          }
-        }
-      }
-    }
-    if (depth > 512 || length > 16 * 1024 * 1024 - width) {
-      free(source);
-      return oti_fail(rt, "port datum exceeds reader limit");
-    }
-    if (!oti_grow(rt, (void**)&source, &capacity, length + width, 1)) {
-      free(source);
-      return 0;
-    }
-    char encoded[4];
-    size_t used = oti_utf8_encode(cp, encoded);
-    memcpy(source + length, encoded, used);
-    length += used;
-    if (transaction) ahead += width;
-    else consume(*port, width);
-  }
-  if (transaction) consume(*port, ahead);
-  ot_value result = started ? oti_read_source(rt, source, length) : OT_EOF;
-  free(source);
-  return result;
 }
 
 /* With threads, a call's bytes enter the buffer whole under the port's
@@ -1043,33 +948,14 @@ static ot_value port_get_output(ot_state* rt, size_t first, size_t count, ot_val
   if (port_object(live[0])->kind != (string ? 0u : 1u))
     return oti_fail(rt, "wrong output port kind");
   size_t n = port_object(live[0])->length;
-  char* copy = malloc(n + 1);
-  if (!copy) return oti_fail(rt, "out of host memory");
-  if (n) memcpy(copy, oti_as_buffer_data(port_object(live[0])->buffer)->bytes, n);
-  ot_value result;
-  if (string) {
-    for (size_t i = 0; i < n;) {
-      size_t next = oti_utf8_scalar((unsigned char*)copy, i, n);
-      if (!next) {
-        free(copy);
-        return oti_decode_error(rt, i);
-      }
-      i = next;
-    }
-    result = oti_text(rt, K_STRING, copy, n);
-  } else {
-    result = oti_bytes_new(rt, n);
-    if (result && n) memcpy(oti_bytes_data(result), copy, n);
+  /* An empty port has no buffer yet; any empty source will do. */
+  live[1] = n ? port_object(live[0])->buffer : live[0];
+  for (size_t i = 0; string && i < n;) {
+    size_t next = oti_utf8_scalar(oti_as_buffer_data(live[1])->bytes, i, n);
+    if (!next) return oti_decode_error(rt, i);
+    i = next;
   }
-  free(copy);
-  return result;
-}
-
-static ot_value port_read_datum(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (count > 1) return oti_fail(rt, "read takes an optional port");
-  live[0] = count ? rt->stack[first] : current_standard_port(rt, true);
-  if (!live[0] || !check(rt, live[0], true)) return 0;
-  return read_datum(rt, &live[0]);
+  return oti_text_from(rt, string ? K_STRING : K_BYTEVECTOR, live[1], 0, n);
 }
 
 /* Arguments for the read and write family: `min` leading arguments, the first kept in live[1],
@@ -1101,51 +987,6 @@ static ot_value port_emit(ot_state* rt, ot_value live[2], const char* source, si
   return ok ? OT_NIL : 0;
 }
 
-static ot_value port_write_u8(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (!port_arguments(rt, first, count, live, 1, 2, false)) return 0;
-  size_t byte;
-  if (!oti_natural(live[1], &byte) || byte > 255) return oti_fail(rt, "expected byte");
-  char one = (char)byte;
-  return port_emit(rt, live, &one, 1);
-}
-
-static ot_value port_write_char(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (!port_arguments(rt, first, count, live, 1, 2, false)) return 0;
-  if ((live[1] & 255) != TAG_CHAR) return oti_fail(rt, "expected character");
-  char one[4];
-  size_t n = oti_utf8_encode((uint32_t)(live[1] >> 8), one);
-  return port_emit(rt, live, one, n);
-}
-
-/* write-string and write-bytevector */
-static ot_value port_write_sequence(ot_state* rt, size_t first, size_t count, ot_value live[2],
-                                    bool string) {
-  if (!port_arguments(rt, first, count, live, 1, 4, false)) return 0;
-  if (!oti_kind(live[1], string ? K_STRING : K_BYTEVECTOR))
-    return oti_fail(rt, "invalid output data");
-  size_t length = oti_bytes_length(live[1]), items = length;
-  const char* source = (char*)oti_bytes_data(live[1]);
-  if (string) {
-    items = 0;
-    for (size_t i = 0; i < length; items++) {
-      uint32_t cp;
-      i = oti_utf8_next(source, length, i, &cp);
-    }
-  }
-  size_t start, end;
-  if (!range(rt, first + 2, count > 2 ? count - 2 : 0, items, &start, &end)) return 0;
-  if (string) {
-    size_t lo = 0, hi;
-    uint32_t cp;
-    for (size_t i = 0; i < start; i++) lo = oti_utf8_next(source, length, lo, &cp);
-    hi = lo;
-    for (size_t i = start; i < end; i++) hi = oti_utf8_next(source, length, hi, &cp);
-    start = lo;
-    end = hi;
-  }
-  return port_emit(rt, live, source + start, end - start);
-}
-
 /* read-u8 and peek-u8 */
 static ot_value port_read_u8(ot_state* rt, size_t first, size_t count, ot_value live[2],
                              bool advance) {
@@ -1169,172 +1010,282 @@ static ot_value port_read_char(ot_state* rt, size_t first, size_t count, ot_valu
   return ((ot_value)cp << 8) | TAG_CHAR;
 }
 
-typedef struct {
-  bool binary; /* bytes rather than characters */
-  bool line;   /* stop after a newline, dropping it and a preceding return */
-  bool scan;   /* live[1] is a character set */
-  bool until;  /* stop at a member of the set rather than at a non-member */
-  bool fill;   /* store into the bytevector in live[1] from `start` */
-  bool keep;   /* collect what is read into *out */
-} port_reading;
+/* The bulk primitives the core library's readers and writers are built on.
+ * Reads look ahead from the read point without consuming, so a call that
+ * parks is simply made again, and one %port-take! consumes what they found,
+ * unless another thread read from the port in the meantime. */
 
-/* Read up to `limit` items from the port in live[0]. On success the caller frees *out. */
-static bool port_read_items(ot_state* rt, ot_value live[2], port_reading how, size_t limit,
-                            size_t start, char** out, size_t* length, size_t* read) {
-  char* bytes = NULL;
-  size_t n = 0, capacity = 0, items = 0, ahead = 0;
-  bool transaction = can_wait(rt);
+static size_t read_point(ot_value p) {
+  oti_port_obj* s = port_object(p);
+  return s->kind < 2 ? s->position : s->offset;
+}
+
+static size_t buffered(ot_value p) { return port_object(p)->length - read_point(p); }
+
+static bool input_port(ot_state* rt, const char* who, size_t first, size_t count, size_t min,
+                       size_t max, ot_value live[2]) {
+  if (!oti_check_arity(rt, who, count, min, max)) return false;
+  live[0] = rt->stack[first];
+  return check(rt, live[0], true);
+}
+
+/* Whether the port in live[0] has been read from since position, which a
+ * read passes to every call after %port-position: 1 if so, and -1 when
+ * position isn't one. */
+static int moved(ot_state* rt, ot_value live[2], ot_value position) {
+  size_t expected;
+  if (!oti_natural(position, &expected)) {
+    oti_fail(rt, "expected port position");
+    return -1;
+  }
+  return port_object(live[0])->position != expected;
+}
+
+/* (%port-position port): the number of bytes read from port so far. */
+static ot_value port_position(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
+  if (!input_port(rt, "%port-position", first, count, 1, 1, live)) return 0;
+  return ot_int((intptr_t)port_object(live[0])->position);
+}
+
+/* (%port-fill port need): read until at least need bytes are buffered past
+ * the read point, or the input ends, and return how many are. */
+static ot_value port_fill(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
+  if (!input_port(rt, "%port-fill", first, count, 2, 2, live)) return 0;
+  size_t need;
+  if (!oti_natural(rt->stack[first + 1], &need)) return oti_fail(rt, "expected nonnegative count");
+  if (need && peek(rt, &live[0], need - 1) == -2) return 0;
+  return ot_int((intptr_t)buffered(live[0]));
+}
+
+/* (%port-byte port position at): the byte at offset at from the read point,
+ * or EOF; #f when the port has moved on from position. */
+static ot_value port_byte(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
+  if (!input_port(rt, "%port-byte", first, count, 3, 3, live)) return 0;
+  int stale = moved(rt, live, rt->stack[first + 1]);
+  if (stale) return stale < 0 ? 0 : OT_FALSE;
+  size_t at;
+  if (!oti_natural(rt->stack[first + 2], &at)) return oti_fail(rt, "expected nonnegative offset");
+  int c = peek(rt, &live[0], at);
+  return c == -2 ? 0 : c == -1 ? OT_EOF : ot_int(c);
+}
+
+/* (%port-scan port position from set until limit): walk characters from
+ * byte offset from, stopping before one whose membership in the string set
+ * equals until, or after limit characters; a nil set or limit never stops.
+ * Return the offset reached, or -1 minus it when the input ended first; #f
+ * when the port has moved on from position. */
+static ot_value port_scan(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
+  if (!input_port(rt, "%port-scan", first, count, 6, 6, live)) return 0;
+  int stale = moved(rt, live, rt->stack[first + 1]);
+  if (stale) return stale < 0 ? 0 : OT_FALSE;
+  size_t at, limit = SIZE_MAX, items = 0;
+  live[1] = rt->stack[first + 3];
+  bool any = live[1] != OT_NIL;
+  bool until = rt->stack[first + 4] != OT_FALSE && rt->stack[first + 4] != OT_NIL;
+  if (!oti_natural(rt->stack[first + 2], &at)) return oti_fail(rt, "expected nonnegative offset");
+  if (rt->stack[first + 5] != OT_NIL && !oti_natural(rt->stack[first + 5], &limit))
+    return oti_fail(rt, "expected nonnegative count");
+  if (any && !oti_kind(live[1], K_STRING)) return oti_fail(rt, "expected character set");
+  /* ASCII members as a bitmap; wide is whether there are others. */
+  uint64_t ascii[2] = {0, 0};
+  bool wide = false;
+  for (size_t i = 0, n = any ? oti_bytes_length(live[1]) : 0; i < n; i++) {
+    unsigned char b = oti_bytes_data(live[1])[i];
+    if (b < 128) ascii[b >> 6] |= (uint64_t)1 << (b & 63);
+    else wide = true;
+  }
   while (items < limit) {
-    if (!ot_poll_interrupt(rt)) {
-      free(bytes);
-      return false;
-    }
-    uint32_t cp = 0;
-    size_t width = 1;
-    int result =
-        how.binary ? peek(rt, &live[0], ahead) : port_character(rt, &live[0], ahead, &cp, &width);
-    if (result == -2) {
-      free(bytes);
-      return false;
-    }
-    if (result == -1) break;
-    if (how.binary) cp = (uint32_t)result;
-    if (how.scan) {
+    if (!ot_poll_interrupt(rt)) return 0;
+    const unsigned char* data = oti_bytes_data(port_object(live[0])->buffer) + read_point(live[0]);
+    size_t end = buffered(live[0]);
+    for (; at < end && items < limit && data[at] < 128; at++, items++)
+      if (any && (bool)((ascii[data[at] >> 6] >> (data[at] & 63)) & 1) == until) return ot_int(at);
+    if (items == limit) break;
+    uint32_t cp;
+    size_t width;
+    int state = port_character(rt, &live[0], at, &cp, &width);
+    if (state == -2) return 0;
+    if (state == -1) return ot_int(-1 - (intptr_t)at);
+    if (cp >= 128 && any) {
       bool found = false;
-      size_t len = oti_bytes_length(live[1]);
+      size_t n = oti_bytes_length(live[1]);
       const char* set = (char*)oti_bytes_data(live[1]);
-      for (size_t i = 0; i < len;) {
+      for (size_t i = 0; wide && !found && i < n;) {
         uint32_t c;
-        i = oti_utf8_next(set, len, i, &c);
-        if (c == cp) found = true;
+        i = oti_utf8_next(set, n, i, &c);
+        found = c == cp;
       }
-      if (found == how.until) break;
-    }
-    if (transaction) ahead += width;
-    else consume(live[0], width);
+      if (found == until) return ot_int(at);
+    } else if (cp < 128) continue;
+    at += width;
     items++;
-    if (how.line && cp == '\n') {
-      if (n && bytes[n - 1] == '\r') n--;
-      break;
-    }
-    if (how.fill && !transaction) {
-      oti_bytes_data(live[1])[start + items - 1] = (unsigned char)cp;
-      continue;
-    }
-    if (!how.keep && !how.fill) continue;
-    char encoded[4];
-    size_t used = how.binary ? 1 : oti_utf8_encode(cp, encoded);
-    if (how.binary) encoded[0] = (char)cp;
-    if (!oti_grow(rt, (void**)&bytes, &capacity, n + used, 1)) {
-      free(bytes);
-      return false;
-    }
-    memcpy(bytes + n, encoded, used);
-    n += used;
   }
-  if (transaction) {
-    consume(live[0], ahead);
-    if (how.fill && n) memcpy(oti_bytes_data(live[1]) + start, bytes, n);
-  }
-  *out = bytes;
-  *length = n;
-  *read = items;
-  return true;
+  return ot_int((intptr_t)at);
 }
 
-static ot_value port_read_string(ot_state* rt, char* bytes, size_t n) {
-  ot_value result = oti_text(rt, K_STRING, bytes ? bytes : "", n);
-  free(bytes);
+static bool datum_delimiter(int c) {
+  return c == ' ' || (c >= '\t' && c <= '\r') || (c && strchr("()[]{}\";'`,", c));
+}
+
+/* (%port-datum port position): the offset where the next datum ends, found
+ * without consuming; -1 minus it when only space and comments come before
+ * the end of input, and #f when the port has moved on from position. The
+ * string reader checks the syntax; only the boundary is found here, and
+ * every byte that matters to it is ASCII. */
+static ot_value port_datum(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
+  if (!input_port(rt, "%port-datum", first, count, 2, 2, live)) return 0;
+  int stale = moved(rt, live, rt->stack[first + 1]);
+  if (stale) return stale < 0 ? 0 : OT_FALSE;
+
+  enum { NORMAL, ATOM, STRING, ESCAPE, COMMENT, CHAR_FIRST, CHAR_TOKEN } mode = NORMAL;
+
+  char closers[512];
+  size_t i = 0, depth = 0, token = 0, steps = 0;
+  bool started = false, comma = false, hash = false;
+  for (;;) {
+    if (depth > sizeof(closers) || i > 16 * 1024 * 1024)
+      return oti_fail(rt, "port datum exceeds reader limit");
+    if (!(++steps & 4095) && !ot_poll_interrupt(rt)) return 0;
+    int b = peek(rt, &live[0], i);
+    if (b == -2) return 0;
+    if (b == -1) break;
+    /* Step over a whole character, so a multibyte one never looks like ASCII. */
+    size_t next = i + (b < 0xc0 ? 1 : b < 0xe0 ? 2 : b < 0xf0 ? 3 : 4);
+    bool delim = datum_delimiter(b);
+    if (mode == ATOM) {
+      size_t length = i - token;
+      if (hash && length == 1 && b == '\\') mode = CHAR_FIRST;
+      else if (hash && length == 1 && b == '`') mode = NORMAL;
+      else if (hash && length == 3 && b == '(' && peek(rt, &live[0], token + 1) == 'u' &&
+               peek(rt, &live[0], token + 2) == '8') {
+        if (depth < sizeof(closers)) closers[depth] = ')';
+        depth++;
+        mode = NORMAL;
+      } else if (delim) {
+        if (!depth) break;
+        mode = NORMAL;
+        continue;
+      }
+    } else if (mode == CHAR_FIRST) {
+      mode = delim ? NORMAL : CHAR_TOKEN;
+      if (delim && !depth) {
+        i = next;
+        break;
+      }
+    } else if (mode == CHAR_TOKEN) {
+      if (delim) {
+        if (!depth) break;
+        mode = NORMAL;
+        continue;
+      }
+    } else if (mode == COMMENT) {
+      if (b == '\n' || b == '\r') mode = NORMAL;
+    } else if (mode == ESCAPE) mode = STRING;
+    else if (mode == STRING) {
+      if (b == '\\') mode = ESCAPE;
+      else if (b == '"') {
+        mode = NORMAL;
+        if (!depth) {
+          i = next;
+          break;
+        }
+      }
+    } else if (comma && b == '@') comma = false;
+    else {
+      comma = false;
+      if (b == ';') mode = COMMENT;
+      else if (b != ' ' && (b < '\t' || b > '\r')) {
+        started = true;
+        if (b == '(' || b == '[' || b == '{') {
+          if (depth < sizeof(closers)) closers[depth] = b == '(' ? ')' : b == '[' ? ']' : '}';
+          depth++;
+        } else if (b == ')' || b == ']' || b == '}') {
+          if (!depth || closers[depth - 1] != (char)b || !--depth) {
+            i = next;
+            break;
+          }
+        } else if (b == '"') mode = STRING;
+        else if (b == ',' || b == '\'' || b == '`') comma = b == ',';
+        else {
+          token = i;
+          hash = b == '#';
+          mode = ATOM;
+        }
+      }
+    }
+    i = next;
+  }
+  /* Input can end inside a character; taking what there is reports it. */
+  size_t n = i < buffered(live[0]) ? i : buffered(live[0]);
+  return ot_int(started ? (intptr_t)n : -1 - (intptr_t)n);
+}
+
+/* (%port-take! port position n keep into [at]): consume n bytes, unless the
+ * port is no longer at position, when it returns #f. into says what to make
+ * of the first keep of them: :string, :count for their character count,
+ * :bytevector, or a bytevector to copy them into from at, returning keep. */
+static ot_value port_take(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
+  if (!input_port(rt, "%port-take!", first, count, 5, 6, live)) return 0;
+  int stale = moved(rt, live, rt->stack[first + 1]);
+  if (stale) return stale < 0 ? 0 : OT_FALSE;
+  size_t n, keep, at = 0;
+  live[1] = rt->stack[first + 4];
+  if (!oti_natural(rt->stack[first + 2], &n) || !oti_natural(rt->stack[first + 3], &keep) ||
+      keep > n || n > buffered(live[0]) || (count == 6 && !oti_natural(rt->stack[first + 5], &at)))
+    return oti_fail(rt, "invalid port take");
+  size_t from = read_point(live[0]);
+  ot_value result;
+  if (oti_kind(live[1], K_BYTEVECTOR)) {
+    if (at > oti_bytes_length(live[1]) || keep > oti_bytes_length(live[1]) - at)
+      return oti_fail(rt, "invalid port slice");
+    memcpy(oti_bytes_data(live[1]) + at, oti_bytes_data(port_object(live[0])->buffer) + from, keep);
+    result = ot_int((intptr_t)keep);
+  } else if (!oti_kind(live[1], K_KEYWORD)) {
+    return oti_fail(rt, "invalid port take");
+  } else if (!strcmp((char*)oti_bytes_data(live[1]), ":bytevector")) {
+    result = oti_bytes_new(rt, keep);
+    if (!result) return 0;
+    memcpy(oti_bytes_data(result), oti_bytes_data(port_object(live[0])->buffer) + from, keep);
+  } else {
+    bool string = !strcmp((char*)oti_bytes_data(live[1]), ":string");
+    if (!string && strcmp((char*)oti_bytes_data(live[1]), ":count"))
+      return oti_fail(rt, "invalid port take");
+    const unsigned char* data = oti_bytes_data(port_object(live[0])->buffer) + from;
+    size_t chars = 0;
+    for (size_t i = 0; i < keep; chars++) {
+      size_t next = data[i] < 128 ? i + 1 : oti_utf8_scalar(data, i, keep);
+      if (!next) return decode_failure(rt, live[0], i);
+      i = next;
+    }
+    result = string ? oti_text_from(rt, K_STRING, port_object(live[0])->buffer, from, keep)
+                    : ot_int((intptr_t)chars);
+    if (!result) return 0;
+  }
+  consume(live[0], n);
   return result;
 }
 
-static ot_value port_read_line(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (!port_arguments(rt, first, count, live, 0, 1, true)) return 0;
-  char* bytes;
-  size_t n, items;
-  port_reading how = {.line = true, .keep = true};
-  if (!port_read_items(rt, live, how, SIZE_MAX, 0, &bytes, &n, &items)) return 0;
-  if (!items) {
-    free(bytes);
-    return OT_EOF;
+/* (%port-write port data [start end]): append a string's or bytevector's
+ * bytes from start to end, a character or a byte, as one write. */
+static ot_value port_write(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
+  if (!oti_check_arity(rt, "%port-write", count, 2, 4)) return 0;
+  live[0] = rt->stack[first];
+  live[1] = rt->stack[first + 1];
+  if (!check(rt, live[0], false)) return 0;
+  char one[4];
+  if ((live[1] & 255) == TAG_CHAR)
+    return port_emit(rt, live, one, oti_utf8_encode((uint32_t)(live[1] >> 8), one));
+  size_t byte;
+  if (oti_natural(live[1], &byte)) {
+    if (byte > 255) return oti_fail(rt, "expected byte");
+    one[0] = (char)byte;
+    return port_emit(rt, live, one, 1);
   }
-  return port_read_string(rt, bytes, n);
-}
-
-static ot_value port_read_all(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (!port_arguments(rt, first, count, live, 0, 1, true)) return 0;
-  char* bytes;
-  size_t n, items;
-  port_reading how = {.keep = true};
-  if (!port_read_items(rt, live, how, SIZE_MAX, 0, &bytes, &n, &items)) return 0;
-  return port_read_string(rt, bytes, n);
-}
-
-/* %read-characters and read-bytevector */
-static ot_value port_read_counted(ot_state* rt, size_t first, size_t count, ot_value live[2],
-                                  bool binary) {
-  if (!port_arguments(rt, first, count, live, 1, 2, true)) return 0;
-  size_t limit;
-  if (!oti_natural(live[1], &limit)) return oti_fail(rt, "expected nonnegative count");
-  char* bytes;
-  size_t n, items;
-  port_reading how = {.binary = binary, .keep = true};
-  if (!port_read_items(rt, live, how, limit, 0, &bytes, &n, &items)) return 0;
-  if (!items && limit) {
-    free(bytes);
-    return OT_EOF;
-  }
-  if (!binary) return port_read_string(rt, bytes, n);
-  ot_value result = oti_bytes_new(rt, n);
-  if (result && n) memcpy(oti_bytes_data(result), bytes, n);
-  free(bytes);
-  return result;
-}
-
-static ot_value port_read_bytes_mut(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (!port_arguments(rt, first, count, live, 1, 4, true)) return 0;
-  if (!oti_kind(live[1], K_BYTEVECTOR)) return oti_fail(rt, "expected bytevector");
+  if (!oti_kind(live[1], K_STRING) && !oti_kind(live[1], K_BYTEVECTOR))
+    return oti_fail(rt, "invalid output data");
   size_t start, end;
-  if (!range(rt, first + 2, count > 2 ? count - 2 : 0, oti_bytes_length(live[1]), &start, &end))
-    return 0;
-  size_t limit = end - start;
-  char* bytes;
-  size_t n, items;
-  port_reading how = {.binary = true, .fill = true};
-  if (!port_read_items(rt, live, how, limit, start, &bytes, &n, &items)) return 0;
-  free(bytes);
-  return items || !limit ? ot_int((intptr_t)items) : OT_EOF;
-}
-
-/* Arguments for read-until, read-while and skip-while. */
-static bool port_character_set(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (!port_arguments(rt, first, count, live, 1, 2, true)) return false;
-  if (!oti_kind(live[1], K_STRING)) {
-    oti_fail(rt, "expected character set");
-    return false;
-  }
-  return true;
-}
-
-/* read-until and read-while */
-static ot_value port_read_set(ot_state* rt, size_t first, size_t count, ot_value live[2],
-                              bool until) {
-  if (!port_character_set(rt, first, count, live)) return 0;
-  char* bytes;
-  size_t n, items;
-  port_reading how = {.scan = true, .until = until, .keep = true};
-  if (!port_read_items(rt, live, how, SIZE_MAX, 0, &bytes, &n, &items)) return 0;
-  return port_read_string(rt, bytes, n);
-}
-
-static ot_value port_skip_while(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (!port_character_set(rt, first, count, live)) return 0;
-  char* bytes;
-  size_t n, items;
-  port_reading how = {.scan = true};
-  if (!port_read_items(rt, live, how, SIZE_MAX, 0, &bytes, &n, &items)) return 0;
-  free(bytes);
-  return ot_int((intptr_t)items);
+  if (!range(rt, first + 2, count - 2, oti_bytes_length(live[1]), &start, &end)) return 0;
+  return port_emit(rt, live, (char*)oti_bytes_data(live[1]) + start, end - start);
 }
 
 static ot_value port_display_to_builtin(ot_state* rt, size_t first, size_t count) {
@@ -1410,20 +1361,14 @@ PORT_LIVE(port_read_u8_builtin, port_read_u8(rt, first, count, live, true))
 PORT_LIVE(port_peek_u8_builtin, port_read_u8(rt, first, count, live, false))
 PORT_LIVE(port_read_char_builtin, port_read_char(rt, first, count, live, true))
 PORT_LIVE(port_peek_char_builtin, port_read_char(rt, first, count, live, false))
-PORT_LIVE(port_read_line_builtin, port_read_line(rt, first, count, live))
-PORT_LIVE(port_read_all_builtin, port_read_all(rt, first, count, live))
-PORT_LIVE(port_read_characters_builtin, port_read_counted(rt, first, count, live, false))
-PORT_LIVE(port_read_bytes_builtin, port_read_counted(rt, first, count, live, true))
-PORT_LIVE(port_read_bytes_mut_builtin, port_read_bytes_mut(rt, first, count, live))
-PORT_LIVE(port_write_u8_builtin, port_write_u8(rt, first, count, live))
-PORT_LIVE(port_write_char_builtin, port_write_char(rt, first, count, live))
-PORT_LIVE(port_write_string_builtin, port_write_sequence(rt, first, count, live, true))
-PORT_LIVE(port_write_bytes_builtin, port_write_sequence(rt, first, count, live, false))
+PORT_LIVE(port_position_builtin, port_position(rt, first, count, live))
+PORT_LIVE(port_fill_builtin, port_fill(rt, first, count, live))
+PORT_LIVE(port_byte_builtin, port_byte(rt, first, count, live))
+PORT_LIVE(port_scan_builtin, port_scan(rt, first, count, live))
+PORT_LIVE(port_datum_builtin, port_datum(rt, first, count, live))
+PORT_LIVE(port_take_builtin, port_take(rt, first, count, live))
+PORT_LIVE(port_write_builtin, port_write(rt, first, count, live))
 PORT_LIVE(port_flush_builtin, port_flush_output(rt, first, count, live))
-PORT_LIVE(port_read_until_builtin, port_read_set(rt, first, count, live, true))
-PORT_LIVE(port_read_while_builtin, port_read_set(rt, first, count, live, false))
-PORT_LIVE(port_skip_while_builtin, port_skip_while(rt, first, count, live))
-PORT_LIVE(port_read_datum_builtin, port_read_datum(rt, first, count, live))
 PORT_LIVE(port_make_input_builtin, make_custom(rt, &live[0], first, count, true))
 PORT_LIVE(port_make_output_builtin, make_custom(rt, &live[0], first, count, false))
 PORT_LIVE(port_open_input_file_builtin, open_file(rt, &live[0], first, count, true))
@@ -1448,23 +1393,17 @@ const oti_builtin_def oti_port_builtins[] = {
     {B_PEEK_U8, "peek-u8", port_peek_u8_builtin},
     {B_READ_CHAR, "read-char", port_read_char_builtin},
     {B_PEEK_CHAR, "peek-char", port_peek_char_builtin},
-    {B_READ_LINE, "read-line", port_read_line_builtin},
-    {B_READ_ALL, "read-all", port_read_all_builtin},
-    {B_READ_CHARACTERS, "%read-characters", port_read_characters_builtin},
-    {B_READ_BYTES, "read-bytevector", port_read_bytes_builtin},
-    {B_READ_BYTES_MUT, "read-bytevector!", port_read_bytes_mut_builtin},
-    {B_WRITE_U8, "write-u8", port_write_u8_builtin},
-    {B_WRITE_CHAR, "write-char", port_write_char_builtin},
-    {B_WRITE_STRING, "write-string", port_write_string_builtin},
-    {B_WRITE_BYTES, "write-bytevector", port_write_bytes_builtin},
+    {B_PORT_POSITION, "%port-position", port_position_builtin},
+    {B_PORT_FILL, "%port-fill", port_fill_builtin},
+    {B_PORT_BYTE, "%port-byte", port_byte_builtin},
+    {B_PORT_SCAN, "%port-scan", port_scan_builtin},
+    {B_PORT_DATUM, "%port-datum", port_datum_builtin},
+    {B_PORT_TAKE, "%port-take!", port_take_builtin},
+    {B_PORT_WRITE, "%port-write", port_write_builtin},
     {B_FLUSH_PORT, "flush-output-port", port_flush_builtin},
     {B_DISPLAY_TO, "display-to", port_display_to_builtin},
     {B_WRITE_TO, "write-to", port_write_to_builtin},
     {B_DISPLAY_LINE_TO, "%display-line-to", port_display_line_to_builtin},
-    {B_READ_UNTIL, "read-until", port_read_until_builtin},
-    {B_READ_WHILE, "read-while", port_read_while_builtin},
-    {B_SKIP_WHILE, "skip-while", port_skip_while_builtin},
-    {B_READ_DATUM, "read", port_read_datum_builtin},
     {B_MAKE_INPUT_PORT, "make-input-port", port_make_input_builtin},
     {B_MAKE_OUTPUT_PORT, "make-output-port", port_make_output_builtin},
     {B_OPEN_PORTS, "open-ports", port_open_ports},

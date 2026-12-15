@@ -48,9 +48,8 @@ bool oti_utf8_valid(const unsigned char* s, size_t n) {
 static bool bytes_target(ot_state* rt, const char* who, size_t first, size_t count, size_t min,
                          size_t max) {
   if (!oti_check_arity(rt, who, count, min, max)) return false;
-  if (oti_kind(rt->stack[first], K_BYTEVECTOR)) return true;
-  oti_fail(rt, "expected bytevector");
-  return false;
+  return oti_kind(rt->stack[first], K_BYTEVECTOR) ||
+         oti_type_error(rt, who, "a bytevector", rt->stack[first]);
 }
 
 static ot_value bytes_p(ot_state* rt, size_t first, size_t count) {
@@ -60,7 +59,8 @@ static ot_value bytes_p(ot_state* rt, size_t first, size_t count) {
 
 static ot_value bytes_bytevector(ot_state* rt, size_t first, size_t count) {
   for (size_t i = 0; i < count; i++)
-    if (!byte(rt->stack[first + i])) return oti_fail(rt, "expected byte");
+    if (!byte(rt->stack[first + i]))
+      return oti_fail_type(rt, "bytevector", "a byte", rt->stack[first + i]);
   ot_value result = oti_bytes_new(rt, count);
   if (!result) return 0;
   unsigned char* dest = oti_bytes_data(result);
@@ -84,7 +84,8 @@ static ot_value bytes_append(ot_state* rt, size_t first, size_t count) {
   size_t n = 0;
   for (size_t i = 0; i < count; i++) {
     ot_value v = rt->stack[first + i];
-    if (!oti_kind(v, K_BYTEVECTOR)) return oti_fail(rt, "expected bytevector");
+    if (!oti_kind(v, K_BYTEVECTOR))
+      return oti_fail_type(rt, "bytevector-append", "a bytevector", v);
     size_t add = oti_bytes_length(v);
     if (add > SIZE_MAX - n) return oti_fail(rt, "bytevector too large");
     n += add;
@@ -104,7 +105,7 @@ static ot_value bytes_append(ot_state* rt, size_t first, size_t count) {
 static ot_value bytes_string_utf8(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "string->utf8", count, 1, 3)) return 0;
   ot_value a = rt->stack[first];
-  if (!oti_kind(a, K_STRING)) return oti_fail(rt, "expected string");
+  if (!oti_kind(a, K_STRING)) return oti_fail_type(rt, "string->utf8", "a string", a);
   size_t n = oti_bytes_length(a), chars = 0;
   const unsigned char* s = oti_bytes_data(a);
   for (size_t p = 0; p < n; chars++) {
@@ -148,7 +149,8 @@ static ot_value bytes_set(ot_state* rt, size_t first, size_t count) {
   if (!bytes_target(rt, "bytevector-u8-set!", first, count, 3, 3) ||
       !bytes_index(rt, first, &index))
     return 0;
-  if (!byte(rt->stack[first + 2])) return oti_fail(rt, "expected byte");
+  if (!byte(rt->stack[first + 2]))
+    return oti_fail_type(rt, "bytevector-u8-set!", "a byte", rt->stack[first + 2]);
   oti_bytes_data(rt->stack[first])[index] = (unsigned char)ot_to_int(rt->stack[first + 2]);
   return OT_NIL;
 }
@@ -157,7 +159,8 @@ static ot_value bytes_copy_mut(ot_state* rt, size_t first, size_t count) {
   if (!bytes_target(rt, "bytevector-copy!", first, count, 3, 5)) return 0;
   ot_value a = rt->stack[first], from = rt->stack[first + 2];
   size_t n = oti_bytes_length(a), at, start, end;
-  if (!oti_kind(from, K_BYTEVECTOR)) return oti_fail(rt, "expected source bytevector");
+  if (!oti_kind(from, K_BYTEVECTOR))
+    return oti_fail_type(rt, "bytevector-copy!", "a source bytevector", from);
   if (!oti_natural(rt->stack[first + 1], &at) || at > n)
     return oti_fail(rt, "bytevector destination out of bounds");
   if (!slice(rt, first + 3, count - 3, oti_bytes_length(from), &start, &end)) return 0;

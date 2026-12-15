@@ -224,14 +224,16 @@ static ot_value collection_length(ot_state* rt, size_t first, size_t count) {
     return ot_int((intptr_t)length);
   }
   if (oti_kind(a, K_BYTEVECTOR)) return ot_int((intptr_t)oti_bytes_length(a));
-  if (!oti_kind(a, K_ARRAY)) return oti_fail(rt, "expected an array");
+  if (!oti_kind(a, K_ARRAY))
+    return oti_fail_type(rt, "length", "a list, string, buffer, array, bytevector or table", a);
   return ot_int((intptr_t)oti_as_array(a)->length);
 }
 
 static ot_value collection_put_mut(ot_state* rt, size_t first, size_t count) {
   if (collection_on_table(rt, first, count)) return oti_table_put_builtin(rt, first, count);
   if (!oti_check_arity(rt, "put!", count, 3, SIZE_MAX)) return 0;
-  if (!(count % 2)) return oti_fail(rt, "wrong number of collection arguments");
+  /* A key without its value: one more argument would complete the pair. */
+  if (!(count % 2) && !oti_check_arity(rt, "put!", count, count + 1, count + 1)) return 0;
   ot_value a = rt->stack[first];
   if (oti_kind(a, K_BYTEVECTOR)) {
     for (size_t i = 1; i < count; i += 2) {
@@ -240,12 +242,12 @@ static ot_value collection_put_mut(ot_state* rt, size_t first, size_t count) {
       if (!index_of(rt->stack[first + i], oti_bytes_length(a), &index))
         return oti_fail(rt, "bytevector index out of bounds");
       if (!ot_is_int(byte) || ot_to_int(byte) < 0 || ot_to_int(byte) > 255)
-        return oti_fail(rt, "expected byte");
+        return oti_fail_type(rt, "put!", "a byte", byte);
       oti_bytes_data(a)[index] = (unsigned char)ot_to_int(byte);
     }
     return a;
   }
-  if (!oti_kind(a, K_ARRAY)) return oti_fail(rt, "expected an array");
+  if (!oti_kind(a, K_ARRAY)) return oti_fail_type(rt, "put!", "an array, bytevector or table", a);
   for (size_t i = 1; i < count; i += 2) {
     size_t index;
     if (!index_of(rt->stack[first + i], oti_as_array(a)->length, &index))
@@ -259,7 +261,7 @@ static ot_value collection_push(ot_state* rt, size_t first, size_t count) {
   if (collection_on_table(rt, first, count)) return oti_table_push_builtin(rt, first, count);
   if (!oti_check_arity(rt, "push!", count, 1, SIZE_MAX)) return 0;
   ot_value a = rt->stack[first];
-  if (!oti_kind(a, K_ARRAY)) return oti_fail(rt, "expected an array");
+  if (!oti_kind(a, K_ARRAY)) return oti_fail_type(rt, "push!", "an array or table", a);
   size_t length = oti_as_array(a)->length;
   if (count - 1 > UINT32_MAX - length) return oti_fail(rt, "array too large");
   if (!reserve(rt, &a, length + count - 1)) return 0;
@@ -272,7 +274,7 @@ static ot_value collection_pop(ot_state* rt, size_t first, size_t count) {
   if (collection_on_table(rt, first, count)) return oti_table_pop_builtin(rt, first, count);
   if (!oti_check_arity(rt, "pop!", count, 1, 1)) return 0;
   ot_value a = rt->stack[first];
-  if (!oti_kind(a, K_ARRAY)) return oti_fail(rt, "expected an array");
+  if (!oti_kind(a, K_ARRAY)) return oti_fail_type(rt, "pop!", "an array or table", a);
   if (!oti_as_array(a)->length) return OT_NIL;
   size_t index = --oti_as_array(a)->length;
   ot_value result = items(a)[index];
@@ -288,7 +290,8 @@ static ot_value collection_copy(ot_state* rt, size_t first, size_t count) {
   if (oti_kind(a, K_RECORD)) return oti_record_copy(rt, a);
   if (a == OT_NIL) return OT_NIL;
   if (oti_kind(a, K_BYTEVECTOR)) return oti_bytes_copy_builtin(rt, first, count);
-  if (!oti_kind(a, K_ARRAY)) return oti_fail(rt, "expected an array");
+  if (!oti_kind(a, K_ARRAY))
+    return oti_fail_type(rt, "copy", "an array, bytevector, table, record or instance", a);
   size_t length = oti_as_array(a)->length;
   ot_value copy = array_new(rt, length);
   if (!copy) return 0;

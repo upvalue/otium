@@ -103,7 +103,7 @@ bool oti_reader_delimiter(unsigned char c) {
 
 static void skip(oti_reader* r) {
   while (r->position < r->length) {
-    unsigned char c = r->source[r->position];
+    unsigned char c = (unsigned char)r->source[r->position];
     if (oti_reader_space(c)) {
       r->position++;
       continue;
@@ -210,9 +210,9 @@ static oti_ast* string(oti_reader* r, size_t start) {
   size_t used = 0;
   while (r->position < end) {
     size_t at = r->position++;
-    unsigned char c = r->source[at];
+    unsigned char c = (unsigned char)r->source[at];
     if (c == '\\') {
-      c = r->source[r->position++];
+      c = (unsigned char)r->source[r->position++];
       switch (c) {
         case 'n': out[used++] = '\n'; break;
         case 'r': out[used++] = '\r'; break;

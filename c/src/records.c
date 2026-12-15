@@ -44,18 +44,8 @@ static ot_value record_make_type(ot_state* rt, size_t first, size_t count) {
   }
   for (size_t i = 0; ok && i < n; i++) {
     ot_value name = oti_car(live[1]);
-    size_t length = oti_bytes_length(name);
-    char* text = malloc(length + 2);
-    if (!text) {
-      oti_fail(rt, "out of host memory");
-      ok = false;
-      break;
-    }
-    text[0] = ':';
-    memcpy(text + 1, oti_bytes_data(name), length);
-    text[length + 1] = 0;
-    ot_value key = oti_intern(rt, K_KEYWORD, text, length + 1);
-    free(text);
+    oti_span parts[] = {{":", 1}, {(const char*)oti_bytes_data(name), oti_bytes_length(name)}};
+    ot_value key = oti_intern_join(rt, K_KEYWORD, parts, 2);
     ok = key != 0;
     if (ok) {
       for (size_t j = 0; j < i; j++)
@@ -76,9 +66,9 @@ static ot_value record_make_type(ot_state* rt, size_t first, size_t count) {
 static ot_value record_new(ot_state* rt, size_t first, size_t count) {
   if (!count) return oti_fail(rt, "record-new needs a record type");
   ot_value type = rt->stack[first];
-  if (!oti_kind(type, K_RECORD_TYPE)) return oti_fail(rt, "expected record type");
-  if (count - 1 != oti_record_type_fields(type))
-    return oti_fail(rt, "wrong number of record fields");
+  if (!oti_kind(type, K_RECORD_TYPE)) return oti_fail_type(rt, "record-new", "a record type", type);
+  size_t fields = oti_record_type_fields(type);
+  if (!oti_check_arity(rt, "record-new", count, fields + 1, fields + 1)) return 0;
   ot_value record = oti_alloc(rt, K_RECORD, (uint32_t)count, 0);
   if (record) {
     oti_as_record(record)->type = rt->stack[first];
@@ -100,8 +90,8 @@ static ot_value record_type_p(ot_state* rt, size_t first, size_t count) {
 /* Check the argument count and that the first argument is a record. */
 static bool record_args(ot_state* rt, const char* who, size_t first, size_t count, size_t wanted) {
   if (!oti_check_arity(rt, who, count, wanted, wanted)) return false;
-  if (!oti_kind(rt->stack[first], K_RECORD)) return oti_error(rt, "expected record instance");
-  return true;
+  return oti_kind(rt->stack[first], K_RECORD) ||
+         oti_type_error(rt, who, "a record", rt->stack[first]);
 }
 
 static ot_value record_type(ot_state* rt, size_t first, size_t count) {
@@ -168,7 +158,7 @@ static ot_value record_define_accessor(ot_state* rt, size_t first, size_t count)
   if (!oti_check_arity(rt, "%define-accessor!", count, 2, 2)) return 0;
   ot_value cell = rt->stack[first];
   if (!ot_is_int(cell) || ot_to_int(cell) < 0 || (size_t)ot_to_int(cell) >= rt->global_count)
-    return oti_fail(rt, "expected a global cell number");
+    return oti_fail_type(rt, "%define-accessor!", "a global cell number", cell);
   uint32_t global = (uint32_t)ot_to_int(cell);
   if (rt->core_locked && rt->global_info[global].space == 0) {
     oti_core_locked_error(rt, global);

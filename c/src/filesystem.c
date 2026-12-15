@@ -118,7 +118,7 @@ static ot_value metadata(ot_state* rt, const struct stat* st) {
 
 static ot_value filesystem_current_directory(ot_state* rt, size_t first, size_t count) {
   (void)first;
-  if (count) return oti_fail(rt, "current-directory takes no arguments");
+  if (!oti_check_arity(rt, "current-directory", count, 0, 0)) return 0;
   size_t size = 256;
   char* buffer = NULL;
   for (;;) {
@@ -141,10 +141,8 @@ static bool filesystem_paths(ot_state* rt, const char* who, size_t first, size_t
                              size_t expected) {
   if (!oti_check_arity(rt, who, count, expected, expected)) return false;
   for (size_t i = 0; i < count; i++)
-    if (!path_valid(rt->stack[first + i])) {
-      oti_fail(rt, "expected path without NUL");
-      return false;
-    }
+    if (!path_valid(rt->stack[first + i]))
+      return oti_type_error(rt, who, "a path without NUL", rt->stack[first + i]);
   return true;
 }
 

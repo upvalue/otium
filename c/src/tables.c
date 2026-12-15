@@ -416,7 +416,8 @@ ot_value oti_table_get_builtin(ot_state* rt, size_t first, size_t count) {
 
 ot_value oti_table_put_builtin(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "put!", count, 3, SIZE_MAX)) return 0;
-  if (!(count % 2)) return oti_fail(rt, "wrong number of collection arguments");
+  /* A key without its value: one more argument would complete the pair. */
+  if (!(count % 2) && !oti_check_arity(rt, "put!", count, count + 1, count + 1)) return 0;
   if (!oti_kind(rt->stack[first], K_TABLE)) {
     oti_type_error(rt, "put!", "table", rt->stack[first]);
     return 0;
@@ -507,9 +508,12 @@ ot_value oti_table_pop_builtin(ot_state* rt, size_t first, size_t count) {
  * At most 64 entries and 512 physical slots per call, including tombstones. */
 static ot_value table_scan(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "table-scan", count, 3, 3)) return 0;
-  if (!oti_kind(rt->stack[first], K_TABLE) || !ot_is_int(rt->stack[first + 1]) ||
-      !ot_is_int(rt->stack[first + 2]))
-    return oti_fail(rt, "table-scan expects table, revision and offset");
+  if (!oti_kind(rt->stack[first], K_TABLE))
+    return oti_fail_type(rt, "table-scan", "a table", rt->stack[first]);
+  if (!ot_is_int(rt->stack[first + 1]))
+    return oti_fail_type(rt, "table-scan", "a revision", rt->stack[first + 1]);
+  if (!ot_is_int(rt->stack[first + 2]))
+    return oti_fail_type(rt, "table-scan", "an offset", rt->stack[first + 2]);
   intptr_t expected = ot_to_int(rt->stack[first + 1]), start = ot_to_int(rt->stack[first + 2]);
   uint32_t revision = oti_as_table(rt->stack[first])->revision;
   if (start < 0 || (size_t)start > oti_as_table(rt->stack[first])->used)

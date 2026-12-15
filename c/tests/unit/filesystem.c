@@ -27,9 +27,11 @@ TEST(filesystem_metadata_and_symlinks) {
   check_true(rt, "(delete-file (str root \"/link\")) (file-exists? (str root \"/directory/a\"))");
   check_true(rt, "(try (rename-file (str root \"/absent\") (str root \"/target\")) (catch e (eq? "
                  "(get e :reason) :not-found)))");
-  check_true(rt, "(def nul-path (string-append root (str (integer->char 0)) \"/child\")) (try "
-                 "(file-exists? nul-path) (catch e (equal? (condition-message e) \"expected path "
-                 "without NUL\")))");
+  check_true(
+      rt,
+      "(def nul-path (string-append root (str (integer->char 0)) \"/child\")) (try "
+      "(file-exists? nul-path) (catch e (and (equal? (get e :code) \"E0401\") (equal? (get e :who) "
+      "\"file-exists?\") (equal? (get e :value) nul-path))))");
   CHECK(!unlink(target));
   snprintf(target, sizeof(target), "%s/directory/a", root);
   CHECK(!unlink(target));

@@ -92,6 +92,12 @@ def docs(t):
     t.expect(t.run([ROOT / 'tools/check-docs']))
 
 
+@test('c lint')
+def c_lint(t):
+    """Runtime errors and text building go through the shared helpers."""
+    t.expect(t.run([ROOT / 'c/tools/c-lint']))
+
+
 @test('namespace reference')
 def namespace_reference(t):
     """Export public bindings and module prose without loading the UI backend."""

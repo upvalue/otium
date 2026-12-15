@@ -348,14 +348,14 @@ static long transfer(ot_state* rt, ot_value* port, bool writing, size_t start, s
     if (!writing && !ready && port_object(*port)->poll_reads) {
       struct pollfd fds[] = {{.fd = (int)port_object(*port)->handle, .events = POLLIN},
                              {.fd = rt->wake_pipe[0], .events = POLLIN}};
-      int ready = poll(fds, 2, -1);
+      int polled = poll(fds, 2, -1);
       if (fds[1].revents) oti_drain_wake(rt);
       if (!oti_interrupt_point(rt)) return -1;
-      if (ready < 0 && errno != EINTR) {
+      if (polled < 0 && errno != EINTR) {
         host_error(rt, port, "read", errno);
         return -1;
       }
-      if (ready <= 0 || !fds[0].revents) continue;
+      if (polled <= 0 || !fds[0].revents) continue;
     }
 #endif
     oti_port_obj* p = port_object(*port);
@@ -641,9 +641,9 @@ static ot_value current_standard_port(ot_state* rt, bool input) {
   return current_port(rt, input ? 0 : 1);
 }
 
-static bool check(ot_state* rt, ot_value p, bool input) {
+static bool check(ot_state* rt, const char* who, ot_value p, bool input) {
   if (!oti_kind(p, K_PORT) || port_object(p)->input != input)
-    return oti_error(rt, input ? "expected input port" : "expected output port");
+    return oti_type_error(rt, who, input ? "an input port" : "an output port", p);
   if (port_object(p)->busy) return oti_error(rt, "port callback reentry");
   if (port_object(p)->closed) {
     oti_io_error(rt, ":closed");
@@ -771,8 +771,8 @@ static bool append_owned(ot_state* rt, ot_value* port, const char* bytes, size_t
   return flush(rt, port);
 }
 
-static bool append(ot_state* rt, ot_value* port, const char* bytes, size_t n) {
-  if (!check(rt, (*port), false)) return false;
+static bool append(ot_state* rt, const char* who, ot_value* port, const char* bytes, size_t n) {
+  if (!check(rt, who, (*port), false)) return false;
   if (port_object(*port)->kind >= 2) {
     bool waits = can_wait(rt);
     if (waits || port_object(*port)->writer != OT_NIL)
@@ -816,10 +816,10 @@ static bool append(ot_state* rt, ot_value* port, const char* bytes, size_t n) {
   return true;
 }
 
-static ot_value port_print_values(ot_state* rt, ot_value p, size_t first, size_t count, bool write,
-                                  bool line) {
+static ot_value port_print_values(ot_state* rt, const char* who, ot_value p, size_t first,
+                                  size_t count, bool write, bool line) {
   if (rt->threads) oti_thread_io_retry(rt);
-  if (!p || !check(rt, p, false)) return 0;
+  if (!p || !check(rt, who, p, false)) return 0;
   char* bytes = NULL;
   size_t length = 0;
   FILE* stream = open_memstream(&bytes, &length);
@@ -834,7 +834,7 @@ static ot_value port_print_values(ot_state* rt, ot_value p, size_t first, size_t
   if (fclose(stream)) ok = false;
   oti_roots root;
   oti_roots_push(&rt->heap, &root, &p, 1);
-  if (ok) ok = append(rt, &p, bytes, length);
+  if (ok) ok = append(rt, who, &p, bytes, length);
   else oti_error(rt, "cannot format port output");
   if (ok || !oti_thread_parked(rt)) write_unlock(rt, p, !ok);
   oti_roots_pop(&rt->heap, &root);
@@ -843,9 +843,10 @@ static ot_value port_print_values(ot_state* rt, ot_value p, size_t first, size_t
 }
 
 /* display-to and write-to */
-static ot_value port_print_to(ot_state* rt, size_t first, size_t count, bool write, bool line) {
+static ot_value port_print_to(ot_state* rt, const char* who, size_t first, size_t count, bool write,
+                              bool line) {
   if (!count) return oti_fail(rt, "output needs a port");
-  return port_print_values(rt, rt->stack[first], first + 1, count - 1, write, line);
+  return port_print_values(rt, who, rt->stack[first], first + 1, count - 1, write, line);
 }
 
 static bool range(ot_state* rt, size_t first, size_t count, size_t n, size_t* start, size_t* end) {
@@ -859,7 +860,7 @@ static bool range(ot_state* rt, size_t first, size_t count, size_t n, size_t* st
 
 static ot_value port_open_ports(ot_state* rt, size_t first, size_t count) {
   (void)first;
-  if (count) return oti_fail(rt, "open-ports takes no arguments");
+  if (!oti_check_arity(rt, "open-ports", count, 0, 0)) return 0;
   size_t base = rt->sp, n = rt->open_port_count;
   if (n > rt->stack_limit - base || !oti_stack(rt, base + n))
     return oti_fail(rt, "VM stack limit exceeded");
@@ -871,15 +872,15 @@ static ot_value port_open_ports(ot_state* rt, size_t first, size_t count) {
 }
 
 /* %standard-input, %standard-output and %standard-error */
-static ot_value port_standard(ot_state* rt, size_t count, unsigned which) {
-  if (count) return oti_fail(rt, "standard port takes no arguments");
+static ot_value port_standard(ot_state* rt, const char* who, size_t count, unsigned which) {
+  if (!oti_check_arity(rt, who, count, 0, 0)) return 0;
   return standard(rt, which);
 }
 
 /* port?, input-port?, output-port?, input-port-open? and output-port-open? */
-static ot_value port_predicate(ot_state* rt, size_t first, size_t count, bool directed, bool input,
-                               bool open) {
-  if (count != 1) return oti_fail(rt, "port predicate takes one argument");
+static ot_value port_predicate(ot_state* rt, const char* who, size_t first, size_t count,
+                               bool directed, bool input, bool open) {
+  if (!oti_check_arity(rt, who, count, 1, 1)) return 0;
   ot_value p = rt->stack[first];
   bool yes = oti_kind(p, K_PORT);
   if (yes && directed) yes = port_object(p)->input == input;
@@ -888,13 +889,13 @@ static ot_value port_predicate(ot_state* rt, size_t first, size_t count, bool di
 }
 
 /* open-input-string, open-input-bytevector, open-output-string and open-output-bytevector */
-static ot_value port_open_memory(ot_state* rt, size_t first, size_t count, ot_value live[2],
-                                 bool input, bool string) {
-  if (count != (input ? 1u : 0u)) return oti_fail(rt, "wrong number of port constructor arguments");
+static ot_value port_open_memory(ot_state* rt, const char* who, size_t first, size_t count,
+                                 ot_value live[2], bool input, bool string) {
+  if (!oti_check_arity(rt, who, count, input, input)) return 0;
   size_t n = 0;
   if (input) {
     if (!oti_kind(rt->stack[first], string ? K_STRING : K_BYTEVECTOR))
-      return oti_fail(rt, "invalid input source");
+      return oti_fail_type(rt, who, string ? "a string" : "a bytevector", rt->stack[first]);
     n = oti_bytes_length(rt->stack[first]);
   }
   live[0] = oti_alloc(rt, K_PORT, 7, OTI_BYTES(oti_port_obj, 7));
@@ -940,13 +941,14 @@ static ot_value port_close(ot_state* rt, size_t first, size_t count, ot_value li
 }
 
 /* get-output-string and get-output-bytevector */
-static ot_value port_get_output(ot_state* rt, size_t first, size_t count, ot_value live[2],
-                                bool string) {
-  if (count != 1) return oti_fail(rt, "output extraction needs a port");
+static ot_value port_get_output(ot_state* rt, const char* who, size_t first, size_t count,
+                                ot_value live[2], bool string) {
+  if (!oti_check_arity(rt, who, count, 1, 1)) return 0;
   live[0] = rt->stack[first];
-  if (!check(rt, live[0], false)) return 0;
+  if (!check(rt, who, live[0], false)) return 0;
   if (port_object(live[0])->kind != (string ? 0u : 1u))
-    return oti_fail(rt, "wrong output port kind");
+    return oti_fail_type(rt, who, string ? "a string output port" : "a bytevector output port",
+                         live[0]);
   size_t n = port_object(live[0])->length;
   /* An empty port has no buffer yet; any empty source will do. */
   live[1] = n ? port_object(live[0])->buffer : live[0];
@@ -960,37 +962,36 @@ static ot_value port_get_output(ot_state* rt, size_t first, size_t count, ot_val
 
 /* Arguments for the read and write family: `min` leading arguments, the first kept in live[1],
    then an optional port, kept in live[0], then optional range bounds up to `max`. */
-static bool port_arguments(ot_state* rt, size_t first, size_t count, ot_value live[2], size_t min,
-                           size_t max, bool input) {
-  if (count < min || count > max) {
-    oti_fail(rt, "wrong number of port arguments");
-    return false;
-  }
+static bool port_arguments(ot_state* rt, const char* who, size_t first, size_t count,
+                           ot_value live[2], size_t min, size_t max, bool input) {
+  if (!oti_check_arity(rt, who, count, min, max)) return false;
   live[0] = count > min ? rt->stack[first + min] : current_standard_port(rt, input);
-  if (!live[0] || !check(rt, live[0], input)) return false;
+  if (!live[0] || !check(rt, who, live[0], input)) return false;
   live[1] = min ? rt->stack[first] : OT_NIL;
   return true;
 }
 
-static ot_value port_flush_output(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (!port_arguments(rt, first, count, live, 0, 1, false)) return 0;
+static ot_value port_flush_output(ot_state* rt, const char* who, size_t first, size_t count,
+                                  ot_value live[2]) {
+  if (!port_arguments(rt, who, first, count, live, 0, 1, false)) return 0;
   return flush(rt, &live[0]) ? OT_NIL : 0;
 }
 
 /* Copy first, because the source may be inside a heap object that moves while appending. */
-static ot_value port_emit(ot_state* rt, ot_value live[2], const char* source, size_t n) {
+static ot_value port_emit(ot_state* rt, const char* who, ot_value live[2], const char* source,
+                          size_t n) {
   char* copy = malloc(n + 1);
   if (!copy) return oti_fail(rt, "out of host memory");
   memcpy(copy, source, n);
-  bool ok = append(rt, &live[0], copy, n);
+  bool ok = append(rt, who, &live[0], copy, n);
   free(copy);
   return ok ? OT_NIL : 0;
 }
 
 /* read-u8 and peek-u8 */
-static ot_value port_read_u8(ot_state* rt, size_t first, size_t count, ot_value live[2],
-                             bool advance) {
-  if (!port_arguments(rt, first, count, live, 0, 1, true)) return 0;
+static ot_value port_read_u8(ot_state* rt, const char* who, size_t first, size_t count,
+                             ot_value live[2], bool advance) {
+  if (!port_arguments(rt, who, first, count, live, 0, 1, true)) return 0;
   int c = peek(rt, &live[0], 0);
   if (c == -2) return 0;
   if (c == -1) return OT_EOF;
@@ -999,9 +1000,9 @@ static ot_value port_read_u8(ot_state* rt, size_t first, size_t count, ot_value 
 }
 
 /* read-char and peek-char */
-static ot_value port_read_char(ot_state* rt, size_t first, size_t count, ot_value live[2],
-                               bool advance) {
-  if (!port_arguments(rt, first, count, live, 0, 1, true)) return 0;
+static ot_value port_read_char(ot_state* rt, const char* who, size_t first, size_t count,
+                               ot_value live[2], bool advance) {
+  if (!port_arguments(rt, who, first, count, live, 0, 1, true)) return 0;
   uint32_t cp;
   size_t width;
   int result = port_character(rt, &live[0], 0, &cp, &width);
@@ -1026,16 +1027,16 @@ static bool input_port(ot_state* rt, const char* who, size_t first, size_t count
                        size_t max, ot_value live[2]) {
   if (!oti_check_arity(rt, who, count, min, max)) return false;
   live[0] = rt->stack[first];
-  return check(rt, live[0], true);
+  return check(rt, who, live[0], true);
 }
 
 /* Whether the port in live[0] has been read from since position, which a
  * read passes to every call after %port-position: 1 if so, and -1 when
  * position isn't one. */
-static int moved(ot_state* rt, ot_value live[2], ot_value position) {
+static int moved(ot_state* rt, const char* who, ot_value live[2], ot_value position) {
   size_t expected;
   if (!oti_natural(position, &expected)) {
-    oti_fail(rt, "expected port position");
+    oti_type_error(rt, who, "a port position", position);
     return -1;
   }
   return port_object(live[0])->position != expected;
@@ -1052,7 +1053,8 @@ static ot_value port_position(ot_state* rt, size_t first, size_t count, ot_value
 static ot_value port_fill(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
   if (!input_port(rt, "%port-fill", first, count, 2, 2, live)) return 0;
   size_t need;
-  if (!oti_natural(rt->stack[first + 1], &need)) return oti_fail(rt, "expected nonnegative count");
+  if (!oti_natural(rt->stack[first + 1], &need))
+    return oti_fail_type(rt, "%port-fill", "a nonnegative count", rt->stack[first + 1]);
   if (need && peek(rt, &live[0], need - 1) == -2) return 0;
   return ot_int((intptr_t)buffered(live[0]));
 }
@@ -1060,11 +1062,13 @@ static ot_value port_fill(ot_state* rt, size_t first, size_t count, ot_value liv
 /* (%port-byte port position at): the byte at offset at from the read point,
  * or EOF; #f when the port has moved on from position. */
 static ot_value port_byte(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (!input_port(rt, "%port-byte", first, count, 3, 3, live)) return 0;
-  int stale = moved(rt, live, rt->stack[first + 1]);
+  const char* who = "%port-byte";
+  if (!input_port(rt, who, first, count, 3, 3, live)) return 0;
+  int stale = moved(rt, who, live, rt->stack[first + 1]);
   if (stale) return stale < 0 ? 0 : OT_FALSE;
   size_t at;
-  if (!oti_natural(rt->stack[first + 2], &at)) return oti_fail(rt, "expected nonnegative offset");
+  if (!oti_natural(rt->stack[first + 2], &at))
+    return oti_fail_type(rt, who, "a nonnegative offset", rt->stack[first + 2]);
   int c = peek(rt, &live[0], at);
   return c == -2 ? 0 : c == -1 ? OT_EOF : ot_int(c);
 }
@@ -1075,17 +1079,20 @@ static ot_value port_byte(ot_state* rt, size_t first, size_t count, ot_value liv
  * Return the offset reached, or -1 minus it when the input ended first; #f
  * when the port has moved on from position. */
 static ot_value port_scan(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (!input_port(rt, "%port-scan", first, count, 6, 6, live)) return 0;
-  int stale = moved(rt, live, rt->stack[first + 1]);
+  const char* who = "%port-scan";
+  if (!input_port(rt, who, first, count, 6, 6, live)) return 0;
+  int stale = moved(rt, who, live, rt->stack[first + 1]);
   if (stale) return stale < 0 ? 0 : OT_FALSE;
   size_t at, limit = SIZE_MAX, items = 0;
   live[1] = rt->stack[first + 3];
   bool any = live[1] != OT_NIL;
   bool until = rt->stack[first + 4] != OT_FALSE && rt->stack[first + 4] != OT_NIL;
-  if (!oti_natural(rt->stack[first + 2], &at)) return oti_fail(rt, "expected nonnegative offset");
+  if (!oti_natural(rt->stack[first + 2], &at))
+    return oti_fail_type(rt, who, "a nonnegative offset", rt->stack[first + 2]);
   if (rt->stack[first + 5] != OT_NIL && !oti_natural(rt->stack[first + 5], &limit))
-    return oti_fail(rt, "expected nonnegative count");
-  if (any && !oti_kind(live[1], K_STRING)) return oti_fail(rt, "expected character set");
+    return oti_fail_type(rt, who, "a nonnegative count", rt->stack[first + 5]);
+  if (any && !oti_kind(live[1], K_STRING))
+    return oti_fail_type(rt, who, "a character set string", live[1]);
   /* ASCII members as a bitmap; wide is whether there are others. */
   uint64_t ascii[2] = {0, 0};
   bool wide = false;
@@ -1133,8 +1140,9 @@ static bool datum_delimiter(int c) {
  * string reader checks the syntax; only the boundary is found here, and
  * every byte that matters to it is ASCII. */
 static ot_value port_datum(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (!input_port(rt, "%port-datum", first, count, 2, 2, live)) return 0;
-  int stale = moved(rt, live, rt->stack[first + 1]);
+  const char* who = "%port-datum";
+  if (!input_port(rt, who, first, count, 2, 2, live)) return 0;
+  int stale = moved(rt, who, live, rt->stack[first + 1]);
   if (stale) return stale < 0 ? 0 : OT_FALSE;
 
   enum { NORMAL, ATOM, STRING, ESCAPE, COMMENT, CHAR_FIRST, CHAR_TOKEN } mode = NORMAL;
@@ -1225,8 +1233,9 @@ static ot_value port_datum(ot_state* rt, size_t first, size_t count, ot_value li
  * of the first keep of them: :string, :count for their character count,
  * :bytevector, or a bytevector to copy them into from at, returning keep. */
 static ot_value port_take(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (!input_port(rt, "%port-take!", first, count, 5, 6, live)) return 0;
-  int stale = moved(rt, live, rt->stack[first + 1]);
+  const char* who = "%port-take!";
+  if (!input_port(rt, who, first, count, 5, 6, live)) return 0;
+  int stale = moved(rt, who, live, rt->stack[first + 1]);
   if (stale) return stale < 0 ? 0 : OT_FALSE;
   size_t n, keep, at = 0;
   live[1] = rt->stack[first + 4];
@@ -1268,78 +1277,82 @@ static ot_value port_take(ot_state* rt, size_t first, size_t count, ot_value liv
 /* (%port-write port data [start end]): append a string's or bytevector's
  * bytes from start to end, a character or a byte, as one write. */
 static ot_value port_write(ot_state* rt, size_t first, size_t count, ot_value live[2]) {
-  if (!oti_check_arity(rt, "%port-write", count, 2, 4)) return 0;
+  const char* who = "%port-write";
+  if (!oti_check_arity(rt, who, count, 2, 4)) return 0;
   live[0] = rt->stack[first];
   live[1] = rt->stack[first + 1];
-  if (!check(rt, live[0], false)) return 0;
+  if (!check(rt, who, live[0], false)) return 0;
   char one[4];
   if ((live[1] & 255) == TAG_CHAR)
-    return port_emit(rt, live, one, oti_utf8_encode((uint32_t)(live[1] >> 8), one));
+    return port_emit(rt, who, live, one, oti_utf8_encode((uint32_t)(live[1] >> 8), one));
   size_t byte;
   if (oti_natural(live[1], &byte)) {
-    if (byte > 255) return oti_fail(rt, "expected byte");
+    if (byte > 255) return oti_fail_type(rt, who, "a byte", live[1]);
     one[0] = (char)byte;
-    return port_emit(rt, live, one, 1);
+    return port_emit(rt, who, live, one, 1);
   }
   if (!oti_kind(live[1], K_STRING) && !oti_kind(live[1], K_BYTEVECTOR))
-    return oti_fail(rt, "invalid output data");
+    return oti_fail_type(rt, who, "a string, bytevector, character or byte", live[1]);
   size_t start, end;
   if (!range(rt, first + 2, count - 2, oti_bytes_length(live[1]), &start, &end)) return 0;
-  return port_emit(rt, live, (char*)oti_bytes_data(live[1]) + start, end - start);
+  return port_emit(rt, who, live, (char*)oti_bytes_data(live[1]) + start, end - start);
 }
 
 static ot_value port_display_to_builtin(ot_state* rt, size_t first, size_t count) {
-  return port_print_to(rt, first, count, false, false);
+  return port_print_to(rt, "display-to", first, count, false, false);
 }
 
 /* (%display-line-to port value ...): display-to and a newline, appended as
  * one write so concurrent lines stay whole. println uses it. */
 static ot_value port_display_line_to_builtin(ot_state* rt, size_t first, size_t count) {
-  return port_print_to(rt, first, count, false, true);
+  return port_print_to(rt, "%display-line-to", first, count, false, true);
 }
 
 static ot_value port_write_to_builtin(ot_state* rt, size_t first, size_t count) {
-  return port_print_to(rt, first, count, true, false);
+  return port_print_to(rt, "write-to", first, count, true, false);
 }
 
 static ot_value port_p_builtin(ot_state* rt, size_t first, size_t count) {
-  return port_predicate(rt, first, count, false, false, false);
+  return port_predicate(rt, "port?", first, count, false, false, false);
 }
 
 static ot_value port_input_p_builtin(ot_state* rt, size_t first, size_t count) {
-  return port_predicate(rt, first, count, true, true, false);
+  return port_predicate(rt, "input-port?", first, count, true, true, false);
 }
 
 static ot_value port_output_p_builtin(ot_state* rt, size_t first, size_t count) {
-  return port_predicate(rt, first, count, true, false, false);
+  return port_predicate(rt, "output-port?", first, count, true, false, false);
 }
 
 static ot_value port_input_open_builtin(ot_state* rt, size_t first, size_t count) {
-  return port_predicate(rt, first, count, true, true, true);
+  return port_predicate(rt, "input-port-open?", first, count, true, true, true);
 }
 
 static ot_value port_output_open_builtin(ot_state* rt, size_t first, size_t count) {
-  return port_predicate(rt, first, count, true, false, true);
+  return port_predicate(rt, "output-port-open?", first, count, true, false, true);
 }
 
 static ot_value port_stdin_builtin(ot_state* rt, size_t first, size_t count) {
   (void)first;
-  return port_standard(rt, count, 0);
+  return port_standard(rt, "%standard-input", count, 0);
 }
 
 static ot_value port_stdout_builtin(ot_state* rt, size_t first, size_t count) {
   (void)first;
-  return port_standard(rt, count, 1);
+  return port_standard(rt, "%standard-output", count, 1);
 }
 
 static ot_value port_stderr_builtin(ot_state* rt, size_t first, size_t count) {
   (void)first;
-  return port_standard(rt, count, 2);
+  return port_standard(rt, "%standard-error", count, 2);
 }
 
-/* Define a builtin that runs `call` with two rooted slots in `live`. */
-#define PORT_LIVE(name, call)                                                                      \
+/* Define the builtin label as name, which runs `call` with two rooted slots in `live` and
+ * the label in `who`. */
+#define PORT_LIVE(name, label, call)                                                               \
   static ot_value name(ot_state* rt, size_t first, size_t count) {                                 \
+    const char* who = label;                                                                       \
+    (void)who;                                                                                     \
     ot_value live[2] = {OT_NIL, OT_NIL};                                                           \
     oti_roots roots;                                                                               \
     oti_roots_push(&rt->heap, &roots, live, 2);                                                    \
@@ -1350,29 +1363,38 @@ static ot_value port_stderr_builtin(ot_state* rt, size_t first, size_t count) {
     return !result && oti_thread_parked(rt) ? OTI_PARKED : result;                                 \
   }
 
-PORT_LIVE(port_open_input_string, port_open_memory(rt, first, count, live, true, true))
-PORT_LIVE(port_open_output_string, port_open_memory(rt, first, count, live, false, true))
-PORT_LIVE(port_open_input_bytes, port_open_memory(rt, first, count, live, true, false))
-PORT_LIVE(port_open_output_bytes, port_open_memory(rt, first, count, live, false, false))
-PORT_LIVE(port_get_output_string, port_get_output(rt, first, count, live, true))
-PORT_LIVE(port_get_output_bytes, port_get_output(rt, first, count, live, false))
-PORT_LIVE(port_close_port, port_close(rt, first, count, live))
-PORT_LIVE(port_read_u8_builtin, port_read_u8(rt, first, count, live, true))
-PORT_LIVE(port_peek_u8_builtin, port_read_u8(rt, first, count, live, false))
-PORT_LIVE(port_read_char_builtin, port_read_char(rt, first, count, live, true))
-PORT_LIVE(port_peek_char_builtin, port_read_char(rt, first, count, live, false))
-PORT_LIVE(port_position_builtin, port_position(rt, first, count, live))
-PORT_LIVE(port_fill_builtin, port_fill(rt, first, count, live))
-PORT_LIVE(port_byte_builtin, port_byte(rt, first, count, live))
-PORT_LIVE(port_scan_builtin, port_scan(rt, first, count, live))
-PORT_LIVE(port_datum_builtin, port_datum(rt, first, count, live))
-PORT_LIVE(port_take_builtin, port_take(rt, first, count, live))
-PORT_LIVE(port_write_builtin, port_write(rt, first, count, live))
-PORT_LIVE(port_flush_builtin, port_flush_output(rt, first, count, live))
-PORT_LIVE(port_make_input_builtin, make_custom(rt, &live[0], first, count, true))
-PORT_LIVE(port_make_output_builtin, make_custom(rt, &live[0], first, count, false))
-PORT_LIVE(port_open_input_file_builtin, open_file(rt, &live[0], first, count, true))
-PORT_LIVE(port_open_output_file_builtin, open_file(rt, &live[0], first, count, false))
+PORT_LIVE(port_open_input_string, "open-input-string",
+          port_open_memory(rt, who, first, count, live, true, true))
+PORT_LIVE(port_open_output_string, "open-output-string",
+          port_open_memory(rt, who, first, count, live, false, true))
+PORT_LIVE(port_open_input_bytes, "open-input-bytevector",
+          port_open_memory(rt, who, first, count, live, true, false))
+PORT_LIVE(port_open_output_bytes, "open-output-bytevector",
+          port_open_memory(rt, who, first, count, live, false, false))
+PORT_LIVE(port_get_output_string, "get-output-string",
+          port_get_output(rt, who, first, count, live, true))
+PORT_LIVE(port_get_output_bytes, "get-output-bytevector",
+          port_get_output(rt, who, first, count, live, false))
+PORT_LIVE(port_close_port, "close-port", port_close(rt, first, count, live))
+PORT_LIVE(port_read_u8_builtin, "read-u8", port_read_u8(rt, who, first, count, live, true))
+PORT_LIVE(port_peek_u8_builtin, "peek-u8", port_read_u8(rt, who, first, count, live, false))
+PORT_LIVE(port_read_char_builtin, "read-char", port_read_char(rt, who, first, count, live, true))
+PORT_LIVE(port_peek_char_builtin, "peek-char", port_read_char(rt, who, first, count, live, false))
+PORT_LIVE(port_position_builtin, "%port-position", port_position(rt, first, count, live))
+PORT_LIVE(port_fill_builtin, "%port-fill", port_fill(rt, first, count, live))
+PORT_LIVE(port_byte_builtin, "%port-byte", port_byte(rt, first, count, live))
+PORT_LIVE(port_scan_builtin, "%port-scan", port_scan(rt, first, count, live))
+PORT_LIVE(port_datum_builtin, "%port-datum", port_datum(rt, first, count, live))
+PORT_LIVE(port_take_builtin, "%port-take!", port_take(rt, first, count, live))
+PORT_LIVE(port_write_builtin, "%port-write", port_write(rt, first, count, live))
+PORT_LIVE(port_flush_builtin, "flush-output-port", port_flush_output(rt, who, first, count, live))
+PORT_LIVE(port_make_input_builtin, "make-input-port", make_custom(rt, &live[0], first, count, true))
+PORT_LIVE(port_make_output_builtin, "make-output-port",
+          make_custom(rt, &live[0], first, count, false))
+PORT_LIVE(port_open_input_file_builtin, "open-input-file",
+          open_file(rt, &live[0], first, count, true))
+PORT_LIVE(port_open_output_file_builtin, "open-output-file",
+          open_file(rt, &live[0], first, count, false))
 
 #undef PORT_LIVE
 

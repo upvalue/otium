@@ -175,13 +175,14 @@ static void pause_for(uint64_t ns) {
 /* A deadline seconds from now, or 0 for none (nil or #f). now() is never 0,
  * so zero seconds is a deadline that has already passed: the wait doesn't
  * park. */
-static bool deadline_after(ot_state* rt, ot_value seconds, uint64_t* deadline) {
+static bool deadline_after(ot_state* rt, const char* who, ot_value seconds, uint64_t* deadline) {
   double s;
   if (seconds == OT_NIL || seconds == OT_FALSE) {
     *deadline = 0;
     return true;
   }
-  if (!oti_number(rt, seconds, &s) || s != s) return oti_error(rt, "expected a number of seconds");
+  if (!oti_number(rt, who, seconds, &s)) return false;
+  if (s != s) return oti_type_error(rt, who, "a number of seconds", seconds);
   if (s < 0) s = 0;
   if (s > 1e9) s = 1e9;
   /* Round up, so a wait never ends before it was asked to. Rounding to the
@@ -197,13 +198,13 @@ static bool deadline_after(ot_state* rt, ot_value seconds, uint64_t* deadline) {
 
 /* A deadline %thread-deadline made, or nil for none. Waiting builtins take
  * absolute deadlines, since a parked call is dispatched again. */
-static bool deadline_arg(ot_state* rt, ot_value v, uint64_t* deadline) {
+static bool deadline_arg(ot_state* rt, const char* who, ot_value v, uint64_t* deadline) {
   if (v == OT_NIL || v == OT_FALSE) {
     *deadline = 0;
     return true;
   }
   if (!ot_is_int(v) || ot_to_int(v) <= 0)
-    return oti_error(rt, "expected a deadline from %thread-deadline");
+    return oti_type_error(rt, who, "a deadline from %thread-deadline", v);
   *deadline = (uint64_t)ot_to_int(v);
   return true;
 }
@@ -319,8 +320,9 @@ static const char* state_name(oti_thread_state s) {
     case T_WAITING: return ":waiting";
     case T_DONE: return ":done";
     case T_FAILED: return ":failed";
-    default: return ":killed";
+    case T_KILLED: return ":killed";
   }
+  return ":killed";
 }
 
 static void visit_thread(ot_state* rt, oti_thread* t, oti_root_visitor visit, void* context) {
@@ -1205,7 +1207,7 @@ static ot_value yield_builtin(ot_state* rt, size_t first, size_t count) {
 static ot_value sleep_builtin(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "%sleep", count, 1, 1)) return 0;
   uint64_t deadline = 0;
-  if (!deadline_arg(rt, rt->stack[first], &deadline)) return 0;
+  if (!deadline_arg(rt, "%sleep", rt->stack[first], &deadline)) return 0;
   if (rt->threads) retried(rt, NULL);
   if (!deadline) return OT_NIL;
   if (!rt->threads || !can_switch(rt) || rt->atomic) return block_until(rt, deadline) ? OT_NIL : 0;
@@ -1227,21 +1229,22 @@ static ot_value wait_fds_builtin(ot_state* rt, size_t first, size_t count) {
     oti_type_error(rt, "%wait-fds", "an array", list);
     return 0;
   }
-  if (!deadline_arg(rt, rt->stack[first + 1], &deadline)) return 0;
+  if (!deadline_arg(rt, "%wait-fds", rt->stack[first + 1], &deadline)) return 0;
   oti_threads* ts = rt->threads;
   oti_thread* me = ts->current;
   retried(rt, NULL);
   size_t length = oti_as_array(list)->length;
-  if (length % 2) return oti_fail(rt, "expected fd and event pairs");
+  if (length % 2) return oti_fail_type(rt, "%wait-fds", "fd and event pairs", list);
   size_t n = length / 2;
   if (!oti_grow(rt, (void**)&me->fds, &me->fd_capacity, n ? n : 1, sizeof(struct pollfd))) return 0;
   for (size_t i = 0; i < n; i++) {
     ot_value fd = oti_as_array_data(oti_as_array(list)->data)->items[2 * i],
              events = oti_as_array_data(oti_as_array(list)->data)->items[2 * i + 1];
-    if (!ot_is_int(fd) || ot_to_int(fd) < 0 || ot_to_int(fd) > INT32_MAX || !ot_is_int(events))
-      return oti_fail(rt, "expected fd and event integers");
-    intptr_t e = ot_to_int(events);
-    if (e <= 0 || e > 3) return oti_fail(rt, "expected read/write event mask (1, 2 or 3)");
+    if (!ot_is_int(fd) || ot_to_int(fd) < 0 || ot_to_int(fd) > INT32_MAX)
+      return oti_fail_type(rt, "%wait-fds", "a file descriptor", fd);
+    intptr_t e = ot_is_int(events) ? ot_to_int(events) : 0;
+    if (e <= 0 || e > 3)
+      return oti_fail_type(rt, "%wait-fds", "a read/write event mask (1, 2 or 3)", events);
     me->fds[i].fd = (int)ot_to_int(fd);
     me->fds[i].events = (short)((e & 1 ? POLLIN : 0) | (e & 2 ? POLLOUT : 0));
     me->fds[i].revents = 0;
@@ -1294,7 +1297,7 @@ static ot_value join_builtin(ot_state* rt, size_t first, size_t count) {
   ot_value v = thread_value(rt, rt->stack[first], "thread/join");
   if (!v) return 0;
   uint64_t deadline = 0;
-  if (!deadline_arg(rt, rt->stack[first + 1], &deadline)) return 0;
+  if (!deadline_arg(rt, "%thread-join", rt->stack[first + 1], &deadline)) return 0;
   if (rt->threads) retried(rt, NULL);
   oti_thread* t = as_thread(v)->thread;
   if (!t || !rt->threads) return OT_TRUE;
@@ -1363,8 +1366,7 @@ static ot_value kill_builtin(ot_state* rt, size_t first, size_t count) {
   t->kill_reason = rt->stack[first + 1];
   if (t == rt->threads->current) {
     rt->interrupted = true;
-    oti_error(rt, "thread killed");
-    return 0;
+    return oti_fail(rt, "thread killed");
   }
   t->kill_pending = true;
   wake(rt, t, OT_NIL);
@@ -1398,15 +1400,17 @@ static ot_value interrupt_builtin(ot_state* rt, size_t first, size_t count) {
 /* Absolute monotonic milliseconds, matching dev/%clock. A deadline belongs
  * to its target thread and fires once; zero disables it, -1 queries it. */
 static ot_value watchdog_builtin(ot_state* rt, size_t first, size_t count) {
-  if (count != 2 || !ot_is_int(rt->stack[first]))
-    return oti_fail(rt, "expected watchdog deadline and thunk");
+  if (!oti_check_arity(rt, "%thread-watchdog", count, 2, 2)) return 0;
+  if (!ot_is_int(rt->stack[first]))
+    return oti_fail_type(rt, "%thread-watchdog", "a deadline in milliseconds", rt->stack[first]);
   if (!setup(rt)) return 0;
   oti_thread* me = rt->threads->current;
   intptr_t ms = ot_to_int(rt->stack[first]);
   if (ms == -1) return ot_int((intptr_t)(me->watchdog_at / 1000000u));
   if (ms < 0 || (uint64_t)ms > UINT64_MAX / 1000000u)
     return oti_fail(rt, "invalid watchdog deadline");
-  if (ms && !oti_procedure(rt->stack[first + 1])) return oti_fail(rt, "expected watchdog thunk");
+  if (ms && !oti_procedure(rt->stack[first + 1]))
+    return oti_fail_type(rt, "%thread-watchdog", "a procedure", rt->stack[first + 1]);
   if (ms && !start_ticker(rt)) return 0;
   me->watchdog_at = (uint64_t)ms * 1000000u;
   me->watchdog = rt->stack[first + 1];
@@ -1520,7 +1524,7 @@ static ot_value park_builtin(ot_state* rt, size_t first, size_t count) {
   if (!setup(rt)) return 0;
   oti_waitq* q = waitq_arg(rt, rt->stack[first]);
   uint64_t deadline = 0;
-  if (!q || !deadline_arg(rt, rt->stack[first + 1], &deadline)) return 0;
+  if (!q || !deadline_arg(rt, "%park", rt->stack[first + 1], &deadline)) return 0;
   oti_thread* me = rt->threads->current;
   ot_value woke;
   if (retried(rt, &woke)) {
@@ -1583,7 +1587,7 @@ static ot_value mailbox_next_builtin(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "%mailbox-next", count, 1, 1)) return 0;
   if (!setup(rt)) return 0;
   uint64_t deadline = 0;
-  if (!deadline_arg(rt, rt->stack[first], &deadline)) return 0;
+  if (!deadline_arg(rt, "%mailbox-next", rt->stack[first], &deadline)) return 0;
   oti_threads* ts = rt->threads;
   oti_thread* me = ts->current;
   retried(rt, NULL);
@@ -1629,7 +1633,7 @@ static ot_value deadline_builtin(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "%thread-deadline", count, 1, 1)) return 0;
   if (!setup(rt)) return 0;
   uint64_t deadline = 0;
-  if (!deadline_after(rt, rt->stack[first], &deadline)) return 0;
+  if (!deadline_after(rt, "%thread-deadline", rt->stack[first], &deadline)) return 0;
   return deadline ? ot_int((intptr_t)deadline) : OT_NIL;
 }
 

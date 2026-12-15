@@ -413,7 +413,7 @@ TEST(apply_calls) {
   arguments[1] = eval(rt, "'(20 22)");
   ot_value answer;
   CHECK(ot_call(rt, "apply", arguments, 2, &answer) && answer == ot_int(42));
-  check_error(rt, "(apply +)", "argument sequence");
+  check_error(rt, "(apply +)", "wrong number of arguments to `apply`");
   check_error(rt, "(apply list 1)", "proper list");
   check_error(rt, "(apply list '(1 . 2))", "proper list");
   check_error(rt, "(let ((p (cons 1 nil))) (set-cdr! p p) (apply list p))", "acyclic");

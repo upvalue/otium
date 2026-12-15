@@ -42,7 +42,8 @@ static char* start_error(ot_state* rt, size_t length) {
   return e->message;
 }
 
-static bool verror(ot_state* rt, const char* prefix, const char* format, va_list arguments) {
+__attribute__((format(printf, 3, 0))) static bool verror(ot_state* rt, const char* prefix,
+                                                         const char* format, va_list arguments) {
   if (rt->error.set) return false;
   va_list copy;
   va_copy(copy, arguments);
@@ -653,10 +654,8 @@ uint32_t oti_resolve_global(ot_state* rt, const char* name, size_t length) {
 
 /* A text object of kind with room for length bytes, all zero. */
 static ot_value text_alloc(ot_state* rt, uint32_t kind, size_t length) {
-  if (length > SIZE_MAX - sizeof(size_t) - 1 - sizeof(uint64_t)) {
-    oti_error(rt, "text too large");
-    return 0;
-  }
+  if (length > SIZE_MAX - sizeof(size_t) - 1 - sizeof(uint64_t))
+    return oti_fail(rt, "text too large");
   ot_value v = oti_alloc(rt, kind, 0,
                          sizeof(size_t) + length + 1 + (kind == K_SYMBOL ? sizeof(uint64_t) : 0));
   if (v) oti_as_bytes(v)->length = length;
@@ -680,6 +679,33 @@ ot_value oti_text_from(ot_state* rt, uint32_t kind, ot_value source, size_t star
     memcpy(oti_as_bytes(v)->bytes, bytes + start, length);
   }
   return v;
+}
+
+/* Join the parts in buffer, or in a malloc when they don't fit, and make
+ * text from the copy, which allocating can't move. */
+static ot_value join(ot_state* rt, uint32_t kind, const oti_span* parts, size_t count,
+                     bool intern) {
+  size_t length = 0;
+  for (size_t i = 0; i < count; i++) {
+    if (parts[i].length > SIZE_MAX / 2 - length) return oti_fail(rt, "text too large");
+    length += parts[i].length;
+  }
+  char buffer[256];
+  char* joined = length <= sizeof(buffer) ? buffer : malloc(length);
+  if (!joined) return oti_fail(rt, "out of host memory");
+  for (size_t i = 0, at = 0; i < count; at += parts[i].length, i++)
+    if (parts[i].length) memcpy(joined + at, parts[i].bytes, parts[i].length);
+  ot_value v = intern ? oti_intern(rt, kind, joined, length) : oti_text(rt, kind, joined, length);
+  if (joined != buffer) free(joined);
+  return v;
+}
+
+ot_value oti_text_join(ot_state* rt, uint32_t kind, const oti_span* parts, size_t count) {
+  return join(rt, kind, parts, count, false);
+}
+
+ot_value oti_intern_join(ot_state* rt, uint32_t kind, const oti_span* parts, size_t count) {
+  return join(rt, kind, parts, count, true);
 }
 
 ot_value oti_float(ot_state* rt, double number) {
@@ -1114,10 +1140,7 @@ ot_value oti_prepare_value(ot_state* rt, ot_value value, int* prepared) {
 }
 
 ot_value oti_eval_value(ot_state* rt, ot_value value) {
-  if (rt->eval_depth >= 128) {
-    oti_error(rt, "eval nesting limit exceeded");
-    return 0;
-  }
+  if (rt->eval_depth >= 128) return oti_fail(rt, "eval nesting limit exceeded");
   rt->eval_depth++;
   oti_arena arena;
   oti_arena_init(&arena, OTI_SOURCE_LIMIT);

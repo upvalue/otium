@@ -83,6 +83,10 @@ check-docs:
 loc *args:
     @python3 tools/loc "$@"
 
+# Check the C runtime for errors and text building that skip the shared helpers
+c-lint *args:
+    c/tools/c-lint {{args}}
+
 # Managed-pointer analysis of the C runtime; needs LLVM development tools
 gc-lint *args:
     c/tools/gc-lint/run {{args}}

@@ -66,7 +66,7 @@ TEST(failures_leave_no_handlers) {
   } bad[] = {{"(handler-bind)", "malformed form"},
              {"(handler-bind ((yes)))", shape},
              {"(handler-bind ((yes yes yes)))", shape},
-             {"(signal)", "signal needs an argument"},
+             {"(signal)", "wrong number of arguments to `signal`"},
              {"(signal :x 1)", "extra arguments after non-string condition"},
              {"(handler-bind ((yes (fn (c) nil))) (error :unhandled))", ":unhandled"}};
 

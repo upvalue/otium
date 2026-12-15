@@ -6,9 +6,9 @@
 #include <stdlib.h>
 
 /* A string argument as a C string, or NULL after recording an error. */
-static const char* dev_path(ot_state* rt, ot_value v) {
+static const char* dev_path(ot_state* rt, const char* who, ot_value v) {
   if (!oti_kind(v, K_STRING) || memchr(oti_bytes_data(v), 0, oti_bytes_length(v))) {
-    oti_error(rt, "expected a string without NUL");
+    oti_type_error(rt, who, "a string without NUL", v);
     return NULL;
   }
   return (const char*)oti_bytes_data(v);
@@ -21,17 +21,14 @@ static ot_value dev_string(ot_state* rt, const char* text) {
 static ot_value dev_integer(ot_state* rt, const char* who, size_t first, size_t count,
                             intptr_t* out) {
   if (!oti_check_arity(rt, who, count, 1, 1)) return 0;
-  if (!ot_is_int(rt->stack[first])) {
-    oti_error(rt, "expected an integer");
-    return 0;
-  }
+  if (!ot_is_int(rt->stack[first])) return oti_fail_type(rt, who, "an integer", rt->stack[first]);
   *out = ot_to_int(rt->stack[first]);
   return OT_TRUE;
 }
 
 static ot_value dev_open(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%open", count, 1, 1)) return 0;
-  const char* path = dev_path(rt, rt->stack[first]);
+  const char* path = dev_path(rt, "otium.dev/%open", rt->stack[first]);
   return path ? ot_bool(oti_dev_open(path) == 0) : 0;
 }
 
@@ -45,10 +42,7 @@ static ot_value dev_close(ot_state* rt, size_t first, size_t count) {
 static ot_value dev_poll(ot_state* rt, size_t first, size_t count) {
   intptr_t timeout;
   if (!dev_integer(rt, "otium.dev/%transport-poll", first, count, &timeout)) return 0;
-  if (timeout < -1 || timeout > INT32_MAX) {
-    oti_error(rt, "poll timeout out of range");
-    return 0;
-  }
+  if (timeout < -1 || timeout > INT32_MAX) return oti_fail(rt, "poll timeout out of range");
   return ot_int(oti_dev_poll((int)timeout));
 }
 
@@ -86,11 +80,9 @@ static ot_value dev_client(ot_state* rt, size_t first, size_t count) {
 
 static ot_value dev_send(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%send", count, 2, 2)) return 0;
-  if (!ot_is_int(rt->stack[first])) {
-    oti_error(rt, "expected a client id");
-    return 0;
-  }
-  const char* text = dev_path(rt, rt->stack[first + 1]);
+  if (!ot_is_int(rt->stack[first]))
+    return oti_fail_type(rt, "otium.dev/%send", "a client id", rt->stack[first]);
+  const char* text = dev_path(rt, "otium.dev/%send", rt->stack[first + 1]);
   if (!text) return 0;
   oti_dev_send((int)ot_to_int(rt->stack[first]), text);
   return OT_NIL;
@@ -110,13 +102,13 @@ static ot_value dev_uid(ot_state* rt, size_t first, size_t count) {
 
 static ot_value dev_private_directory(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%private-directory!", count, 1, 1)) return 0;
-  const char* path = dev_path(rt, rt->stack[first]);
+  const char* path = dev_path(rt, "otium.dev/%private-directory!", rt->stack[first]);
   return path ? ot_bool(oti_dev_private_directory(path)) : 0;
 }
 
 static ot_value dev_realpath(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%realpath", count, 1, 1)) return 0;
-  const char* path = dev_path(rt, rt->stack[first]);
+  const char* path = dev_path(rt, "otium.dev/%realpath", rt->stack[first]);
   return path ? dev_string(rt, oti_dev_realpath(path)) : 0;
 }
 
@@ -161,20 +153,15 @@ static ot_value arity_mask(ot_state* rt, ot_value value) {
 static ot_value dev_namespace_bindings(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%namespace-bindings", count, 1, 1)) return 0;
   ot_value name = rt->stack[first];
-  if (!oti_kind(name, K_SYMBOL)) {
-    oti_error(rt, "bindings: expected a namespace symbol");
-    return 0;
-  }
+  if (!oti_kind(name, K_SYMBOL))
+    return oti_fail_type(rt, "otium.dev/%namespace-bindings", "a namespace symbol", name);
   size_t length;
   const char* text = oti_text_bytes(name, &length);
   uint32_t space = UINT32_MAX;
   for (size_t i = 0; i < rt->namespace_count; i++)
     if (strlen(rt->namespaces[i]) == length && !memcmp(rt->namespaces[i], text, length))
       space = (uint32_t)i;
-  if (space == UINT32_MAX) {
-    oti_error(rt, "bindings: unknown namespace");
-    return 0;
-  }
+  if (space == UINT32_MAX) return oti_fail(rt, "bindings: unknown namespace");
   /* v: the result, one entry being built, and the field being added. */
   ot_value v[] = {OT_EMPTY, OT_EMPTY, OT_NIL};
   oti_roots roots;
@@ -213,7 +200,8 @@ static ot_value dev_namespace_bindings(ot_state* rt, size_t first, size_t count)
 static ot_value dev_catalog(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%catalog", count, 3, 3)) return 0;
   for (size_t i = 0; i < 3; i++)
-    if (!ot_is_int(rt->stack[first + i])) return oti_fail(rt, "catalog expects integer cursors");
+    if (!ot_is_int(rt->stack[first + i]))
+      return oti_fail_type(rt, "otium.dev/%catalog", "an integer cursor", rt->stack[first + i]);
   intptr_t space = ot_to_int(rt->stack[first]), start = ot_to_int(rt->stack[first + 1]);
   intptr_t stop = ot_to_int(rt->stack[first + 2]);
   if (space < -1 || (space >= 0 && (size_t)space >= rt->namespace_count))
@@ -287,7 +275,8 @@ static ot_value dev_binding_value(ot_state* rt, size_t first, size_t count) {
 /* The same completeness scanner used by the CLI. Bounded input, no evaluation. */
 static ot_value dev_scan_source(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%scan-source", count, 1, 1)) return 0;
-  if (!oti_kind(rt->stack[first], K_STRING)) return oti_fail(rt, "expected source string");
+  if (!oti_kind(rt->stack[first], K_STRING))
+    return oti_fail_type(rt, "otium.dev/%scan-source", "a source string", rt->stack[first]);
   size_t length = oti_bytes_length(rt->stack[first]);
   if (length > 16384) return oti_fail(rt, "REPL input exceeds 16 KiB");
   const char* source = (const char*)oti_bytes_data(rt->stack[first]);
@@ -306,10 +295,8 @@ static ot_value dev_scan_source(ot_state* rt, size_t first, size_t count) {
  * inside it changes the namespace only for that evaluation. */
 static ot_value dev_eval_in(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%eval-in", count, 2, 2)) return 0;
-  if (!oti_kind(rt->stack[first], K_SYMBOL)) {
-    oti_error(rt, "expected a namespace symbol");
-    return 0;
-  }
+  if (!oti_kind(rt->stack[first], K_SYMBOL))
+    return oti_fail_type(rt, "otium.dev/%eval-in", "a namespace symbol", rt->stack[first]);
   size_t length;
   const char* name = oti_text_bytes(rt->stack[first], &length);
   uint32_t space = oti_namespace(rt, name, length);
@@ -325,7 +312,8 @@ static ot_value dev_eval_in(ot_state* rt, size_t first, size_t count) {
  * park. Namespace/import/macro declarations finish during preparation. */
 static ot_value dev_prepare_in(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%prepare-in", count, 2, 2)) return 0;
-  if (!oti_kind(rt->stack[first], K_SYMBOL)) return oti_fail(rt, "expected a namespace symbol");
+  if (!oti_kind(rt->stack[first], K_SYMBOL))
+    return oti_fail_type(rt, "otium.dev/%prepare-in", "a namespace symbol", rt->stack[first]);
   size_t length;
   const char* name = oti_text_bytes(rt->stack[first], &length);
   uint32_t space = oti_namespace(rt, name, length);
@@ -344,10 +332,8 @@ static ot_value dev_prepare_in(ot_state* rt, size_t first, size_t count) {
  * current-output-port's cell in otium.core can't be redefined. */
 static ot_value dev_set_param_default(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%set-param-default!", count, 2, 2)) return 0;
-  if (!oti_kind(rt->stack[first], K_PARAM)) {
-    oti_error(rt, "expected a param");
-    return 0;
-  }
+  if (!oti_kind(rt->stack[first], K_PARAM))
+    return oti_fail_type(rt, "otium.dev/%set-param-default!", "a param", rt->stack[first]);
   oti_as_param(rt->stack[first])->value = rt->stack[first + 1];
   return OT_NIL;
 }

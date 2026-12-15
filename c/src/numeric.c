@@ -12,15 +12,19 @@ static ot_value integral(ot_state* rt, double n) {
   return ot_int((intptr_t)n);
 }
 
-static bool numeric_integers(ot_state* rt, size_t first, size_t count) {
+static bool numeric_integers(ot_state* rt, const char* who, size_t first, size_t count) {
   for (size_t i = 0; i < count; i++)
-    if (!ot_is_int(rt->stack[first + i])) return oti_error(rt, "expected integers");
+    if (!ot_is_int(rt->stack[first + i]))
+      return oti_type_error(rt, who, "an integer", rt->stack[first + i]);
   return true;
 }
 
 /* bitwise-and, bitwise-ior and bitwise-xor fold any number of integers. */
 static ot_value numeric_bit_fold(ot_state* rt, unsigned id, size_t first, size_t count) {
-  if (!numeric_integers(rt, first, count)) return 0;
+  const char* who = id == B_BIT_AND   ? "bitwise-and"
+                    : id == B_BIT_IOR ? "bitwise-ior"
+                                      : "bitwise-xor";
+  if (!numeric_integers(rt, who, first, count)) return 0;
   uintptr_t bits = id == B_BIT_AND ? UINTPTR_MAX : 0;
   for (size_t i = 0; i < count; i++) {
     uintptr_t n = (uintptr_t)ot_to_int(rt->stack[first + i]);
@@ -33,13 +37,13 @@ static ot_value numeric_bit_fold(ot_state* rt, unsigned id, size_t first, size_t
 
 static ot_value numeric_bit_not(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "bitwise-not", count, 1, 1)) return 0;
-  if (!numeric_integers(rt, first, count)) return 0;
+  if (!numeric_integers(rt, "bitwise-not", first, count)) return 0;
   return wrapped(~(uintptr_t)ot_to_int(rt->stack[first]));
 }
 
 static ot_value numeric_bit_shift(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "bitwise-arithmetic-shift", count, 2, 2)) return 0;
-  if (!numeric_integers(rt, first, count)) return 0;
+  if (!numeric_integers(rt, "bitwise-arithmetic-shift", first, count)) return 0;
   intptr_t n = ot_to_int(rt->stack[first]), shift = ot_to_int(rt->stack[first + 1]);
   const intptr_t width = sizeof(ot_value) * CHAR_BIT - 1;
   if (!n) return ot_int(0);
@@ -59,15 +63,16 @@ static ot_value numeric_bit_shift(ot_state* rt, size_t first, size_t count) {
 
 /* min and max. */
 static ot_value numeric_extremum(ot_state* rt, unsigned id, size_t first, size_t count) {
-  if (!oti_check_arity(rt, id == B_MIN ? "min" : "max", count, 1, SIZE_MAX)) return 0;
+  const char* who = id == B_MIN ? "min" : "max";
+  if (!oti_check_arity(rt, who, count, 1, SIZE_MAX)) return 0;
   ot_value selected = rt->stack[first];
   double best;
-  if (!oti_number(rt, selected, &best)) return 0;
+  if (!oti_number(rt, who, selected, &best)) return 0;
   bool inexact = !ot_is_int(selected);
   for (size_t i = 1; i < count; i++) {
     ot_value v = rt->stack[first + i];
     double n;
-    if (!oti_number(rt, v, &n)) return 0;
+    if (!oti_number(rt, who, v, &n)) return 0;
     inexact |= !ot_is_int(v);
     int order;
     if (ot_is_int(selected) && ot_is_int(v)) {
@@ -90,15 +95,16 @@ static ot_value numeric_extremum(ot_state* rt, unsigned id, size_t first, size_t
 static bool numeric_args(ot_state* rt, const char* who, size_t first, size_t count, size_t arity,
                          double* a, double* b) {
   if (!oti_check_arity(rt, who, count, arity, arity)) return false;
-  if (!oti_number(rt, rt->stack[first], a)) return false;
-  return count != 2 || oti_number(rt, rt->stack[first + 1], b);
+  if (!oti_number(rt, who, rt->stack[first], a)) return false;
+  return count != 2 || oti_number(rt, who, rt->stack[first + 1], b);
 }
 
 static ot_value numeric_quotient(ot_state* rt, size_t first, size_t count) {
   double a, b;
   if (!numeric_args(rt, "quotient", first, count, 2, &a, &b)) return 0;
   ot_value n = rt->stack[first], d = rt->stack[first + 1];
-  if (!ot_is_int(n) || !ot_is_int(d)) return oti_fail(rt, "expected integers");
+  if (!ot_is_int(n)) return oti_fail_type(rt, "quotient", "an integer", n);
+  if (!ot_is_int(d)) return oti_fail_type(rt, "quotient", "an integer", d);
   if (!ot_to_int(d)) return oti_fail(rt, "division by zero");
   return wrapped((uintptr_t)(ot_to_int(n) / ot_to_int(d)));
 }
@@ -134,7 +140,7 @@ static ot_value numeric_exact(ot_state* rt, size_t first, size_t count) {
   if (!numeric_args(rt, "exact", first, count, 1, &a, NULL)) return 0;
   ot_value value = rt->stack[first];
   if (ot_is_int(value)) return value;
-  if (trunc(a) != a) return oti_fail(rt, "exact expects an integer-valued number");
+  if (trunc(a) != a) return oti_fail_type(rt, "exact", "an integer-valued number", value);
   return integral(rt, a);
 }
 

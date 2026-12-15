@@ -1059,20 +1059,15 @@ ot_value oti_native_install(ot_state* rt, size_t slot) {
   }
   size_t parts_count;
   ot_value* parts = array_items(rt->stack[slot], &parts_count);
-  if (parts_count < 6 || !oti_kind(parts[0], K_BYTEVECTOR)) {
-    oti_error(rt, "native unit: malformed");
-    return 0;
-  }
+  if (parts_count < 6 || !oti_kind(parts[0], K_BYTEVECTOR))
+    return oti_fail(rt, "native unit: malformed");
   size_t literal_count, cell_count, function_count, descriptor_count, static_count;
   array_items(parts[1], &literal_count);
   array_items(parts[2], &cell_count);
   array_items(parts[3], &function_count);
   array_items(parts[4], &descriptor_count);
   array_items(parts[5], &static_count);
-  if (!function_count) {
-    oti_error(rt, "native unit: no functions");
-    return 0;
-  }
+  if (!function_count) return oti_fail(rt, "native unit: no functions");
   /* Calls store arguments past the fifth in native.args. */
   uint32_t max_args = 0;
   if (parts_count > 6 && unit_int(parts[6], &max_args) && !oti_native_args(rt, max_args)) return 0;
@@ -1156,9 +1151,9 @@ ot_value oti_native_install(ot_state* rt, size_t slot) {
     ot_value* slots = array_items(info[1], &slot_count);
     uint32_t highest = 0;
     for (size_t s = 0; s < slot_count; s++) {
-      uint32_t slot;
-      if (!unit_int(slots[s], &slot)) ok = oti_error(rt, "native unit: bad slot");
-      else if (slot + 1 > highest) highest = slot + 1;
+      uint32_t live;
+      if (!unit_int(slots[s], &live)) ok = oti_error(rt, "native unit: bad slot");
+      else if (live + 1 > highest) highest = live + 1;
     }
     uint32_t words = (highest + 63) / 64;
     if (!ok || !oti_grow(rt, (void**)&bitmaps, &bitmap_capacity, bitmap_count + words + 1,
@@ -1166,8 +1161,8 @@ ot_value oti_native_install(ot_state* rt, size_t slot) {
       break;
     memset(bitmaps + bitmap_count, 0, (words + 1) * sizeof(uint64_t));
     for (size_t s = 0; s < slot_count; s++) {
-      uint32_t slot = (uint32_t)ot_to_int(slots[s]);
-      bitmaps[bitmap_count + slot / 64] |= (uint64_t)1 << (slot % 64);
+      uint32_t live = (uint32_t)ot_to_int(slots[s]);
+      bitmaps[bitmap_count + live / 64] |= (uint64_t)1 << (live % 64);
     }
     descriptors[i] = (oti_descriptor){0,
                                       0,
@@ -1412,7 +1407,7 @@ void oti_native_visit_exec(ot_state* rt, oti_exec* x, oti_root_visitor visit, vo
 
 /* The frames of an uncaught error, innermost first, as oti_trace_error does
  * for VM frames. */
-void oti_native_trace(ot_state* rt) {
+static void oti_native_trace(ot_state* rt) {
   if (!oti_trace_begin(rt)) return;
   oti_error_record* e = &rt->error;
   if (!(e->frames = calloc(OTI_TRACE_LIMIT, sizeof(oti_error_place)))) return;
@@ -1995,7 +1990,7 @@ static const void* helper_address(uint64_t id) {
 
 /* Spread apply's final list into the call at rt->stack[call]. */
 static bool spread(ot_state* rt, size_t call, size_t* argc) {
-  if (*argc < 2) return oti_error(rt, "apply needs a callable and a final argument sequence");
+  if (!oti_check_arity(rt, "apply", *argc, 2, SIZE_MAX)) return false;
   ot_value list = rt->stack[call + *argc];
   bool array = oti_kind(list, K_ARRAY);
   ot_value cursor = array || list == OT_NIL ? OT_EMPTY : list, slow = cursor;

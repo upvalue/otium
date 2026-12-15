@@ -30,6 +30,9 @@ runtime_args = [
   '-DOTIUM_TEST_FIXTURE_DIR="@0@"'.format(build_root),
   '-DOTIUM_TEST_LIBRARY_EXTENSION="@0@"'.format(extension),
 ]
+# Warnings beyond warning_level=2 that the runtime is clean under.
+runtime_args += cc.get_supported_arguments('-Wshadow', '-Wmissing-prototypes',
+  '-Wformat-nonliteral', '-Wimplicit-fallthrough', '-Wvla', '-Wcomma')
 checks = get_option('runtime_checks')
 if checks != 'none'
   runtime_args += '-DOTIUM_CHECK_KINDS'

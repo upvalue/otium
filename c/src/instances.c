@@ -286,7 +286,7 @@ static ot_value instance_class_update(ot_state* rt, size_t first, size_t count) 
 
 static ot_value instance_instance_p(ot_state* rt, size_t first, size_t count) {
   if (!oti_classes_init(rt)) return 0;
-  if (count != 1) return oti_fail(rt, "instance? takes one argument");
+  if (!oti_check_arity(rt, "instance?", count, 1, 1)) return 0;
   return oti_kind(rt->stack[first], K_INSTANCE) ? OT_TRUE : OT_FALSE;
 }
 

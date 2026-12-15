@@ -999,6 +999,14 @@ bool oti_reader_error(ot_state* rt, const oti_reader* reader);
 const char* oti_diagnostic_message(const char* code);
 /* Record E0401, "`who` expected what, got value", with :who and :value. */
 bool oti_type_error(ot_state* rt, const char* who, const char* what, ot_value value);
+
+/* oti_type_error for a builtin: record E0401 and return 0, its failure result. */
+static inline ot_value oti_fail_type(ot_state* rt, const char* who, const char* what,
+                                     ot_value value) {
+  oti_type_error(rt, who, what, value);
+  return 0;
+}
+
 bool oti_host_entry(ot_state* rt);
 bool oti_grow(ot_state* rt, void** data, size_t* capacity, size_t needed, size_t width);
 bool oti_stack(ot_state* rt, size_t needed);
@@ -1049,6 +1057,17 @@ ot_value oti_text(ot_state* rt, uint32_t kind, const char* text, size_t length);
  * keyword, bytevector or buffer data object, which may move while this
  * allocates. */
 ot_value oti_text_from(ot_state* rt, uint32_t kind, ot_value source, size_t start, size_t length);
+
+/* A run of bytes, for oti_text_join and oti_intern_join. */
+typedef struct {
+  const char* bytes;
+  size_t length;
+} oti_span;
+
+/* Like oti_text and oti_intern, for the parts one after another, as in
+ * owner/name or :name. The parts may point into the managed heap. */
+ot_value oti_text_join(ot_state* rt, uint32_t kind, const oti_span* parts, size_t count);
+ot_value oti_intern_join(ot_state* rt, uint32_t kind, const oti_span* parts, size_t count);
 ot_value oti_float(ot_state* rt, double number);
 ot_value oti_evaluator(ot_state* rt, uint32_t space);
 ot_value oti_eval_value(ot_state* rt, ot_value value);
@@ -1073,7 +1092,8 @@ bool oti_builtins(ot_state* rt);
 bool oti_classes_init(ot_state* rt);
 bool oti_generic_prepare(ot_state* rt, size_t call, size_t* count);
 size_t oti_format_float(double value, char* buffer, size_t size);
-bool oti_number(ot_state* rt, ot_value value, double* result);
+/* Convert value to a double, else record E0401 for the builtin who. */
+bool oti_number(ot_state* rt, const char* who, ot_value value, double* result);
 int oti_integer_real(intptr_t integer, double real);
 size_t oti_utf8_next(const char* s, size_t n, size_t p, uint32_t* cp);
 size_t oti_utf8_encode(uint32_t cp, char bytes[4]);

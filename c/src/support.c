@@ -53,7 +53,8 @@ size_t oti_utf8_next(const char* s, size_t n, size_t p, uint32_t* cp) {
 static ot_value support_string_append(ot_state* rt, size_t first, size_t count) {
   size_t total = 0;
   for (size_t i = 0; i < count; i++) {
-    if (!oti_kind(rt->stack[first + i], K_STRING)) return oti_fail(rt, "expected string");
+    if (!oti_kind(rt->stack[first + i], K_STRING))
+      return oti_fail_type(rt, "string-append", "a string", rt->stack[first + i]);
     size_t n;
     oti_text_bytes(rt->stack[first + i], &n);
     if (n > SIZE_MAX - total - 1) return oti_fail(rt, "string too large");
@@ -81,7 +82,7 @@ static ot_value support_number_string(ot_state* rt, size_t first, size_t count) 
   if (ot_is_int(v)) n = snprintf(buffer, sizeof(buffer), "%" PRIdPTR, ot_to_int(v));
   else if (oti_kind(v, K_FLOAT)) {
     n = (int)oti_format_float(oti_as_float(v)->value, buffer, sizeof(buffer));
-  } else return oti_fail(rt, "expected number");
+  } else return oti_fail_type(rt, "number->string", "a number", v);
   return oti_text(rt, K_STRING, buffer, (size_t)n);
 }
 
@@ -192,7 +193,8 @@ static ot_value support_expander_invoke_macro(ot_state* rt, size_t first, size_t
     return 0;
   }
   ot_value macro = rt->stack[first];
-  if (!oti_kind(macro, K_MACRO)) return oti_fail(rt, "expander-invoke-macro: expected a macro");
+  if (!oti_kind(macro, K_MACRO))
+    return oti_fail_type(rt, "expander-invoke-macro", "a macro", macro);
   return oti_call_list(rt, oti_as_macro(macro)->expander, rt->stack[first + 1]);
 }
 
@@ -222,7 +224,7 @@ static ot_value support_expander_fail(ot_state* rt, size_t first, size_t count) 
 static ot_value support_expander_macro_var(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "expander-macro-var", count, 1, 1)) return 0;
   ot_value v = rt->stack[first];
-  if (!oti_kind(v, K_SYMBOL)) return oti_fail(rt, "expected symbol");
+  if (!oti_kind(v, K_SYMBOL)) return oti_fail_type(rt, "expander-macro-var", "a symbol", v);
   size_t n;
   const char* s = oti_text_bytes(v, &n);
   uint32_t index = oti_lookup_global(rt, s, n);
@@ -233,7 +235,7 @@ static ot_value support_expander_macro_var(ot_state* rt, size_t first, size_t co
 static ot_value support_expander_local_name(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "expander-local-name", count, 1, 1)) return 0;
   ot_value v = rt->stack[first];
-  if (!oti_kind(v, K_SYMBOL)) return oti_fail(rt, "expected symbol");
+  if (!oti_kind(v, K_SYMBOL)) return oti_fail_type(rt, "expander-local-name", "a symbol", v);
   size_t n;
   const char* s = oti_text_bytes(v, &n);
   uint32_t index = oti_lookup_global(rt, s, n);
@@ -249,7 +251,7 @@ static ot_value support_expander_local_name(ot_state* rt, size_t first, size_t c
 static ot_value support_expander_qualify(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "expander-qualify", count, 1, 1)) return 0;
   ot_value v = rt->stack[first];
-  if (!oti_kind(v, K_SYMBOL)) return oti_fail(rt, "expected symbol");
+  if (!oti_kind(v, K_SYMBOL)) return oti_fail_type(rt, "expander-qualify", "a symbol", v);
   size_t n;
   const char* s = oti_text_bytes(v, &n);
   uint32_t index = oti_lookup_global(rt, s, n);
@@ -260,32 +262,23 @@ static ot_value support_expander_qualify(ot_state* rt, size_t first, size_t coun
     n = strlen(s);
   } else if (memchr(s, '/', n)) return v;
   const char* space = rt->namespaces[ns];
-  size_t prefix = strlen(space);
-  char* joined = malloc(prefix + n + 2);
-  if (!joined) return oti_fail(rt, "out of host memory");
-  memcpy(joined, space, prefix);
-  joined[prefix] = '/';
-  memcpy(joined + prefix + 1, s, n);
-  ot_value result = oti_intern(rt, K_SYMBOL, joined, prefix + n + 1);
-  free(joined);
-  return result;
+  oti_span parts[] = {{space, strlen(space)}, {"/", 1}, {s, n}};
+  return oti_intern_join(rt, K_SYMBOL, parts, 3);
 }
 
 static ot_value support_gensym(ot_state* rt, size_t first, size_t count) {
-  if (count > 1) return oti_fail(rt, "gensym expects at most one argument");
+  if (!oti_check_arity(rt, "gensym", count, 0, 1)) return 0;
   ot_value v = count ? rt->stack[first] : OT_NIL;
   if (count && !oti_kind(v, K_STRING) && !oti_kind(v, K_SYMBOL))
-    return oti_fail(rt, "gensym expects a string or symbol prefix");
+    return oti_fail_type(rt, "gensym", "a string or symbol prefix", v);
   size_t n = 1;
   const char* prefix = count ? oti_text_bytes(v, &n) : "g";
   uint64_t serial = ++rt->gensym_counter;
   if (!serial) return oti_fail(rt, "gensym counter exhausted");
-  char* name = malloc(n + 32);
-  if (!name) return oti_fail(rt, "out of host memory");
-  memcpy(name, prefix, n);
-  int written = snprintf(name + n, 32, "#%" PRIu64, serial);
-  ot_value result = oti_text(rt, K_SYMBOL, name, n + (size_t)written);
-  free(name);
+  char digits[32];
+  int written = snprintf(digits, sizeof(digits), "#%" PRIu64, serial);
+  oti_span parts[] = {{prefix, n}, {digits, (size_t)written}};
+  ot_value result = oti_text_join(rt, K_SYMBOL, parts, 2);
   if (result) oti_symbol_set_id(result, serial);
   return result;
 }
@@ -293,7 +286,9 @@ static ot_value support_gensym(ot_state* rt, size_t first, size_t count) {
 static ot_value support_string_symbol(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "string->symbol", count, 1, 1)) return 0;
   ot_value v = rt->stack[first];
-  if (!oti_kind(v, K_STRING)) return oti_fail(rt, "expected string; symbol also takes a symbol or keyword");
+  if (!oti_kind(v, K_STRING))
+    return oti_fail_type(rt, "string->symbol", "a string (symbol also takes a symbol or keyword)",
+                         v);
   size_t n;
   const char* s = oti_text_bytes(v, &n);
   return oti_intern(rt, K_SYMBOL, s, n);
@@ -304,29 +299,24 @@ static ot_value support_keyword(ot_state* rt, size_t first, size_t count) {
   ot_value v = rt->stack[first];
   if (oti_kind(v, K_KEYWORD)) return v;
   if (!oti_kind(v, K_STRING) && !oti_kind(v, K_SYMBOL))
-    return oti_fail(rt, "expected string or symbol");
+    return oti_fail_type(rt, "keyword", "a string or symbol", v);
   size_t n;
   const char* s = oti_text_bytes(v, &n);
-  char* name = malloc(n + 1);
-  if (!name) return oti_fail(rt, "out of host memory");
-  name[0] = ':';
-  memcpy(name + 1, s, n);
-  ot_value result = oti_intern(rt, K_KEYWORD, name, n + 1);
-  free(name);
-  return result;
+  oti_span parts[] = {{":", 1}, {s, n}};
+  return oti_intern_join(rt, K_KEYWORD, parts, 2);
 }
 
 static ot_value support_symbol_string(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "symbol->string", count, 1, 1)) return 0;
   ot_value v = rt->stack[first];
-  if (!oti_kind(v, K_SYMBOL)) return oti_fail(rt, "expected symbol");
+  if (!oti_kind(v, K_SYMBOL)) return oti_fail_type(rt, "symbol->string", "a symbol", v);
   return oti_text_from(rt, K_STRING, v, 0, oti_bytes_length(v));
 }
 
 ot_value oti_string_length_builtin(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "string-length", count, 1, 1)) return 0;
   ot_value v = rt->stack[first];
-  if (!oti_kind(v, K_STRING)) return oti_fail(rt, "expected string");
+  if (!oti_kind(v, K_STRING)) return oti_fail_type(rt, "string-length", "a string", v);
   size_t n, length = 0;
   const char* s = oti_text_bytes(v, &n);
   uint32_t cp;
@@ -337,21 +327,24 @@ ot_value oti_string_length_builtin(ot_state* rt, size_t first, size_t count) {
 static ot_value support_string_ref(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "string-ref", count, 2, 2)) return 0;
   ot_value v = rt->stack[first];
-  if (!oti_kind(v, K_STRING)) return oti_fail(rt, "expected string");
-  if (!ot_is_int(rt->stack[first + 1])) return oti_fail(rt, "expected string index");
+  if (!oti_kind(v, K_STRING)) return oti_fail_type(rt, "string-ref", "a string", v);
+  if (!ot_is_int(rt->stack[first + 1]))
+    return oti_fail_type(rt, "string-ref", "a string index", rt->stack[first + 1]);
   ot_value c = oti_string_get(v, rt->stack[first + 1], OT_NIL);
   return c == OT_NIL ? oti_fail(rt, "string index out of bounds") : c;
 }
 
 static ot_value support_substring(ot_state* rt, size_t first, size_t count) {
-  if (count < 2 || count > 3) return oti_fail(rt, "substring expects two or three arguments");
+  if (!oti_check_arity(rt, "substring", count, 2, 3)) return 0;
   ot_value v = rt->stack[first];
-  if (!oti_kind(v, K_STRING)) return oti_fail(rt, "expected string");
+  if (!oti_kind(v, K_STRING)) return oti_fail_type(rt, "substring", "a string", v);
   size_t n;
   const char* s = oti_text_bytes(v, &n);
-  if (!ot_is_int(rt->stack[first + 1])) return oti_fail(rt, "expected string index");
+  if (!ot_is_int(rt->stack[first + 1]))
+    return oti_fail_type(rt, "substring", "a string index", rt->stack[first + 1]);
   intptr_t start = ot_to_int(rt->stack[first + 1]);
-  if (count == 3 && !ot_is_int(rt->stack[first + 2])) return oti_fail(rt, "expected string index");
+  if (count == 3 && !ot_is_int(rt->stack[first + 2]))
+    return oti_fail_type(rt, "substring", "a string index", rt->stack[first + 2]);
   intptr_t end = count == 3 ? ot_to_int(rt->stack[first + 2]) : INTPTR_MAX;
   if (start < 0) start = 0;
   if (end < start) end = start;
@@ -373,9 +366,12 @@ static ot_value support_substring(ot_state* rt, size_t first, size_t count) {
 static ot_value support_text_chunk(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "text-chunk", count, 3, 3)) return 0;
   ot_value source = rt->stack[first];
-  if (!(oti_kind(source, K_STRING) || oti_kind(source, K_SYMBOL) || oti_kind(source, K_KEYWORD)) ||
-      !ot_is_int(rt->stack[first + 1]) || !ot_is_int(rt->stack[first + 2]))
-    return oti_fail(rt, "text-chunk expects text, byte offset and byte budget");
+  if (!(oti_kind(source, K_STRING) || oti_kind(source, K_SYMBOL) || oti_kind(source, K_KEYWORD)))
+    return oti_fail_type(rt, "text-chunk", "a string, symbol or keyword", source);
+  if (!ot_is_int(rt->stack[first + 1]))
+    return oti_fail_type(rt, "text-chunk", "a byte offset", rt->stack[first + 1]);
+  if (!ot_is_int(rt->stack[first + 2]))
+    return oti_fail_type(rt, "text-chunk", "a byte budget", rt->stack[first + 2]);
   intptr_t offset = ot_to_int(rt->stack[first + 1]), budget = ot_to_int(rt->stack[first + 2]);
   size_t n = oti_bytes_length(source);
   if (offset < 0 || (size_t)offset > n || budget < 4 || budget > 4096)

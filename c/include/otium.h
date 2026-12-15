@@ -200,6 +200,9 @@ typedef struct {
 
 bool ot_define_natives(ot_state* rt, const char* space, const ot_native* natives, size_t count);
 /* Record an error for the running native. Always returns 0. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 2, 3)))
+#endif
 ot_value ot_native_error(ot_state* rt, const char* format, ...);
 
 /* Values for natives. Constructors return 0 after recording an error when

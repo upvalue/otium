@@ -23,6 +23,10 @@ if [ -n "$otium_files" ]; then
     fi
     ./otium lint --format=short --deny-warnings $otium_files
 fi
+c_runtime=$(printf '%s\n' $edited | grep -E '^c/src/.*\.c$' || true)
+if [ -n "$c_runtime" ]; then
+    c/tools/c-lint $c_runtime
+fi
 if printf '%s\n' $edited | grep -qE '^(c|native|tests)/.*\.[ch]$'; then
     if command -v clang-format > /dev/null 2>&1 || command -v xcrun > /dev/null 2>&1; then
         c/tools/format-c --check

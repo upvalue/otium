@@ -76,7 +76,7 @@ static ot_value reflection_current_ns(ot_state* rt, size_t first, size_t count) 
 static ot_value reflection_binding_doc(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "%binding-doc", count, 1, 1)) return 0;
   ot_value value = rt->stack[first];
-  if (!oti_kind(value, K_SYMBOL)) return oti_fail(rt, "describe expects a symbol");
+  if (!oti_kind(value, K_SYMBOL)) return oti_fail_type(rt, "describe", "a symbol", value);
   size_t n;
   const char* name = oti_text_bytes(value, &n);
   uint32_t index = oti_lookup_global(rt, name, n);
@@ -87,16 +87,8 @@ static ot_value reflection_binding_doc(ot_state* rt, size_t first, size_t count)
   ot_value live[] = {OT_NIL, OT_NIL};
   oti_roots roots;
   oti_roots_push(&rt->heap, &roots, live, 2);
-  char* text = malloc(space_length + 1 + local_length);
-  if (!text) {
-    oti_roots_pop(&rt->heap, &roots);
-    return oti_fail(rt, "out of host memory");
-  }
-  memcpy(text, space, space_length);
-  text[space_length] = '/';
-  memcpy(text + space_length + 1, info->name, local_length);
-  live[0] = oti_text(rt, K_STRING, text, space_length + 1 + local_length);
-  free(text);
+  oti_span parts[] = {{space, space_length}, {"/", 1}, {info->name, local_length}};
+  live[0] = oti_text_join(rt, K_STRING, parts, 3);
   info = &rt->global_info[index];
   if (live[0] && info->doc.text) live[1] = oti_text(rt, K_STRING, info->doc.text, info->doc.length);
   ot_value result = 0;

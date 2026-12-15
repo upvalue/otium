@@ -43,8 +43,7 @@ static ot_value find(ot_state* rt, ot_value name) {
   bool exact = oti_kind(name, K_RESTART);
   if (!exact && !oti_kind(name, K_SYMBOL) && !oti_kind(name, K_STRING) &&
       !oti_kind(name, K_KEYWORD)) {
-    oti_error(rt, "restart name must be a symbol, keyword, string or restart");
-    return 0;
+    return oti_fail(rt, "restart name must be a symbol, keyword, string or restart");
   }
   size_t length = 0;
   const char* text = NULL;
@@ -90,14 +89,15 @@ static ot_value restart_find(ot_state* rt, size_t first, size_t count) {
 static ot_value restart_name(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "restart-name", count, 1, 1)) return 0;
   ot_value value = rt->stack[first];
-  if (!oti_kind(value, K_RESTART)) return oti_fail(rt, "expected restart");
+  if (!oti_kind(value, K_RESTART)) return oti_fail_type(rt, "restart-name", "a restart", value);
   return oti_as_restart(value)->name;
 }
 
 static ot_value restart_description(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "restart-description", count, 1, 1)) return 0;
   ot_value value = rt->stack[first];
-  if (!oti_kind(value, K_RESTART)) return oti_fail(rt, "expected restart");
+  if (!oti_kind(value, K_RESTART))
+    return oti_fail_type(rt, "restart-description", "a restart", value);
   return oti_as_restart(value)->description;
 }
 

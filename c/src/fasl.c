@@ -143,10 +143,16 @@ static ot_value gensym(oti_fasl* f, const char* name, size_t length, uint64_t se
   return symbol;
 }
 
+/* Mark the fasl malformed and fail. */
+static bool malformed(oti_fasl* f) {
+  f->bad = true;
+  return false;
+}
+
 /* Read a datum and push it on rt->stack. */
 static bool datum(oti_fasl* f, unsigned depth) {
   ot_state* rt = f->rt;
-  if (f->bad || f->p >= f->end || depth > 10000) return f->bad = true, false;
+  if (f->bad || f->p >= f->end || depth > 10000) return malformed(f);
   unsigned tag = *f->p++;
   size_t length;
   const char* text;
@@ -161,7 +167,7 @@ static bool datum(oti_fasl* f, unsigned depth) {
     case D_FLOAT: {
       text = f_text(f, &length);
       char buffer[64];
-      if (length >= sizeof(buffer)) return f->bad = true, false;
+      if (length >= sizeof(buffer)) return malformed(f);
       memcpy(buffer, text, length);
       buffer[length] = 0;
       return push(rt, oti_float(rt, strtod(buffer, NULL)));
@@ -176,13 +182,8 @@ static bool datum(oti_fasl* f, unsigned depth) {
     }
     case D_KEYWORD: {
       text = f_text(f, &length);
-      char* name = malloc(length + 2);
-      if (!name) return oti_error(rt, "out of host memory");
-      name[0] = ':';
-      memcpy(name + 1, text, length);
-      ot_value keyword = oti_intern(rt, K_KEYWORD, name, length + 1);
-      free(name);
-      return push(rt, keyword);
+      oti_span parts[] = {{":", 1}, {text, length}};
+      return push(rt, oti_intern_join(rt, K_KEYWORD, parts, 2));
     }
     case D_LIST: {
       size_t count = (size_t)f_unsigned(f);
@@ -225,7 +226,7 @@ static bool datum(oti_fasl* f, unsigned depth) {
     case D_OBJECT_CLASS:
       if (!oti_classes_init(rt)) return false;
       return push(rt, rt->classes[C_OBJECT]);
-    default: return f->bad = true, false;
+    default: return malformed(f);
   }
 }
 
@@ -236,7 +237,7 @@ static bool fasl_error(oti_fasl* f) {
 
 /* Skip one datum without building it. */
 static bool skip_datum(oti_fasl* f) {
-  if (f->p >= f->end) return f->bad = true, false;
+  if (f->p >= f->end) return malformed(f);
   unsigned tag = *f->p++;
   size_t length;
   switch (tag) {
@@ -273,7 +274,7 @@ static bool skip_datum(oti_fasl* f) {
         if (!skip_datum(f)) return false;
       return true;
     }
-    default: return f->bad = true, false;
+    default: return malformed(f);
   }
 }
 
@@ -293,10 +294,10 @@ static bool skip_entry(oti_fasl* f) {
       if (!skip_datum(f)) return false;
       while (f->p < f->end && *f->p != F_END_MODULE)
         if (!skip_entry(f)) return false;
-      if (f->p >= f->end) return f->bad = true, false;
+      if (f->p >= f->end) return malformed(f);
       f->p++;
       return true;
-    default: return f->bad = true, false;
+    default: return malformed(f);
   }
 }
 

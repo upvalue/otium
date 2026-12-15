@@ -1848,10 +1848,7 @@ ot_value oti_ast_datum(ot_state* rt, const oti_ast* form, bool locate) {
 }
 
 ot_value oti_read_string(ot_state* rt, ot_value string) {
-  if (!oti_kind(string, K_STRING)) {
-    oti_error(rt, "read-string expects a string");
-    return 0;
-  }
+  if (!oti_kind(string, K_STRING)) return oti_fail_type(rt, "read-string", "a string", string);
   size_t n;
   const char* text = oti_text_bytes(string, &n);
   char* copy = oti_strndup(rt, text, n);

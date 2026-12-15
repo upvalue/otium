@@ -234,8 +234,8 @@ static ot_value class_dispatch_type(ot_state* rt, size_t first, size_t count) {
 static ot_value class_subtype_p(ot_state* rt, size_t first, size_t count) {
   if (!class_args(rt, "class-subtype?", count, 2)) return 0;
   ot_value child = rt->stack[first], parent = rt->stack[first + 1];
-  if (!oti_kind(child, K_CLASS) || !oti_kind(parent, K_CLASS))
-    return oti_fail(rt, "expected class descriptors");
+  if (!oti_kind(child, K_CLASS)) return oti_fail_type(rt, "class-subtype?", "a class", child);
+  if (!oti_kind(parent, K_CLASS)) return oti_fail_type(rt, "class-subtype?", "a class", parent);
   return oti_subtype(child, parent) ? OT_TRUE : OT_FALSE;
 }
 
@@ -414,18 +414,14 @@ done:
 
 /* The class's name qualified by its owner, as in user/Point. */
 static ot_value class_type_name(ot_state* rt, size_t first, size_t count) {
-  if (count != 1 || !oti_kind(rt->stack[first], K_CLASS))
-    return oti_fail(rt, "`type-name` expected a type descriptor");
+  if (!oti_check_arity(rt, "type-name", count, 1, 1)) return 0;
+  if (!oti_kind(rt->stack[first], K_CLASS))
+    return oti_fail_type(rt, "type-name", "a type descriptor", rt->stack[first]);
   oti_class_obj* c = oti_as_class(rt->stack[first]);
-  size_t owner = oti_bytes_length(c->owner), name = oti_bytes_length(c->name);
-  char* text = malloc(owner + 1 + name);
-  if (!text) return oti_fail(rt, "out of host memory");
-  memcpy(text, oti_bytes_data(c->owner), owner);
-  text[owner] = '/';
-  memcpy(text + owner + 1, oti_bytes_data(c->name), name);
-  ot_value result = oti_intern(rt, K_SYMBOL, text, owner + 1 + name);
-  free(text);
-  return result;
+  oti_span parts[] = {{(const char*)oti_bytes_data(c->owner), oti_bytes_length(c->owner)},
+                      {"/", 1},
+                      {(const char*)oti_bytes_data(c->name), oti_bytes_length(c->name)}};
+  return oti_intern_join(rt, K_SYMBOL, parts, 3);
 }
 
 const oti_builtin_def oti_class_builtins[] = {

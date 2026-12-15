@@ -1004,13 +1004,8 @@ static ot_value foreign_error_field(ot_state* rt, size_t first, size_t count) {
   const char* field = c_string(rt, rt->stack[first + 1]);
   if (!field) return 0;
   if (!oti_kind(rt->stack[first], K_TABLE)) return OT_FALSE;
-  size_t n = strlen(field);
-  char* name = malloc(n + 2);
-  if (!name) return ffi_failure(rt, "allocation", "out of host memory");
-  name[0] = ':';
-  memcpy(name + 1, field, n + 1);
-  ot_value key = oti_intern(rt, K_KEYWORD, name, n + 1);
-  free(name);
+  oti_span parts[] = {{":", 1}, {field, strlen(field)}};
+  ot_value key = oti_intern_join(rt, K_KEYWORD, parts, 2);
   return key ? oti_table_get(rt, rt->stack[first], key, OT_FALSE) : 0;
 }
 

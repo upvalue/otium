@@ -37,7 +37,8 @@ typedef struct {
 int test_main(int argc, char** argv, const test_suite* const* suites, size_t count);
 
 /* Report a failure and end the current test. */
-_Noreturn void test_fail(const char* file, int line, const char* format, ...);
+_Noreturn void test_fail(const char* file, int line, const char* format, ...)
+    __attribute__((format(printf, 3, 4)));
 
 #define CHECK(condition)                                                                           \
   do {                                                                                             \

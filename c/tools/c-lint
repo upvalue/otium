@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Check the C runtime for errors and text building that skip the shared helpers.
+
+  type-error    a message saying what a builtin expected, recorded with
+                oti_fail, oti_error or oti_errorf: use oti_type_error or
+                oti_fail_type, which give E0401 with :who and :value
+  arity         a message about the number of arguments: use oti_check_arity,
+                which gives E0301 with :name
+  fail          oti_error then return 0 in a function returning ot_value:
+                use return oti_fail
+  text-buffer   a malloc'd buffer built only to make managed text from: use
+                oti_text_join, oti_intern_join or oti_text_from
+
+With no arguments, checks c/src/*.c. Exits with status 1 after any finding.
+"""
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# (rule, function) pairs that are allowed, each with the reason.
+ALLOWED = {
+    ('fail', 'oti_fail'): 'it is the helper',
+    ('text-buffer', 'oti_intern'): 'it copies its argument out of the heap before allocating',
+    ('text-buffer', 'support_string_append'): 'it joins any number of strings',
+    ('text-buffer', 'filesystem_current_directory'): 'getcwd needs a buffer',
+}
+
+ERROR_CALL = re.compile(r'\b(oti_fail|oti_error|oti_errorf)\(\s*[\w>.-]*rt\s*,')
+STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
+TYPE_WORDS = re.compile(r'\bexpect(s|ed)?\b')
+ARITY_WORDS = re.compile(
+    r'wrong number of|\btakes (no|one|two|three|\d+) arguments?\b'
+    r'|\bneeds (an|one|two|three|at least \w+) arguments?\b|\bat most \w+ arguments?\b')
+FUNCTION = re.compile(r'^(?:static\s+)?(?:inline\s+)?([A-Za-z_][\w ]*?[\w*])\s*\**\s*(\w+)\(')
+MALLOC = re.compile(r'\b(\w+) = malloc\(')
+
+
+def strip_comments(text):
+    """Blank out comments, keeping line breaks and string literals."""
+    def blank(match):
+        s = match.group(0)
+        return s if s.startswith('"') else re.sub(r'[^\n]', ' ', s)
+    return re.sub(r'"(?:[^"\\\n]|\\.)*"|/\*.*?\*/|//[^\n]*', blank, text, flags=re.S)
+
+
+def call_arguments(text, start):
+    """The text of a call's arguments, from just after its opening parenthesis."""
+    depth = 1
+    for i in range(start, len(text)):
+        c = text[i]
+        if c == '"':
+            match = STRING.match(text, i)
+            if match:
+                continue
+        if c == '(':
+            depth += 1
+        elif c == ')':
+            depth -= 1
+            if not depth:
+                return text[start:i]
+    return text[start:]
+
+
+def functions(lines):
+    """For each line, the (return type, name) of the function it is in."""
+    current = (None, None)
+    result = []
+    for line in lines:
+        match = FUNCTION.match(line)
+        if match and not line.rstrip().endswith(';'):
+            current = (match.group(1).split()[-1], match.group(2))
+        result.append(current)
+    return result
+
+
+def check(path):
+    text = strip_comments(path.read_text())
+    lines = text.split('\n')
+    owners = functions(lines)
+    findings = []
+    display = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+
+    def report(rule, line, message):
+        if (rule, owners[line][1]) in ALLOWED:
+            return
+        findings.append(f'{display}:{line + 1}: {rule}: {message}')
+
+    for match in ERROR_CALL.finditer(text):
+        line = text.count('\n', 0, match.start())
+        literals = ' '.join(STRING.findall(call_arguments(text, match.end())))
+        if TYPE_WORDS.search(literals):
+            report('type-error', line, f'"{literals}": use oti_type_error or oti_fail_type')
+        elif ARITY_WORDS.search(literals):
+            report('arity', line, f'"{literals}": use oti_check_arity')
+
+    for i, line in enumerate(lines):
+        if (re.match(r'\s*oti_error\(rt, .*\);\s*$', line) and i + 1 < len(lines)
+                and lines[i + 1].strip() == 'return 0;' and owners[i][0] == 'ot_value'):
+            report('fail', i, 'oti_error then return 0: use return oti_fail')
+        match = MALLOC.search(line)
+        if match:
+            name = re.escape(match.group(1))
+            after = '\n'.join(lines[i:i + 20])
+            if (re.search(r'\boti_(text|intern)\([^;]*\b' + name + r'\b', after)
+                    and re.search(r'\bfree\(' + name + r'\)', after)):
+                report('text-buffer', i,
+                       'use oti_text_join, oti_intern_join or oti_text_from')
+    return findings
+
+
+def main():
+    paths = [Path(p).resolve() for p in sys.argv[1:]] or sorted((ROOT / 'c/src').glob('*.c'))
+    findings = [f for path in paths if path.suffix == '.c' for f in check(path)]
+    for finding in findings:
+        print(finding)
+    return 1 if findings else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

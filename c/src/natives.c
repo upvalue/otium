@@ -112,10 +112,8 @@ bool ot_define_natives(ot_state* rt, const char* space, const ot_native* natives
 
 ot_value oti_native_call(ot_state* rt, ot_value native, size_t first, size_t count) {
   oti_native* d = &rt->natives->items[((oti_native_obj*)native)->index];
-  if (count < d->min_args || count > d->max_args) {
-    oti_coded_error(rt, "E0301", "wrong number of arguments");
+  if (!oti_check_arity(rt, rt->global_info[d->global].name, count, d->min_args, d->max_args))
     return 0;
-  }
   ot_value result = d->function(rt, d->userdata, rt->stack + first, count);
   if (!result && !oti_failed(rt)) oti_error(rt, "native procedure failed without an error");
   return result;

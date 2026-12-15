@@ -102,7 +102,7 @@ static ot_value string_str(ot_state* rt, size_t first, size_t count) {
 }
 
 static ot_value string_buffer(ot_state* rt, size_t first, size_t count) {
-  if (count > 1) return oti_fail(rt, "buffer expects at most one argument");
+  if (!oti_check_arity(rt, "buffer", count, 0, 1)) return 0;
   size_t n;
   char* bytes = display(rt, first, count, &n);
   if (!bytes) return 0;
@@ -113,7 +113,9 @@ static ot_value string_buffer(ot_state* rt, size_t first, size_t count) {
 }
 
 static ot_value string_buffer_push(ot_state* rt, size_t first, size_t count) {
-  if (!count || !oti_kind(rt->stack[first], K_BUFFER)) return oti_fail(rt, "expected buffer");
+  if (!oti_check_arity(rt, "buffer-push!", count, 1, SIZE_MAX)) return 0;
+  if (!oti_kind(rt->stack[first], K_BUFFER))
+    return oti_fail_type(rt, "buffer-push!", "a buffer", rt->stack[first]);
   size_t n;
   char* bytes = display(rt, first + 1, count - 1, &n);
   if (!bytes) return 0;
@@ -124,10 +126,11 @@ static ot_value string_buffer_push(ot_state* rt, size_t first, size_t count) {
 }
 
 static ot_value string_lt(ot_state* rt, size_t first, size_t count) {
-  if (count < 2) return oti_fail(rt, "string<? needs at least two strings");
+  if (!oti_check_arity(rt, "string<?", count, 2, SIZE_MAX)) return 0;
   bool result = true;
   for (size_t i = 0; i < count; i++) {
-    if (!oti_kind(rt->stack[first + i], K_STRING)) return oti_fail(rt, "expected string");
+    if (!oti_kind(rt->stack[first + i], K_STRING))
+      return oti_fail_type(rt, "string<?", "a string", rt->stack[first + i]);
     if (i) {
       size_t a, b;
       const char *x = oti_text_bytes(rt->stack[first + i - 1], &a),
@@ -148,15 +151,15 @@ static ot_value string_argument(ot_state* rt, const char* who, size_t first, siz
 static ot_value string_buffer_string(ot_state* rt, size_t first, size_t count) {
   ot_value value = string_argument(rt, "buffer->string", first, count);
   if (!value) return 0;
-  if (!oti_kind(value, K_BUFFER)) return oti_fail(rt, "expected buffer");
+  if (!oti_kind(value, K_BUFFER)) return oti_fail_type(rt, "buffer->string", "a buffer", value);
   size_t n = oti_as_buffer(value)->length;
   return oti_text_from(rt, K_STRING, n ? oti_as_buffer(value)->data : OT_NIL, 0, n);
 }
 
 /* The text of a string, symbol or keyword without a keyword's leading colon. */
-static const char* string_name_text(ot_state* rt, ot_value value, size_t* n) {
+static const char* string_name_text(ot_state* rt, const char* who, ot_value value, size_t* n) {
   if (!oti_kind(value, K_STRING) && !oti_kind(value, K_SYMBOL) && !oti_kind(value, K_KEYWORD)) {
-    oti_fail(rt, "expected string, symbol or keyword");
+    oti_type_error(rt, who, "a string, symbol or keyword", value);
     return NULL;
   }
   const char* bytes = oti_text_bytes(value, n);
@@ -171,7 +174,7 @@ static ot_value string_name(ot_state* rt, size_t first, size_t count) {
   ot_value value = string_argument(rt, "name", first, count);
   if (!value) return 0;
   size_t n;
-  const char* bytes = string_name_text(rt, value, &n);
+  const char* bytes = string_name_text(rt, "name", value, &n);
   if (!bytes) return 0;
   return oti_text_from(rt, K_STRING, value, oti_kind(value, K_KEYWORD) ? 1 : 0, n);
 }
@@ -180,7 +183,7 @@ static ot_value string_symbol(ot_state* rt, size_t first, size_t count) {
   ot_value value = string_argument(rt, "symbol", first, count);
   if (!value) return 0;
   size_t n;
-  const char* bytes = string_name_text(rt, value, &n);
+  const char* bytes = string_name_text(rt, "symbol", value, &n);
   if (!bytes) return 0;
   return oti_kind(value, K_SYMBOL) ? value : oti_intern(rt, K_SYMBOL, bytes, n);
 }
@@ -188,7 +191,7 @@ static ot_value string_symbol(ot_state* rt, size_t first, size_t count) {
 static ot_value string_to_list(ot_state* rt, size_t first, size_t count) {
   ot_value value = string_argument(rt, "string->list", first, count);
   if (!value) return 0;
-  if (!oti_kind(value, K_STRING)) return oti_fail(rt, "expected string");
+  if (!oti_kind(value, K_STRING)) return oti_fail_type(rt, "string->list", "a string", value);
   ot_value roots[3] = {value, OT_EMPTY, OT_EMPTY};
   oti_roots root;
   oti_roots_push(&rt->heap, &root, roots, 3);
@@ -217,7 +220,7 @@ static ot_value string_to_list(ot_state* rt, size_t first, size_t count) {
 static ot_value string_to_number(ot_state* rt, size_t first, size_t count) {
   ot_value value = string_argument(rt, "string->number", first, count);
   if (!value) return 0;
-  if (!oti_kind(value, K_STRING)) return oti_fail(rt, "expected string");
+  if (!oti_kind(value, K_STRING)) return oti_fail_type(rt, "string->number", "a string", value);
   size_t n;
   const char* bytes = oti_text_bytes(value, &n);
   while (n && isspace((unsigned char)*bytes)) {
@@ -246,7 +249,7 @@ static ot_value string_to_number(ot_state* rt, size_t first, size_t count) {
 static ot_value string_integer_char(ot_state* rt, size_t first, size_t count) {
   ot_value value = string_argument(rt, "integer->char", first, count);
   if (!value) return 0;
-  if (!ot_is_int(value)) return oti_fail(rt, "expected integer code point");
+  if (!ot_is_int(value)) return oti_fail_type(rt, "integer->char", "an integer code point", value);
   intptr_t cp = ot_to_int(value);
   if (cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
     return oti_fail(rt, "invalid character code point");
@@ -258,10 +261,7 @@ static bool string_char_argument(ot_state* rt, const char* who, size_t first, si
                                  uint32_t* cp) {
   ot_value value = string_argument(rt, who, first, count);
   if (!value) return false;
-  if ((value & 255) != TAG_CHAR) {
-    oti_fail(rt, "expected character");
-    return false;
-  }
+  if ((value & 255) != TAG_CHAR) return oti_type_error(rt, who, "a character", value);
   *cp = (uint32_t)(value >> 8);
   return true;
 }

@@ -49,51 +49,47 @@ static bool environment_string(ot_value value, bool name) {
 }
 
 /* The variable name for getenv and setenv!, or NULL after recording an error. */
-static const char* process_variable(ot_state* rt, size_t first, size_t count, size_t expected) {
-  if (count != expected || !environment_string(rt->stack[first], true)) {
-    oti_error(rt, "expected an environment variable name");
+static const char* process_variable(ot_state* rt, const char* who, size_t first, size_t count,
+                                    size_t expected) {
+  if (!oti_check_arity(rt, who, count, expected, expected)) return NULL;
+  if (!environment_string(rt->stack[first], true)) {
+    oti_type_error(rt, who, "an environment variable name", rt->stack[first]);
     return NULL;
   }
   return (const char*)oti_bytes_data(rt->stack[first]);
 }
 
 static ot_value process_getenv(ot_state* rt, size_t first, size_t count) {
-  const char* name = process_variable(rt, first, count, 1);
+  const char* name = process_variable(rt, "otium.process/getenv", first, count, 1);
   if (!name) return 0;
   const char* value = getenv(name);
   return value ? oti_text(rt, K_STRING, value, strlen(value)) : OT_NIL;
 }
 
 static ot_value process_setenv(ot_state* rt, size_t first, size_t count) {
-  const char* name = process_variable(rt, first, count, 2);
+  const char* name = process_variable(rt, "otium.process/setenv!", first, count, 2);
   if (!name) return 0;
   ot_value value = rt->stack[first + 1];
-  if (value != OT_NIL && !environment_string(value, false)) {
-    oti_error(rt, "expected a string without NUL or nil");
-    return 0;
-  }
+  if (value != OT_NIL && !environment_string(value, false))
+    return oti_fail_type(rt, "otium.process/setenv!", "a string without NUL or nil", value);
   int result = value == OT_NIL ? unsetenv(name) : setenv(name, (char*)oti_bytes_data(value), 1);
-  if (result) {
-    oti_error(rt, "could not change the environment");
-    return 0;
-  }
+  if (result) return oti_fail(rt, "could not change the environment");
   return OT_NIL;
 }
 
-static bool process_metadata(ot_state* rt, size_t count) {
-  if (count) oti_error(rt, "process metadata takes no arguments");
-  return !count;
+static bool process_metadata(ot_state* rt, const char* who, size_t count) {
+  return oti_check_arity(rt, who, count, 0, 0);
 }
 
 static ot_value process_script_name(ot_state* rt, size_t first, size_t count) {
   (void)first;
-  if (!process_metadata(rt, count)) return 0;
+  if (!process_metadata(rt, "otium.process/script-name", count)) return 0;
   return rt->process_values[1];
 }
 
 static ot_value process_arguments(ot_state* rt, size_t first, size_t count) {
   (void)first;
-  if (!process_metadata(rt, count)) return 0;
+  if (!process_metadata(rt, "otium.process/arguments", count)) return 0;
   ot_value live[] = {rt->process_values[0], OT_EMPTY, OT_NIL};
   oti_roots roots;
   oti_roots_push(&rt->heap, &roots, live, 3);
@@ -125,7 +121,7 @@ static ot_value memory_counter(uint64_t value) {
 
 static ot_value memory_allocated(ot_state* rt, size_t first, size_t count) {
   (void)first;
-  if (!process_metadata(rt, count)) return 0;
+  if (!process_metadata(rt, "otium.memory/%allocated", count)) return 0;
   const oti_heap* h = &rt->heap;
   uint64_t allocated = h->allocated_bytes, current = h->start ? h->used : 0;
   return memory_counter(current > UINT64_MAX - allocated ? UINT64_MAX : allocated + current);
@@ -133,7 +129,7 @@ static ot_value memory_allocated(ot_state* rt, size_t first, size_t count) {
 
 static ot_value memory_collections(ot_state* rt, size_t first, size_t count) {
   (void)first;
-  if (!process_metadata(rt, count)) return 0;
+  if (!process_metadata(rt, "otium.memory/%collections", count)) return 0;
   return memory_counter(rt->heap.collections);
 }
 
@@ -143,15 +139,9 @@ static ot_value memory_collections(ot_state* rt, size_t first, size_t count) {
  * limit, 5 collections, 6 nanoseconds spent collecting, 7 the longest
  * collection, 8 bytes reclaimed, 9 bytes copied. */
 static ot_value memory_heap_stat(ot_state* rt, size_t first, size_t count) {
-  if (count != 1) {
-    oti_error(rt, "%heap-stat takes one argument");
-    return 0;
-  }
+  if (!oti_check_arity(rt, "otium.memory/%heap-stat", count, 1, 1)) return 0;
   ot_value n = rt->stack[first];
-  if (!ot_is_int(n)) {
-    oti_error(rt, "%heap-stat expects an integer");
-    return 0;
-  }
+  if (!ot_is_int(n)) return oti_fail_type(rt, "otium.memory/%heap-stat", "an integer", n);
   const oti_heap* h = &rt->heap;
   uint64_t value;
   switch (ot_to_int(n)) {

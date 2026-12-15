@@ -145,7 +145,7 @@ ot_value oti_error_condition(ot_state* rt) {
 }
 
 ot_value oti_raise(ot_state* rt, size_t first, size_t count) {
-  if (!count) return oti_fail(rt, "error needs an argument");
+  if (!oti_check_arity(rt, "error", count, 1, SIZE_MAX)) return 0;
   ot_value condition = rt->stack[first];
   if (oti_kind(condition, K_STRING))
     condition = message_condition(rt, condition, first + 1, count - 1, NULL);
@@ -289,7 +289,7 @@ static bool signal_handlers(ot_state* rt, ot_value condition) {
 }
 
 ot_value oti_signal(ot_state* rt, size_t first, size_t count) {
-  if (!count) return oti_fail(rt, "signal needs an argument");
+  if (!oti_check_arity(rt, "signal", count, 1, SIZE_MAX)) return 0;
   ot_value condition = rt->stack[first];
   if (oti_kind(condition, K_STRING))
     condition = message_condition(rt, condition, first + 1, count - 1, NULL);

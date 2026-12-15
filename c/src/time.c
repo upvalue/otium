@@ -14,16 +14,12 @@ static ot_value time_current_jiffy(ot_state* rt, size_t first, size_t count) {
   (void)first;
   if (!oti_check_arity(rt, "current-jiffy", count, 0, 0)) return 0;
   struct timespec now;
-  if (clock_gettime(CLOCK_MONOTONIC, &now)) {
-    oti_error(rt, "cannot read clock");
-    return 0;
-  }
+  if (clock_gettime(CLOCK_MONOTONIC, &now)) return oti_fail(rt, "cannot read clock");
   uintmax_t limit = (uintmax_t)INTPTR_MAX / 2;
   uintmax_t part = (uintmax_t)now.tv_nsec / (1000000000 / JIFFIES_PER_SECOND);
   if (now.tv_sec < 0 || now.tv_nsec < 0 ||
       (uintmax_t)now.tv_sec > (limit - part) / JIFFIES_PER_SECOND) {
-    oti_error(rt, "monotonic clock exceeds integer range");
-    return 0;
+    return oti_fail(rt, "monotonic clock exceeds integer range");
   }
   return ot_int((intptr_t)((uintmax_t)now.tv_sec * JIFFIES_PER_SECOND + part));
 }
@@ -38,10 +34,7 @@ static ot_value time_current_second(ot_state* rt, size_t first, size_t count) {
   (void)first;
   if (!oti_check_arity(rt, "current-second", count, 0, 0)) return 0;
   struct timespec now;
-  if (clock_gettime(CLOCK_REALTIME, &now)) {
-    oti_error(rt, "cannot read clock");
-    return 0;
-  }
+  if (clock_gettime(CLOCK_REALTIME, &now)) return oti_fail(rt, "cannot read clock");
   return oti_float(rt, (double)now.tv_sec + (double)now.tv_nsec / 1e9);
 }
 

@@ -94,7 +94,7 @@ bool oti_builtins(ot_state* rt) {
   return true;
 }
 
-bool oti_number(ot_state* rt, ot_value v, double* out) {
+bool oti_number(ot_state* rt, const char* who, ot_value v, double* out) {
   if (ot_is_int(v)) {
     *out = (double)ot_to_int(v);
     return true;
@@ -103,21 +103,26 @@ bool oti_number(ot_state* rt, ot_value v, double* out) {
     *out = oti_as_float(v)->value;
     return true;
   }
-  return oti_error(rt, "expected a number");
+  return oti_type_error(rt, who, "a number", v);
+}
+
+/* The name of an arithmetic or comparison operator. */
+static const char* operator_name(unsigned id) {
+  return id == B_ADD   ? "+"
+         : id == B_SUB ? "-"
+         : id == B_MUL ? "*"
+         : id == B_DIV ? "/"
+         : id == B_LT  ? "<"
+         : id == B_LE  ? "<="
+         : id == B_GT  ? ">"
+         : id == B_GE  ? ">="
+                       : "=";
 }
 
 /* Record E0401 unless v is a number, naming the operator. */
 static bool number_operand(ot_state* rt, unsigned id, ot_value v) {
   if (ot_is_int(v) || oti_kind(v, K_FLOAT)) return true;
-  const char* who = id == B_ADD   ? "+"
-                    : id == B_SUB ? "-"
-                    : id == B_MUL ? "*"
-                    : id == B_DIV ? "/"
-                    : id == B_LT  ? "<"
-                    : id == B_LE  ? "<="
-                    : id == B_GT  ? ">"
-                    : id == B_GE  ? ">="
-                                  : "=";
+  const char* who = operator_name(id);
   const char* what = id == B_DIV                                            ? "int or float"
                      : id == B_LT || id == B_LE || id == B_GT || id == B_GE ? "a real number"
                                                                             : "a number";
@@ -125,10 +130,8 @@ static bool number_operand(ot_state* rt, unsigned id, ot_value v) {
 }
 
 static ot_value arithmetic(ot_state* rt, unsigned id, size_t first, size_t count) {
-  if (!count && (id == B_SUB || id == B_DIV)) {
-    oti_error(rt, "arithmetic needs an argument");
+  if ((id == B_SUB || id == B_DIV) && !oti_check_arity(rt, operator_name(id), count, 1, SIZE_MAX))
     return 0;
-  }
   intptr_t integer = id == B_MUL || id == B_DIV ? 1 : 0;
   double real = 0;
   bool exact = !(id == B_DIV && count == 1);
@@ -136,7 +139,7 @@ static ot_value arithmetic(ot_state* rt, unsigned id, size_t first, size_t count
     if (!ot_is_int(rt->stack[first + j])) {
       double ignored;
       if (!number_operand(rt, id, rt->stack[first + j]) ||
-          !oti_number(rt, rt->stack[first + j], &ignored))
+          !oti_number(rt, operator_name(id), rt->stack[first + j], &ignored))
         return 0;
       exact = false;
     }
@@ -146,7 +149,7 @@ static ot_value arithmetic(ot_state* rt, unsigned id, size_t first, size_t count
   if ((id == B_SUB || id == B_DIV) && count > 1) {
     ot_value v = rt->stack[first];
     if (exact) integer = ot_to_int(v);
-    else if (!oti_number(rt, v, &real)) return 0;
+    else if (!oti_number(rt, operator_name(id), v, &real)) return 0;
     i = 1;
   }
   for (; i < count; i++) {
@@ -159,10 +162,7 @@ static ot_value arithmetic(ot_state* rt, unsigned id, size_t first, size_t count
         case B_SUB: bits = (uintptr_t)integer - (uintptr_t)operand; break;
         case B_MUL: bits = (uintptr_t)integer * (uintptr_t)operand; break;
         case B_DIV:
-          if (!operand) {
-            oti_error(rt, "division by zero");
-            return 0;
-          }
+          if (!operand) return oti_fail(rt, "division by zero");
           if (integer % operand) {
             exact = false;
             real = (double)integer / (double)operand;
@@ -175,7 +175,7 @@ static ot_value arithmetic(ot_state* rt, unsigned id, size_t first, size_t count
       integer = next;
     } else {
       double operand = 0;
-      if (!oti_number(rt, v, &operand)) return 0;
+      if (!oti_number(rt, operator_name(id), v, &operand)) return 0;
       if (exact) {
         exact = false;
         real = (double)integer;
@@ -186,10 +186,7 @@ static ot_value arithmetic(ot_state* rt, unsigned id, size_t first, size_t count
         case B_MUL: real *= operand; break;
         case B_DIV:
           /* Dividing by integer zero is an error; by 0.0 it follows IEEE. */
-          if (ot_is_int(v) && operand == 0) {
-            oti_error(rt, "division by zero");
-            return 0;
-          }
+          if (ot_is_int(v) && operand == 0) return oti_fail(rt, "division by zero");
           real /= operand;
           break;
       }
@@ -214,16 +211,15 @@ static ot_value compare(ot_state* rt, unsigned id, size_t first, size_t count) {
   if (count < 2 && id == B_NUMEQ) {
     return count && !number_operand(rt, id, rt->stack[first]) ? 0 : OT_TRUE;
   }
-  if (count < 2) {
-    oti_error(rt, "comparison needs at least two arguments");
-    return 0;
-  }
+  if (!oti_check_arity(rt, operator_name(id), count, 2, SIZE_MAX)) return 0;
   bool result = true;
   ot_value previous = OT_NIL;
   for (size_t i = 0; i < count; i++) {
     ot_value v = rt->stack[first + i];
     double current = 0;
-    if (!number_operand(rt, id, v) || (!ot_is_int(v) && !oti_number(rt, v, &current))) return 0;
+    if (!number_operand(rt, id, v) ||
+        (!ot_is_int(v) && !oti_number(rt, operator_name(id), v, &current)))
+      return 0;
     if (i) {
       int order;
       if (ot_is_int(previous) && ot_is_int(v)) {
@@ -232,7 +228,7 @@ static ot_value compare(ot_state* rt, unsigned id, size_t first, size_t count) {
       } else if (ot_is_int(previous)) order = oti_integer_real(ot_to_int(previous), current);
       else {
         double left = 0;
-        if (!oti_number(rt, previous, &left)) return 0;
+        if (!oti_number(rt, operator_name(id), previous, &left)) return 0;
         if (ot_is_int(v)) {
           order = oti_integer_real(ot_to_int(v), left);
           if (order != 2) order = -order;
@@ -254,25 +250,16 @@ static ot_value compare(ot_state* rt, unsigned id, size_t first, size_t count) {
 
 /* Quasiquote copies only the splice prefix; its final tail can be any value. */
 static ot_value quasi_append(ot_state* rt, size_t first, size_t count) {
-  if (count != 2) {
-    oti_error(rt, "invalid quasiquote splice arity");
-    return 0;
-  }
+  if (count != 2) return oti_fail(rt, "invalid quasiquote splice arity");
   ot_value slow = rt->stack[first], fast = slow;
   while (oti_kind(fast, K_PAIR)) {
     fast = oti_cdr(fast);
     if (!oti_kind(fast, K_PAIR)) break;
     fast = oti_cdr(fast);
     slow = oti_cdr(slow);
-    if (fast == slow) {
-      oti_error(rt, "cyclic quasiquote splice");
-      return 0;
-    }
+    if (fast == slow) return oti_fail(rt, "cyclic quasiquote splice");
   }
-  if (fast != OT_EMPTY) {
-    oti_error(rt, "quasiquote splice needs a proper list");
-    return 0;
-  }
+  if (fast != OT_EMPTY) return oti_fail(rt, "quasiquote splice needs a proper list");
   ot_value slots[] = {rt->stack[first], rt->stack[first + 1], OT_EMPTY, OT_EMPTY};
   oti_roots roots;
   oti_roots_push(&rt->heap, &roots, slots, 4);
@@ -295,10 +282,7 @@ static ot_value quasi_append(ot_state* rt, size_t first, size_t count) {
 }
 
 static ot_value eval_in_namespace(ot_state* rt, size_t first, size_t count) {
-  if (count != 2) {
-    oti_error(rt, "invalid evaluator call");
-    return 0;
-  }
+  if (count != 2) return oti_fail(rt, "invalid evaluator call");
   uint32_t saved = rt->current_namespace;
   rt->current_namespace = (uint32_t)ot_to_int(rt->stack[first]);
   ot_value result = oti_eval_value(rt, rt->stack[first + 1]);
@@ -309,13 +293,11 @@ static ot_value eval_in_namespace(ot_state* rt, size_t first, size_t count) {
 static ot_value exit_builtin(ot_state* rt, size_t first, size_t count) {
   if (count > 1 || (count && (!ot_is_int(rt->stack[first]) || ot_to_int(rt->stack[first]) < 0 ||
                               ot_to_int(rt->stack[first]) > 255))) {
-    oti_error(rt, "exit status must be an integer from 0 to 255");
-    return 0;
+    return oti_fail(rt, "exit status must be an integer from 0 to 255");
   }
   rt->exit_status = count ? (int)ot_to_int(rt->stack[first]) : 0;
   rt->exit_pending = true;
-  oti_error(rt, "exit requested");
-  return 0;
+  return oti_fail(rt, "exit requested");
 }
 
 ot_value oti_list_from(ot_state* rt, size_t first, size_t count) {
@@ -340,15 +322,10 @@ ot_value oti_list_from(ot_state* rt, size_t first, size_t count) {
 static ot_value remainder_modulo(ot_state* rt, bool modulo, size_t first, size_t count) {
   if (!oti_check_arity(rt, modulo ? "modulo" : "remainder", count, 2, 2)) return 0;
   ot_value a = rt->stack[first], b = rt->stack[first + 1];
-  if (!ot_is_int(a) || !ot_is_int(b)) {
-    oti_error(rt, "expected integers");
-    return 0;
-  }
+  if (!ot_is_int(a)) return oti_fail_type(rt, modulo ? "modulo" : "remainder", "an integer", a);
+  if (!ot_is_int(b)) return oti_fail_type(rt, modulo ? "modulo" : "remainder", "an integer", b);
   intptr_t divisor = ot_to_int(b);
-  if (!divisor) {
-    oti_error(rt, "division by zero");
-    return 0;
-  }
+  if (!divisor) return oti_fail(rt, "division by zero");
   intptr_t r = ot_to_int(a) % divisor;
   if (modulo && r && ((r < 0) != (divisor < 0))) r += divisor;
   return ot_int(r);
@@ -524,9 +501,6 @@ static const oti_builtin_def oti_core_builtins[] = {
 };
 
 ot_value oti_builtin(ot_state* rt, unsigned id, size_t first, size_t count) {
-  if (id >= B_COUNT) {
-    oti_error(rt, "unknown builtin");
-    return 0;
-  }
+  if (id >= B_COUNT) return oti_fail(rt, "unknown builtin");
   return oti_builtin_run[id](rt, first, count);
 }

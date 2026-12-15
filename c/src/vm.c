@@ -117,7 +117,7 @@ bool oti_leave(ot_state* rt, ot_value result) {
 
 bool oti_apply(ot_state* rt, size_t call, size_t argc, bool tail) {
   while (rt->stack[call] == VM_APPLY) {
-    if (argc < 2) return oti_error(rt, "apply needs a callable and a final argument sequence");
+    if (!oti_check_arity(rt, "apply", argc, 2, SIZE_MAX)) return false;
     ot_value list = rt->stack[call + argc];
     bool array = oti_kind(list, K_ARRAY);
     ot_value cursor = array || list == OT_NIL ? OT_EMPTY : list, slow = cursor;

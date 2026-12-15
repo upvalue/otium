@@ -70,7 +70,7 @@ typedef struct {
   int option_end, arguments;
 } options;
 
-static int usage_error(const char* format, ...) {
+__attribute__((format(printf, 1, 2))) static int usage_error(const char* format, ...) {
   va_list args;
   va_start(args, format);
   fputs("otium: ", stderr);

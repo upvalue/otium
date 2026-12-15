@@ -45,10 +45,9 @@ static bool advance(ot_state* rt, const char* text, size_t end, size_t* position
 }
 
 ot_value oti_tokens(ot_state* rt, size_t first, size_t count) {
-  if (count != 1 || !oti_kind(rt->stack[first], K_STRING)) {
-    oti_error(rt, "tokens needs one source string");
-    return 0;
-  }
+  if (!oti_check_arity(rt, "otium.reader/tokens", count, 1, 1)) return 0;
+  if (!oti_kind(rt->stack[first], K_STRING))
+    return oti_fail_type(rt, "otium.reader/tokens", "a source string", rt->stack[first]);
   size_t length = oti_bytes_length(rt->stack[first]);
   char* text = oti_strndup(rt, (const char*)oti_bytes_data(rt->stack[first]), length);
   if (!text) return 0;

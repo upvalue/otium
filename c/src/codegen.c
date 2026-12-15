@@ -7,9 +7,9 @@
  * produces. All but %native-install work in the VM too, which runs the
  * compiler to build boot files. */
 
-static bool cell_arg(ot_state* rt, ot_value v, uint32_t* cell) {
+static bool cell_arg(ot_state* rt, const char* who, ot_value v, uint32_t* cell) {
   if (!ot_is_int(v) || ot_to_int(v) < 0 || (size_t)ot_to_int(v) >= rt->global_count)
-    return oti_error(rt, "expected a global cell number");
+    return oti_type_error(rt, who, "a global cell number", v);
   *cell = (uint32_t)ot_to_int(v);
   return true;
 }
@@ -29,7 +29,7 @@ static ot_value codegen_install(ot_state* rt, size_t first, size_t count) {
 static ot_value codegen_cell(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "%native-cell", count, 1, 1)) return 0;
   ot_value name = rt->stack[first];
-  if (!oti_kind(name, K_SYMBOL)) return oti_fail(rt, "%native-cell expects a symbol");
+  if (!oti_kind(name, K_SYMBOL)) return oti_fail_type(rt, "%native-cell", "a symbol", name);
   size_t length;
   const char* text = oti_text_bytes(name, &length);
   uint32_t cell = oti_resolve_global(rt, text, length);
@@ -42,7 +42,7 @@ static ot_value codegen_cell(ot_state* rt, size_t first, size_t count) {
 static ot_value codegen_cell_builtin(ot_state* rt, size_t first, size_t count) {
   uint32_t cell = 0;
   if (!oti_check_arity(rt, "%native-cell-builtin", count, 1, 1) ||
-      !cell_arg(rt, rt->stack[first], &cell))
+      !cell_arg(rt, "%native-cell-builtin", rt->stack[first], &cell))
     return 0;
   if (rt->global_info[cell].space != 0) return OT_FALSE;
   ot_value v = oti_global_value(rt, cell);
@@ -57,7 +57,7 @@ static ot_value codegen_cell_builtin(ot_state* rt, size_t first, size_t count) {
 static ot_value codegen_cell_name(ot_state* rt, size_t first, size_t count) {
   uint32_t cell = 0;
   if (!oti_check_arity(rt, "%native-cell-name", count, 1, 1) ||
-      !cell_arg(rt, rt->stack[first], &cell))
+      !cell_arg(rt, "%native-cell-name", rt->stack[first], &cell))
     return 0;
   const oti_global_info* info = &rt->global_info[cell];
   ot_value live[] = {OT_NIL, OT_NIL};
@@ -105,7 +105,8 @@ static void located_in_source(ot_state* rt, ot_value offset) {
 static ot_value codegen_compile_error(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "%compile-error", count, 2, 3)) return 0;
   ot_value message = rt->stack[first], offset = rt->stack[first + 1];
-  if (!oti_kind(message, K_STRING)) return oti_fail(rt, "%compile-error expects a message");
+  if (!oti_kind(message, K_STRING))
+    return oti_fail_type(rt, "%compile-error", "a message string", message);
   size_t length;
   const char* text = oti_text_bytes(message, &length);
   char code[32] = "";
@@ -138,7 +139,7 @@ static ot_value codegen_compile_error(ot_state* rt, size_t first, size_t count) 
 static ot_value codegen_cell_define(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "%native-cell-define", count, 1, 2)) return 0;
   ot_value name = rt->stack[first];
-  if (!oti_kind(name, K_SYMBOL)) return oti_fail(rt, "%native-cell-define expects a symbol");
+  if (!oti_kind(name, K_SYMBOL)) return oti_fail_type(rt, "%native-cell-define", "a symbol", name);
   size_t length;
   const char* text = oti_text_bytes(name, &length);
   uint32_t cell = oti_global(rt, text, length);
@@ -150,7 +151,7 @@ static ot_value codegen_cell_define(ot_state* rt, size_t first, size_t count) {
 static ot_value codegen_core_cell(ot_state* rt, size_t first, size_t count) {
   uint32_t cell = 0;
   if (!oti_check_arity(rt, "%native-core-cell?", count, 1, 1) ||
-      !cell_arg(rt, rt->stack[first], &cell))
+      !cell_arg(rt, "%native-core-cell?", rt->stack[first], &cell))
     return 0;
   return ot_bool(rt->global_info[cell].space == 0);
 }
@@ -166,7 +167,8 @@ static ot_value codegen_core_locked(ot_state* rt, size_t first, size_t count) {
  * unnamed append for quasiquote. */
 static ot_value codegen_builtin(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "%native-builtin", count, 1, 1)) return 0;
-  if (!oti_kind(rt->stack[first], K_STRING)) return oti_fail(rt, "%native-builtin expects a name");
+  if (!oti_kind(rt->stack[first], K_STRING))
+    return oti_fail_type(rt, "%native-builtin", "a name string", rt->stack[first]);
   size_t length;
   const char* text = oti_text_bytes(rt->stack[first], &length);
   int id = length == 9 && !memcmp(text, "qq-append", 9) ? B_QQ_APPEND : oti_builtin_index(text);
@@ -184,7 +186,8 @@ static ot_value codegen_object_class(ot_state* rt, size_t first, size_t count) {
  * file. */
 static ot_value codegen_read_forms(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "%read-forms", count, 1, 1)) return 0;
-  if (!oti_kind(rt->stack[first], K_STRING)) return oti_fail(rt, "%read-forms expects a string");
+  if (!oti_kind(rt->stack[first], K_STRING))
+    return oti_fail_type(rt, "%read-forms", "a string", rt->stack[first]);
   size_t length;
   const char* text = oti_text_bytes(rt->stack[first], &length);
   char* copy = oti_strndup(rt, text, length);
@@ -215,7 +218,7 @@ static ot_value codegen_set_namespace(ot_state* rt, size_t first, size_t count) 
   if (!oti_check_arity(rt, "%set-namespace", count, 1, 1)) return 0;
   ot_value name = rt->stack[first];
   if (!oti_kind(name, K_SYMBOL) && !oti_kind(name, K_STRING))
-    return oti_fail(rt, "%set-namespace expects a name");
+    return oti_fail_type(rt, "%set-namespace", "a symbol or string", name);
   size_t length;
   const char* text = oti_text_bytes(name, &length);
   uint32_t space = oti_namespace(rt, text, length);
@@ -227,7 +230,8 @@ static ot_value codegen_set_namespace(ot_state* rt, size_t first, size_t count) 
 /* A symbol's gensym serial, or 0 for an interned symbol. */
 static ot_value codegen_symbol_serial(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "%symbol-serial", count, 1, 1)) return 0;
-  if (!oti_kind(rt->stack[first], K_SYMBOL)) return oti_fail(rt, "%symbol-serial expects a symbol");
+  if (!oti_kind(rt->stack[first], K_SYMBOL))
+    return oti_fail_type(rt, "%symbol-serial", "a symbol", rt->stack[first]);
   return ot_int((intptr_t)oti_symbol_id(rt->stack[first]));
 }
 
@@ -240,7 +244,7 @@ static ot_value codegen_evaluate(ot_state* rt, size_t first, size_t count) {
 static ot_value codegen_cell_bound(ot_state* rt, size_t first, size_t count) {
   uint32_t cell = 0;
   if (!oti_check_arity(rt, "%native-cell-bound?", count, 1, 1) ||
-      !cell_arg(rt, rt->stack[first], &cell))
+      !cell_arg(rt, "%native-cell-bound?", rt->stack[first], &cell))
     return 0;
   return ot_bool(!oti_unbound(oti_global_value(rt, cell)));
 }

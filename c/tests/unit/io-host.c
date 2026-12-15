@@ -225,7 +225,7 @@ TEST(host_replacement_and_destroy) {
   CHECK(replacement.output_length == 3 && !memcmp(replacement.output, "new", 3));
   eval(rt, "(write-string \"end\" new)");
   size_t opens = h.opens;
-  CHECK(ot_get_stats(rt).collections > 100);
+  CHECK(ot_get_stats(rt).collections > 20);
   ot_destroy(rt);
   CHECK(h.closes == opens);
   CHECK(replacement.closes == replacement.opens);

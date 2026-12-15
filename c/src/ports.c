@@ -311,8 +311,8 @@ static long transfer(ot_state* rt, ot_value* port, bool writing, size_t start, s
   for (;;) {
     if (!interrupt_poll(rt)) return -1;
 #ifndef OTIUM_FREESTANDING
-    bool waits = port_object(*port)->may_block && port_object(*port)->host.read == fd_read &&
-                 can_wait(rt);
+    bool waits =
+        port_object(*port)->may_block && port_object(*port)->host.read == fd_read && can_wait(rt);
     if (waits && port_object(*port)->socket) {
       /* Try first: MSG_DONTWAIT leaves the shared file flags alone. */
       long n = socket_transfer(rt, port, writing, start, length);

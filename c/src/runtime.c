@@ -1569,7 +1569,8 @@ static void print_value(ot_state* rt, FILE* out, ot_value v, unsigned depth) {
       size_t n = oti_utf8_encode(cp, bytes);
       fwrite(bytes, 1, n, out);
     }
-  } else if ((v & 255) == TAG_BUILTIN) print_named(out, "function", builtin_print_name((unsigned)(v >> 8)));
+  } else if ((v & 255) == TAG_BUILTIN)
+    print_named(out, "function", builtin_print_name((unsigned)(v >> 8)));
   else if (!value_is_ptr(v)) fprintf(out, "#<unknown %#" PRIxPTR ">", (uintptr_t)v);
   else switch (object_kind(v)) {
       case K_FLOAT: {
@@ -1581,7 +1582,8 @@ static void print_value(ot_state* rt, FILE* out, ot_value v, unsigned depth) {
       case K_STRING:
       case K_SYMBOL:
       case K_KEYWORD:
-        if (oti_kind(v, K_STRING) && depth) print_string_literal(out, oti_bytes_data(v), oti_bytes_length(v));
+        if (oti_kind(v, K_STRING) && depth)
+          print_string_literal(out, oti_bytes_data(v), oti_bytes_length(v));
         else fwrite(oti_bytes_data(v), 1, oti_bytes_length(v), out);
         break;
       case K_BUFFER: {
@@ -1613,7 +1615,8 @@ static void print_value(ot_state* rt, FILE* out, ot_value v, unsigned depth) {
       case K_RECORD_TYPE: {
         bool descriptor = oti_kind(v, K_RECORD_TYPE);
         fputs(descriptor ? "#<record-type " : "#<record ", out);
-        print_value(rt, out, oti_as_record_type(descriptor ? v : oti_as_record(v)->type)->name, depth + 1);
+        print_value(rt, out, oti_as_record_type(descriptor ? v : oti_as_record(v)->type)->name,
+                    depth + 1);
         fputc('>', out);
         break;
       }

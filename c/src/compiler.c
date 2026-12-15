@@ -1632,8 +1632,8 @@ static bool expression_form(oti_compiler* c, const oti_ast* a, uint32_t dst, boo
     uint32_t value = ref.kind == REF_LOCAL && !ref.boxed && primitive(c, args->next)
                          ? ref.index
                          : next_register(c);
-    bool ok = expression(c, args->next, value, false) && assign(c, &ref, value) &&
-              move(c, dst, value);
+    bool ok =
+        expression(c, args->next, value, false) && assign(c, &ref, value) && move(c, dst, value);
     release(c, saved);
     return ok && finish(c, dst, tail);
   }

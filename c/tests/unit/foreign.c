@@ -58,7 +58,8 @@ TEST(library_loading_and_binding) {
   check_error(rt, "(otium.ffi/bind lib \"fixture_id\" '() 'int)", "wrong number of arguments");
   check_error(rt, "(otium.ffi/bind lib \"fixture_id\" '(void) 'int #t)", "void argument");
   check_error(rt, "(otium.ffi/bind lib \"fixture_id\" '(unknown) 'int #t)", "unknown scalar type");
-  check_error(rt, "(otium.ffi/bind lib \"fixture_id\" '(int . int) 'int #t)", "expected argument type list");
+  check_error(rt, "(otium.ffi/bind lib \"fixture_id\" '(int . int) 'int #t)",
+              "expected argument type list");
   check_error(
       rt, "(let ((p (list 'int))) (set-cdr! p p) (otium.ffi/bind lib \"fixture_id\" p 'int #t))",
       "expected argument type list");

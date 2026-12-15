@@ -354,8 +354,7 @@ static bool same_abi_type(const ffi_type* a, const ffi_type* b) {
   return !a->elements[i] && !b->elements[i];
 }
 
-static bool call_type(ot_state* rt, oti_signature* s, ot_value v, unsigned* id,
-                      ffi_type** abi) {
+static bool call_type(ot_state* rt, oti_signature* s, ot_value v, unsigned* id, ffi_type** abi) {
   if (oti_kind(v, K_PAIR)) {
     size_t budget = 65536;
     *id = AGGREGATE;
@@ -376,8 +375,7 @@ oti_signature* oti_foreign_signature(ot_state* rt, oti_signature** cache, ot_val
   bool valid = call_type(rt, &wanted, result, &wanted.result, &wanted.result_type);
   ot_value list = arguments;
   for (size_t i = 0; valid && i < wanted.count; i++, list = oti_cdr(list)) {
-    valid = call_type(rt, &wanted, oti_car(list), &wanted.arguments[i],
-                      &wanted.argument_types[i]);
+    valid = call_type(rt, &wanted, oti_car(list), &wanted.arguments[i], &wanted.argument_types[i]);
     if (valid && wanted.arguments[i] == 0) valid = oti_ffi_errorf(rt, "signature", "void argument");
   }
   if (!valid) {

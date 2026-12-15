@@ -59,9 +59,9 @@ static ot_value support_number_string(ot_state* rt, size_t first, size_t count) 
 }
 
 bool oti_procedure(ot_value v) {
-  return oti_kind(v, K_PARAM) || oti_kind(v, K_NEXT) ||
-         oti_kind(v, K_GENERIC) || oti_kind(v, K_CLOSURE) || oti_kind(v, K_FOREIGN_FUNCTION) ||
-         oti_kind(v, K_NATIVE) || (v & 255) == TAG_BUILTIN;
+  return oti_kind(v, K_PARAM) || oti_kind(v, K_NEXT) || oti_kind(v, K_GENERIC) ||
+         oti_kind(v, K_CLOSURE) || oti_kind(v, K_FOREIGN_FUNCTION) || oti_kind(v, K_NATIVE) ||
+         (v & 255) == TAG_BUILTIN;
 }
 
 /* One-argument type predicates. */

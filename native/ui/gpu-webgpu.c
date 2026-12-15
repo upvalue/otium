@@ -366,14 +366,13 @@ static Gpu* gpu_new(SDL_Window* window, const char* driver, bool offscreen) {
       !g->atlas_view || !g->sampler || !g->rect_group)
     goto failed;
   return g;
-failed:
-  {
-    char message[1024];
-    SDL_strlcpy(message, SDL_GetError(), sizeof(message));
-    gpu_free(g);
-    SDL_SetError("%s", message);
-    return NULL;
-  }
+failed: {
+  char message[1024];
+  SDL_strlcpy(message, SDL_GetError(), sizeof(message));
+  gpu_free(g);
+  SDL_SetError("%s", message);
+  return NULL;
+}
 }
 
 static const char* gpu_driver(Gpu* g) { return g->driver; }

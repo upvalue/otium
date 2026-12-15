@@ -7,6 +7,21 @@
 ;;
 ;;   (require otium.thread :as thread :refer (spawn self sleep yield send receive))
 ;;
+;; Threads talk by messages: send appends to a thread's mailbox and receive
+;; takes the first that matches. An actor is a thread that serves requests
+;; from its mailbox: thread/call sends one and waits for the reply from a
+;; (:call pattern body ...) clause. Monitors, delayed sends and a name table
+;; go with them.
+;;
+;;   (def (serve count)
+;;     (serve (receive
+;;              ({:op :add :n n} (+ count n))
+;;              (:call {:op :get} count))))
+;;
+;;   (defonce counter (spawn serve 0))
+;;   (send counter {:op :add :n 2})
+;;   (thread/call counter {:op :get})   ; => 2
+;;
 ;; Threads need native code: on the VM (--c.vm) these raise an error, apart
 ;; from yield and idle-ms, which have nothing to do there.
 
@@ -94,7 +109,12 @@
 
 (def (waiting-on t)
   "(thread/waiting-on t)\nWhat t is parked on, or nil when it isn't waiting: a table with :on, one of :join, :receive, :wait-queue, :io or :sleep; :target, the thread it joins, the wait queue or an array of fds; and :until, its deadline on the scheduler clock in seconds. Keys with no value are left out."
-  (let ((w (%thread-waiting t))) (when w {:on (w 0) :target (w 1) :until (w 2)})))
+  (let ((w (%thread-waiting t))
+        (mailbox (%thread-data t)))
+    (cond
+      ((nil? w) nil)
+      ((and mailbox (eq? (w 1) (get mailbox 3))) {:on :receive :until (w 2)})
+      (else {:on (w 0) :target (w 1) :until (w 2)}))))
 
 (def (daemon! t)
   "(thread/daemon! t)\nMark t so join-all doesn't wait for it."
@@ -235,10 +255,52 @@
 
 ;; --- Mailboxes --------------------------------------------------------------
 
+;; A thread's mailbox is an array made when the thread is first sent to or
+;; receives, and kept as its thread data until it ends:
+;;
+;;   0 items     its messages are these from head on
+;;   1 head
+;;   2 takes     how many messages have been taken
+;;   3 waiters   the wait queue the owner parks on for a message
+;;   4 watchers  (thread . ref) pairs monitor asked to tell when it ends
+;;   5 waiting   set while the owner is parked, so a send knows to wake it
+;;   6 resume    where a scan goes on after messages were taken under it
+;;   7 log       where the last few takes took from, by takes modulo its size
+;;
+;; Sending pushes onto items, which a builtin does with no other thread
+;; running, so only the owner's removals, which move the rest, need an atomic
+;; section. Taking the first message moves head on, and the dead front goes
+;; once it is longer than the rest and at least 16 long. A receive whose
+;; scan an interrupt's receive took from moves back one for each message
+;; taken before where it had got to, from the log, as long as the log goes
+;; back far enough; otherwise it starts again.
+(def- log-size 8)
+
+(def- (items mailbox)
+  (get mailbox 0))
+
+(def- (head mailbox)
+  (get mailbox 1))
+
+(def- (takes mailbox)
+  (get mailbox 2))
+
+(def- (waiters mailbox)
+  (get mailbox 3))
+
+(def- (watchers mailbox)
+  (get mailbox 4))
+
+(def- (size mailbox)
+  (- (length (items mailbox)) (head mailbox)))
+
+(def- (item mailbox k)
+  (get (items mailbox) (+ (head mailbox) k)))
+
 (defonce %names {})
 
 ;; A thread, or the live thread registered under a name, or nil.
-(def (%resolve t)
+(def- (resolve t)
   (if (thread? t)
       t
       (let ((found (get %names t)))
@@ -247,15 +309,136 @@
           ((memq (status found) '(:done :failed :killed)) (put! %names t nil) nil)
           (else found)))))
 
-(def (send t message)
-  "(send t message)\nAppend message to the mailbox of t, a thread or a name given to actor/register!. #f if t has finished or no live thread has that name."
-  (let ((target (%resolve t)))
-    (if target
-        (%send target message)
+;; t's mailbox, made if need be, or nil once t has ended.
+(def- (mailbox-of t)
+  (or (%thread-data t)
+      (atomically (or (%thread-data t)
+                      (let ((mailbox [[] 0 0 (%make-waitq) '() #f 0 [0 0 0 0 0 0 0 0]]))
+                        (when (%thread-data t mailbox) mailbox))))))
+
+;; Count a take from k. Call it with no other thread or interrupt running.
+(def- (took! mailbox k)
+  (let ((n (get mailbox 2)))
+    (put! (get mailbox 7) (remainder n log-size) k)
+    (put! mailbox 2 (+ n 1))))
+
+;; Move the messages to the front of items once the dead front is longer,
+;; and long enough to be worth it.
+(def- (compact! mailbox)
+  (when (and (>= (head mailbox) 16) (> (head mailbox) (size mailbox)))
+    (atomically (let ((items (items mailbox))
+                      (head (head mailbox)))
+                  (dotimes (j (- (length items) head))
+                    (put! items j (get items (+ head j))))
+                  (dotimes (_ head)
+                    (pop! items))
+                  (put! mailbox 1 0)))))
+
+;; Remove the message at k, counted from the first, moving whichever side of
+;; it is shorter.
+(def- (remove! mailbox k)
+  (atomically (let ((items (items mailbox))
+                    (head (head mailbox)))
+                (if (< (* 2 k) (size mailbox))
+                    (begin
+                      (for ((j :range (+ head k) head -1))
+                        (put! items j (get items (- j 1))))
+                      (put! items head nil)
+                      (put! mailbox 1 (+ head 1)))
+                    (begin
+                      (for ((j :range (+ head k) (- (length items) 1)))
+                        (put! items j (get items (+ j 1))))
+                      (pop! items)))
+                (took! mailbox k)))
+  (compact! mailbox))
+
+;; Put message in t's mailbox and wake t if it waits for one. #f if t has
+;; ended.
+(def- (deliver t message)
+  (let ((mailbox (or (%thread-data t) (mailbox-of t))))
+    (if mailbox
+        (begin
+          (push! (get mailbox 0) message)
+          (when (get mailbox 5) (%wake-one (get mailbox 3)))
+          #t)
         #f)))
 
-;; An actor/call request or reply whose expiry has passed, which receive
-;; drops: nobody waits for it any more.
+(def (send t message)
+  "(send t message)\nAppend message to the mailbox of t, a thread or a name given to thread/register!. #f if t has finished or no live thread has that name."
+  (let ((target (resolve t)))
+    (if target
+        (deliver target message)
+        #f)))
+
+;; The rest of this section is what receive expands to. Its expansion reads
+;; takes and resume itself, straight after %mailbox-next, with nothing
+;; between where another thread or an interrupt could run.
+
+(def (%mailbox)
+  (or (%thread-data) (mailbox-of (self))))
+
+(defonce %timed-out (gensym "timed-out"))
+
+(defonce %again (gensym "again"))
+
+;; Where a scan that had got to k when takes messages had been taken goes on
+;; now: back one for each message taken before k since. 0 when the log
+;; doesn't go back that far.
+(def- (resume-at mailbox k takes)
+  (atomically (let ((now (get mailbox 2))
+                    (log (get mailbox 7)))
+                (if (> (- now takes) log-size)
+                    0
+                    (for ((n :range takes now)
+                          (at := k
+                              (if (< (get log (remainder n log-size)) at)
+                                  (- at 1)
+                                  at)))
+                      => at)))))
+
+;; The message at k in mailbox, waiting for one until deadline, or
+;; %timed-out when it passes. %again when messages were taken since the scan
+;; was at takes, as an interrupt's receive can while this waits, with where
+;; it goes on in resume. Between finding no message and parking there are
+;; only builtins, where no other thread runs, so a send can't come between.
+;; The park keeps an atomic section the caller holds: then no other thread
+;; can send, and only the deadline ends the wait, as with other waits there.
+(def (%mailbox-next mailbox k takes deadline)
+  (let ((items (get mailbox 0))
+        (at (+ (get mailbox 1) k)))
+    (cond
+      ((not (= takes (get mailbox 2))) (put! mailbox 6 (resume-at mailbox k takes)) %again)
+      ((< at (length items)) (get items at))
+      (else (put! mailbox 5 #t)
+            (let ((woke (%park (get mailbox 3) deadline #t)))
+              (put! mailbox 5 #f)
+              (cond
+                ((not (eq? woke :timeout)) (%mailbox-next mailbox k takes deadline))
+                ((and (= takes (get mailbox 2)) (< k (size mailbox))) (item mailbox k))
+                (else %timed-out)))))))
+
+;; Take message, which receive found at k, out of mailbox. If an interrupt
+;; took messages meanwhile it has moved, or gone. Taking the first message
+;; uses builtins only, so no interrupt can run in the middle.
+(def (%mailbox-take! mailbox k message)
+  (let ((items (get mailbox 0))
+        (head (get mailbox 1)))
+    (if (and (= k 0) (< head (length items)) (eq? (get items head) message))
+        (begin
+          (put! items head nil)
+          (put! mailbox 1 (+ head 1))
+          (took! mailbox 0)
+          (compact! mailbox))
+        (let loop ((j (if (and (< k (size mailbox)) (eq? (item mailbox k) message))
+                          k
+                          0)))
+          (when (< j (size mailbox))
+            (if (eq? (item mailbox j) message)
+                (remove! mailbox j)
+                (loop (+ j 1))))))))
+
+;; A call request or reply whose expiry has passed, which receive drops:
+;; nobody waits for it any more.
 (def (%expired-call? m)
   (and (table? m)
        (or (get m :call) (get m :reply))
@@ -264,10 +447,9 @@
 
 (defonce %reply-failed (gensym "reply-failed"))
 
-;; Reply to an actor/call request with the value of thunk, or the condition
-;; it raised, and return the value, or %reply-failed after an error. The
-;; reply keeps the request's expiry, so a reply that comes too late is
-;; dropped too.
+;; Reply to a call request with the value of thunk, or the condition it
+;; raised, and return the value, or %reply-failed after an error. The reply
+;; keeps the request's expiry, so a reply that comes too late is dropped too.
 (def (%reply request thunk)
   (let ((reply {:reply (get request :call) :from (self) :expiry (get request :expiry)})
         (failed #f))
@@ -283,51 +465,180 @@
 
 ;; A receive clause whose body takes its message out of the mailbox first;
 ;; a :when guard stays with the pattern.
-(def- (taking pattern body)
+(def- (taking pattern body take)
   (if (and (pair? body) (eq? (car body) :when))
       (cons pattern
             (cons :when (cons (car (cdr body))
                               (list #`(begin
-                                        (%mailbox-take)
+                                        ,take
                                         ,@(cdr (cdr body)))))))
       (list pattern
             #`(begin
-                (%mailbox-take)
+                ,take
                 ,@body))))
 
 (defmacro receive clauses
-  "(receive clause ... [(:after seconds body ...)])\nTake the first message that matches a clause and run its body; clauses are match clauses. Messages no clause matches stay for a later receive. (:after seconds body ...) runs when that long passes without a match. (:call pattern body ...) answers an actor/call request matching pattern with body's value, which receive then returns. When body raises, the caller gets the error and receive waits for another message."
+  "(receive clause ... [(:after seconds body ...)])\nTake the first message that matches a clause and run its body; clauses are match clauses. Messages no clause matches stay for a later receive. (:after seconds body ...) runs when that long passes without a match. (:call pattern body ...) answers a thread/call request matching pattern with body's value, which receive then returns. When body raises, the caller gets the error and receive waits for another message."
   (let ((after nil)
         (matches [])
+        (mailbox (gensym "mailbox"))
         (message (gensym "message"))
+        (k (gensym "k"))
+        (takes (gensym "takes"))
         (next (gensym "next")))
-    (for ((c :in clauses))
-      (cond
-        ((and (pair? c) (eq? (car c) :after)) (set! after c))
-        ((and (pair? c) (eq? (car c) :call))
-         (push! matches
-                (list (list 'table :call (gensym "ref") :from (gensym "from") :msg (car (cdr c)))
-                      #`(let ((request# ,message))
-                          (%mailbox-take)
-                          (let ((value# (%reply request# (fn () ,@(cdr (cdr c))))))
-                            (if (eq? value# %reply-failed)
-                                (,next)
-                                value#))))))
-        (else (push! matches (taking (car c) (cdr c))))))
-    ;; next names the scan loop, so a failed :call can go round again.
-    #`(let ((deadline# (%thread-deadline ,(if after
-                                              (car (cdr after))
-                                              nil))))
+    (let ((take #`(%mailbox-take! ,mailbox ,k ,message)))
+      (for ((c :in clauses))
+        (cond
+          ((and (pair? c) (eq? (car c) :after)) (set! after c))
+          ((and (pair? c) (eq? (car c) :call))
+           (push! matches
+                  (list (list 'table :call (gensym "ref") :from (gensym "from") :msg (car (cdr c)))
+                        #`(let ((request# ,message))
+                            ,take
+                            (let ((value# (%reply request# (fn () ,@(cdr (cdr c))))))
+                              (if (eq? value# %reply-failed)
+                                  (,next 0 (get ,mailbox 2))
+                                  value#))))))
+          (else (push! matches (taking (car c) (cdr c) take))))))
+    ;; next names the scan loop: k is where it is in the mailbox, and takes
+    ;; how many messages had been taken when it got there.
+    #`(let ((,mailbox (%mailbox))
+            (deadline# ,(if after
+                            #`(%thread-deadline ,(car (cdr after)))
+                            nil)))
         (let ,next
-          ()
-          (let ((,message (%mailbox-next deadline#)))
+          ((,k 0) (,takes (get ,mailbox 2)))
+          (let ((,message (%mailbox-next ,mailbox ,k ,takes deadline#)))
             (cond
-              ((eq? ,message :timeout)
-               (%mailbox-rewind)
+              ((eq? ,message %again) (,next (get ,mailbox 6) (get ,mailbox 2)))
+              ((eq? ,message %timed-out)
                ,@(if after
                      (cdr (cdr after))
                      '(nil)))
-              ((%expired-call? ,message) (%mailbox-take) (,next))
+              ((%expired-call? ,message) (%mailbox-take! ,mailbox ,k ,message) (,next 0 (get ,mailbox 2)))
               (else (match ,message
                       ,@(array-to-list matches)
-                      (_ (,next))))))))))
+                      (_ (,next (+ ,k 1) ,takes))))))))))
+
+;; --- Monitors ---------------------------------------------------------------
+
+(defonce %actors {:refs 0 :timer nil})
+
+(def- (next-ref)
+  (put! %actors :refs (+ (%actors :refs) 1))
+  (%actors :refs))
+
+(def- (exit-message t ref)
+  {:exit t
+   :ref ref
+   :reason (if (eq? (status t) :done)
+               :normal (%thread-result t))})
+
+;; The runtime calls this on each thread with a mailbox as it ends, with its
+;; status final. It can't wait, and sending doesn't.
+(def- (tell-watchers t)
+  (for ((w :in (watchers (%thread-data t))))
+    (deliver (car w) (exit-message t (cdr w)))))
+
+(defonce %exit-hook (fn (t) (tell-watchers t)))
+
+(def (monitor t)
+  "(thread/monitor t)\nWhen t ends, send the calling thread {:exit t :ref ref :reason reason}, at once if it has ended. The reason is :normal, the kill reason or the condition t failed with. Returns ref."
+  (let ((ref {:monitor (next-ref) :thread t})
+        (watcher (self)))
+    (%thread-exit-hook %exit-hook)
+    (unless (atomically (let ((mailbox (mailbox-of t)))
+                          (when mailbox
+                            (put! mailbox 4 (cons (cons watcher ref) (watchers mailbox)))
+                            #t)))
+      (deliver watcher (exit-message t ref)))
+    ref))
+
+(def (demonitor ref)
+  "(thread/demonitor ref)\nStop the monitor that thread/monitor returned ref for. An exit message already sent stays in the mailbox."
+  (atomically (let ((mailbox (%thread-data (ref :thread))))
+                (when mailbox (put! mailbox 4 (filter (fn (w) (not (eq? (cdr w) ref))) (watchers mailbox))))))
+  nil)
+
+;; --- Calls ------------------------------------------------------------------
+
+(defparam call-timeout
+  "Seconds thread/call waits for a reply when not given a timeout."
+  5)
+
+(def (actor-exited? c)
+  "Whether c is the condition thread/call raises when the thread called ends before replying."
+  (and (table? c) (eq? (get c :type) 'actor-exited)))
+
+(def (call t message &optional (timeout (call-timeout)))
+  "(thread/call t message [timeout])\nSend message as a request to t, a thread or registered name, and wait for the reply from its receive's (:call pattern body ...) clause. An error in the body is raised here. If t ends before replying, raises an actor-exited condition with why it ended under :reason. With no reply within timeout seconds, raises a timeout condition with a use-value restart; nil waits for good."
+  (let ((target (resolve t))
+        (ref (next-ref)))
+    (unless target (error "thread/call: no live thread" t))
+    ;; Watch the target for the length of the call, so its end stops the wait.
+    (let ((watch (monitor target)))
+      (defer
+        (begin
+          (send target {:call ref :from (self) :expiry (%thread-deadline timeout) :msg message})
+          (receive ({:reply (== ref) :from (== target) :failed? #t :error (opt e nil)} (error e))
+                   ({:reply (== ref) :from (== target) :value (opt v nil)} v)
+                   ({:exit (== target) :ref (== watch) :reason (opt reason nil)}
+                    (error {:type 'actor-exited
+                            :message "the actor ended before replying"
+                            :code "E0507"
+                            :thread target
+                            :reason reason}))
+                   (:after timeout
+                           (restart-case (error (timeout-condition "thread/call"))
+                             (use-value "Return a value instead" (v) v)))))
+        (demonitor watch)
+        ;; An exit message sent before the demonitor is no use to anyone.
+        (receive ({:exit (== target) :ref (== watch)} nil) (:after 0 nil))))))
+
+;; --- Delayed sends ----------------------------------------------------------
+
+;; One daemon thread holds every pending delayed send, sorted by when it is
+;; due, and sleeps until the first one.
+(def- (insert entry pending)
+  (if (or (null? pending) (< (car entry) (car (car pending))))
+      (cons entry pending)
+      (cons (car pending) (insert entry (cdr pending)))))
+
+(def- (timer-loop pending)
+  (let ((now (%scheduler-clock)))
+    (if (and (pair? pending) (<= (car (car pending)) now))
+        (let ((entry (car pending)))
+          (send (cadr entry) (caddr entry))
+          (timer-loop (cdr pending)))
+        (timer-loop (receive ({:send-after at :to to :message (opt m nil)} (insert (list at to m) pending))
+                             (:after (if (pair? pending)
+                                         (- (car (car pending)) now)
+                                         nil)
+                                     pending))))))
+
+(def (send-after seconds t message)
+  "(thread/send-after seconds t message)\nSend message to t, a thread or registered name, after seconds. Returns at once; no thread is started per message."
+  (let ((timer (%actors :timer)))
+    (when (or (nil? timer) (memq (status timer) '(:done :failed :killed)))
+      (set! timer (spawn-named 'send-after-timer timer-loop '()))
+      (daemon! timer)
+      (put! %actors :timer timer))
+    (send timer {:send-after (+ (%scheduler-clock) seconds) :to t :message message})
+    nil))
+
+;; --- Names ------------------------------------------------------------------
+
+(def (register! key t)
+  "(thread/register! name t)\nName thread t, so send, thread/call and thread/whereis accept name. Names are process-wide; a name stays taken until its thread ends."
+  (let ((holder (resolve key))) (when (and holder (not (eq? holder t))) (error "thread/register!: name is taken" key)))
+  (put! %names key t)
+  t)
+
+(def (unregister! key)
+  "(thread/unregister! name)\nForget name."
+  (put! %names key nil)
+  nil)
+
+(def (whereis key)
+  "(thread/whereis name)\nThe live thread registered under name, or nil."
+  (resolve key))

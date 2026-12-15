@@ -22,7 +22,6 @@
    {:name 'otium.resource :file "lib/otium/resource.ot"}
    {:name 'otium.test :file "lib/otium/test.ot"}
    {:name 'otium.thread :file "lib/otium/thread.ot"}
-   {:name 'otium.actor :file "lib/otium/actor.ot"}
    {:name 'otium.ffi :file "lib/otium/ffi.ot"}
    {:name 'otium.ui :file "lib/otium/ui.ot"}])
 

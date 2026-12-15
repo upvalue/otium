@@ -315,7 +315,7 @@
     "title": "timed out",
     "type": "timeout",
     "message": "timed out",
-    "explanation": "An operation given a timeout, such as thread/join or actor/call, waited that long without finishing. A `use-value` restart returns a value in its place.",
+    "explanation": "An operation given a timeout, such as thread/join or thread/call, waited that long without finishing. A `use-value` restart returns a value in its place.",
     "example": "(require otium.thread :as thread)\n(thread/join (thread/spawn (fn () (thread/sleep 10))) 0.1)",
     "fixed": "(require otium.thread :as thread)\n(thread/join (thread/spawn (fn () (thread/sleep 10))) 20)"
   },
@@ -331,9 +331,9 @@
     "title": "actor ended during a call",
     "type": "actor-exited",
     "message": "the actor ended before replying",
-    "explanation": "actor/call sends a request and waits for the reply. When the actor ends first, whether it returned, failed or was killed, no reply can come, so the call raises this condition at once with the actor under `:thread` and why it ended under `:reason`: `:normal`, the kill reason, or the condition it failed with.",
-    "example": "(require otium.actor :as actor)\n(require otium.thread :as thread)\n(actor/call (thread/spawn (fn () (car 1))) :ping)",
-    "fixed": "(require otium.actor :as actor)\n(require otium.thread :as thread)\n(try (actor/call (thread/spawn (fn () (car 1))) :ping)\n  (catch (actor/exited? e) (get e :reason)))"
+    "explanation": "thread/call sends a request and waits for the reply. When the actor ends first, whether it returned, failed or was killed, no reply can come, so the call raises this condition at once with the actor under `:thread` and why it ended under `:reason`: `:normal`, the kill reason, or the condition it failed with.",
+    "example": "(require otium.thread :as thread)\n(thread/call (thread/spawn (fn () (car 1))) :ping)",
+    "fixed": "(require otium.thread :as thread)\n(try (thread/call (thread/spawn (fn () (car 1))) :ping)\n  (catch (thread/actor-exited? e) (get e :reason)))"
   },
   "E0508": {
     "title": "waiting inside atomically",

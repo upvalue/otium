@@ -72,6 +72,11 @@ def exit_from_thread(t):
     t.expect(t.otium('tests/threads/exit.ot'), status=3, stdout='main cleanup\n')
 
 
+@threads_test('threads exit tells monitors')
+def exit_tells_monitors(t):
+    t.expect(t.otium('tests/threads/exit-monitor.ot'), status=3, stdout=':normal\n')
+
+
 @threads_test('threads failure report')
 def report(t):
     t.expect(t.otium('tests/threads/report.ot'), stdout=':failed\n',

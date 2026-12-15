@@ -1,6 +1,5 @@
 (require otium.test :refer (check report))
 (require otium.thread :as thread :refer (spawn receive))
-(require otium.actor :as actor)
 
 (defrecord FailurePayload (value))
 
@@ -17,25 +16,25 @@
   (check "actor preserves raised value"
          (list :caught payload)
          (try
-           (list :returned (actor/call worker {:raise payload}))
+           (list :returned (thread/call worker {:raise payload}))
            (catch c (list :caught c))))
-  (check "actor continues" 17 (actor/call worker 'ok)))
+  (check "actor continues" 17 (thread/call worker 'ok)))
 (thread/kill! worker)
 (thread/join worker)
 (check "successful nil stays successful"
        (list :returned nil)
        (try
-         (list :returned (actor/call (spawn (fn () (receive (:call _ nil)))) 'x))
+         (list :returned (thread/call (spawn (fn () (receive (:call _ nil)))) 'x))
          (catch c (list :caught c))))
 (check "nested actor nil failure"
        '(:caught nil)
        (try
-         (list :returned (actor/call (spawn (fn ()
-                                              (receive (:call _
-                                                              (actor/call (spawn (fn ()
-                                                                                   (receive (:call _ (error nil)))))
-                                                                          'x)))))
-                                     'x))
+         (list :returned (thread/call (spawn (fn ()
+                                               (receive (:call _
+                                                               (thread/call (spawn (fn ()
+                                                                                     (receive (:call _ (error nil)))))
+                                                                            'x)))))
+                                      'x))
          (catch c (list :caught c))))
 
 (for ((payload :in payloads))

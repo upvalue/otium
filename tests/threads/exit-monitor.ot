@@ -1,0 +1,14 @@
+;; A thread that exits the process still sends its exit message to monitors:
+;; the main thread's cleanups can receive it.
+(require otium.thread :as thread :refer (spawn sleep receive))
+
+(def t
+  (spawn (fn ()
+           (sleep 0.05)
+           (exit 3))))
+
+(thread/monitor t)
+
+(defer
+  (receive ('never nil))
+  (println (receive ({:exit _ :reason why} why) (:after 1 :nothing))))

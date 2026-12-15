@@ -53,37 +53,17 @@ static bool fill_builtin_run(ot_state* rt) {
 /* Bind each named builtin. */
 bool oti_builtins(ot_state* rt) {
   if (!fill_builtin_run(rt)) return false;
-  uint32_t ffi = oti_namespace(rt, "otium.ffi", 9);
-  uint32_t process = oti_namespace(rt, "otium.process", 13);
-  uint32_t reader = oti_namespace(rt, "otium.reader", 12);
-  uint32_t dev = oti_namespace(rt, "otium.dev", 9);
-  uint32_t memory = oti_namespace(rt, "otium.memory", 12);
   /* otium.generic has no bindings of its own: its names resolve to core's. */
-  uint32_t generic = oti_namespace(rt, "otium.generic", 13);
-  if (ffi == UINT32_MAX || process == UINT32_MAX || reader == UINT32_MAX || generic == UINT32_MAX ||
-      dev == UINT32_MAX || memory == UINT32_MAX)
-    return false;
+  if (oti_namespace(rt, "otium.generic", 13) == UINT32_MAX) return false;
   for (size_t m = 0; m < BUILTIN_MODULES; m++) {
     for (const oti_builtin_def* d = builtin_modules[m]; d->run; d++) {
       const char* full = d->name;
       if (!full) continue;
-      bool foreign = !strncmp(full, "otium.ffi/", 10);
-      bool process_binding = !strncmp(full, "otium.process/", 14);
-      bool reader_binding = !strncmp(full, "otium.reader/", 13);
-      bool dev_binding = !strncmp(full, "otium.dev/", 10);
-      bool memory_binding = !strncmp(full, "otium.memory/", 13);
-      const char* name = full + (foreign           ? 10
-                                 : process_binding ? 14
-                                 : reader_binding  ? 13
-                                 : dev_binding     ? 10
-                                 : memory_binding  ? 13
-                                                   : 0);
-      rt->current_namespace = foreign           ? ffi
-                              : process_binding ? process
-                              : reader_binding  ? reader
-                              : dev_binding     ? dev
-                              : memory_binding  ? memory
-                                                : 0;
+      /* A name such as otium.ffi/null binds null in otium.ffi. */
+      const char* slash = strncmp(full, "otium.", 6) ? NULL : strchr(full, '/');
+      const char* name = slash ? slash + 1 : full;
+      rt->current_namespace = slash ? oti_namespace(rt, full, (size_t)(slash - full)) : 0;
+      if (rt->current_namespace == UINT32_MAX) return false;
       uint32_t global = oti_global(rt, name, strlen(name));
       if (global == UINT32_MAX) return false;
       oti_set_global(rt, global, ((ot_value)d->id << 8) | TAG_BUILTIN);

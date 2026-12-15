@@ -51,7 +51,7 @@ typedef struct oti_interruption {
   oti_exec exec;
   oti_resume resume;
   ot_value entry, args, wake_value;
-  size_t saved_atomic, cursor;
+  size_t saved_atomic;
   bool woken;
 } oti_interruption;
 
@@ -75,8 +75,6 @@ struct oti_thread {
   ot_value* interrupts;
   size_t interrupt_count, interrupt_capacity;
   uint64_t watchdog_at;
-  /* Monitors: (watcher . ref) pairs to send an exit message when it ends. */
-  ot_value watchers;
   oti_thread_state state;
   /* Links on the run queue or the wait queue it is parked on. */
   oti_thread *next, *prev;
@@ -90,14 +88,9 @@ struct oti_thread {
   ot_value queue_object;
   uint64_t deadline;
   /* woken: the parked builtin call is being dispatched again. */
-  bool timed, daemon, kill_pending, mail_waiting, woken;
+  bool timed, daemon, kill_pending, woken;
   /* The atomic depth %park released for its wait. */
   size_t saved_atomic;
-  /* Messages are mailbox_count fields of the K_ARRAY_DATA mailbox (or nil)
-   * from mailbox_head. cursor is where receive's scan is, counted from the
-   * first message. */
-  ot_value mailbox;
-  size_t mailbox_head, mailbox_count, cursor;
   oti_waitq joiners;
   /* The fds %wait-fds parked on; fd_waiting while it is parked. */
   struct pollfd* fds;
@@ -131,6 +124,9 @@ struct oti_threads {
   bool watchdogs;
   /* Keywords the scheduler compares and returns, interned once at setup. */
   ot_value deadlock, timeout;
+  /* What %thread-exit-hook set: called with each ending thread that has
+   * Otium state, or nil. */
+  ot_value exit_hook;
   _Atomic sig_atomic_t preempt;
   pthread_t ticker;
   _Atomic bool stop;
@@ -140,14 +136,16 @@ struct oti_threads {
   uint64_t seed, slice, budget, now;
 };
 
+/* data is Otium's per-thread state, such as its mailbox (thread.ot),
+ * cleared when the thread ends. */
 typedef struct {
   oti_object_header header;
-  ot_value name, result, status;
+  ot_value name, result, status, data;
   /* NULL once the thread has finished. */
   oti_thread* thread;
 } oti_thread_obj;
 
-OTI_LAYOUT(oti_thread_obj, 3, thread);
+OTI_LAYOUT(oti_thread_obj, 4, thread);
 
 /* The queue is part of the object, which is pinned, so a parked thread's
  * queue pointer stays good; the thread's queue_object keeps it alive. */
@@ -299,7 +297,6 @@ static void wake(ot_state* rt, oti_thread* t, ot_value value) {
     t->fd_waiting = false;
     ts->fd_waiters--;
   }
-  t->mail_waiting = false;
   t->wake_value = value;
   t->state = T_RUNNABLE;
   enqueue(&ts->run, t);
@@ -334,14 +331,12 @@ static void visit_thread(ot_state* rt, oti_thread* t, oti_root_visitor visit, vo
   visit(context, &t->queue_object);
   visit(context, &t->watchdog);
   for (size_t i = 0; i < t->interrupt_count; i++) visit(context, &t->interrupts[i]);
-  visit(context, &t->watchers);
   for (oti_interruption* i = t->interruptions; i; i = i->previous) {
     oti_visit_exec(rt, &i->exec, visit, context);
     visit(context, &i->entry);
     visit(context, &i->args);
     visit(context, &i->wake_value);
   }
-  visit(context, &t->mailbox);
   if (t != rt->threads->current && t->state < T_DONE) oti_visit_exec(rt, &t->exec, visit, context);
 }
 
@@ -350,6 +345,7 @@ void oti_visit_threads(ot_state* rt, oti_root_visitor visit, void* context) {
   if (!ts) return;
   visit(context, &ts->deadlock);
   visit(context, &ts->timeout);
+  visit(context, &ts->exit_hook);
   for (size_t i = 0; i < ts->count; i++) visit_thread(rt, ts->all[i], visit, context);
 }
 
@@ -365,58 +361,6 @@ static void unregister(oti_threads* ts, oti_thread* t) {
       ts->all[i] = ts->all[--ts->count];
       return;
     }
-}
-
-/* --- Mailboxes ----------------------------------------------------------- */
-
-static ot_value* mail(oti_thread* t) {
-  return oti_as_array_data(t->mailbox)->items + t->mailbox_head;
-}
-
-static size_t mailbox_capacity(const oti_thread* t) {
-  return t->mailbox == OT_NIL ? 0 : ((oti_object_header*)t->mailbox)->fields;
-}
-
-/* Append *message, which must be rooted, to t's mailbox. Room at the end
- * comes from moving the messages to the front when they start past
- * halfway, else from a mailbox twice the size. */
-static bool mailbox_push(ot_state* rt, oti_thread* t, const ot_value* message) {
-  size_t capacity = mailbox_capacity(t), head = t->mailbox_head, n = t->mailbox_count;
-  if (head + n == capacity) {
-    ot_value* items = capacity ? oti_as_array_data(t->mailbox)->items : NULL;
-    if (head && head >= capacity / 2) {
-      memmove(items, items + head, n * sizeof(ot_value));
-      for (size_t i = n; i < head + n; i++) items[i] = OT_NIL;
-    } else {
-      if (capacity >= UINT32_MAX / 2) return oti_error(rt, "mailbox too large");
-      size_t grown = capacity < 8 ? 8 : capacity * 2;
-      /* t->mailbox is a root while t is live, so it is current after this. */
-      ot_value storage = oti_alloc(rt, K_ARRAY_DATA, (uint32_t)grown, 0);
-      if (!storage) return false;
-      if (n) memcpy(oti_as_array_data(storage)->items, mail(t), n * sizeof(ot_value));
-      t->mailbox = storage;
-    }
-    t->mailbox_head = 0;
-  }
-  mail(t)[t->mailbox_count++] = *message;
-  return true;
-}
-
-/* Remove the message at, counted from the first, moving whichever side of
- * it is shorter: taking the first message is constant time. Messages after
- * it are counted one less. */
-static void mailbox_remove(oti_thread* t, size_t at) {
-  ot_value* items = mail(t);
-  size_t n = t->mailbox_count;
-  if (at < n / 2) {
-    memmove(items + 1, items, at * sizeof(ot_value));
-    items[0] = OT_NIL;
-    t->mailbox_head++;
-  } else {
-    memmove(items + at, items + at + 1, (n - at - 1) * sizeof(ot_value));
-    items[n - 1] = OT_NIL;
-  }
-  if (!--t->mailbox_count) t->mailbox_head = 0;
 }
 
 /* --- Preemption ---------------------------------------------------------- */
@@ -482,12 +426,11 @@ static bool setup(ot_state* rt) {
     return oti_error(rt, "out of host memory");
   }
   ts->capacity = 8;
-  ts->deadlock = ts->timeout = OT_NIL;
+  ts->deadlock = ts->timeout = ts->exit_hook = OT_NIL;
   rt->threads = ts;
   primordial->object = primordial->entry = primordial->args = OT_NIL;
   primordial->wake_value = primordial->kill_reason = OT_NIL;
-  primordial->watchdog = primordial->queue_object = primordial->mailbox = OT_NIL;
-  primordial->watchers = OT_EMPTY;
+  primordial->watchdog = primordial->queue_object = OT_NIL;
   primordial->state = T_RUNNING;
   ts->primordial = ts->current = primordial;
   ts->all[ts->count++] = primordial;
@@ -501,9 +444,9 @@ static bool setup(ot_state* rt) {
     new_slice(ts);
     __atomic_store_n(&rt->poll_limit, UINTPTR_MAX, __ATOMIC_RELAXED);
   }
-  ot_value object = oti_alloc(rt, K_THREAD, 3, OTI_BYTES(oti_thread_obj, 3));
+  ot_value object = oti_alloc(rt, K_THREAD, 4, OTI_BYTES(oti_thread_obj, 4));
   if (!object) return false;
-  as_thread(object)->name = OT_NIL;
+  as_thread(object)->name = as_thread(object)->data = OT_NIL;
   as_thread(object)->result = as_thread(object)->status = OT_NIL;
   as_thread(object)->thread = primordial;
   primordial->object = object;
@@ -777,8 +720,6 @@ static bool start_interruption(ot_state* rt, oti_thread* t) {
   saved->args = t->args;
   saved->wake_value = t->wake_value;
   saved->saved_atomic = t->saved_atomic;
-  saved->cursor = t->cursor;
-  t->cursor = 0;
   saved->woken = t->woken;
   saved->previous = t->interruptions;
   t->interruptions = saved;
@@ -1010,7 +951,7 @@ bool oti_thread_poll(ot_state* rt) {
 
 /* --- Starting and finishing threads -------------------------------------- */
 
-static void notify_watchers(ot_state* rt, ot_value object, ot_value watchers, bool normal);
+static void run_exit_hook(ot_state* rt, oti_thread* me);
 
 /* A thread's run ended with result, or 0 after it failed or was killed.
  * Called on the C stack, by oti_thread_end, or by enter for a thread killed
@@ -1034,7 +975,6 @@ again:
     me->args = saved->args;
     me->wake_value = saved->wake_value;
     me->saved_atomic = saved->saved_atomic;
-    me->cursor = saved->cursor;
     me->woken = saved->woken;
     me->interruptions = saved->previous;
     free(saved);
@@ -1080,9 +1020,8 @@ again:
   as_thread(me->object)->status = status;
   as_thread(me->object)->thread = NULL;
   while (me->joiners.head) wake(rt, me->joiners.head, OT_TRUE);
-  ot_value watchers = me->watchers;
-  me->watchers = OT_EMPTY;
-  notify_watchers(rt, me->object, watchers, me->state == T_DONE);
+  run_exit_hook(rt, me);
+  as_thread(me->object)->data = OT_NIL;
   /* exit from any thread ends the process: the primordial thread unwinds. */
   if (rt->exit_pending) {
     oti_thread* primordial = ts->primordial;
@@ -1099,31 +1038,27 @@ again:
   schedule(rt);
 }
 
-/* Send each (watcher . ref) in watchers {:exit object :ref ref :reason
- * reason}: :normal when the thread ended normally, else its result: the kill
- * reason or the condition. */
-static void notify_watchers(ot_state* rt, ot_value object, ot_value watchers, bool normal) {
-  /* The thread, the watchers left, the message, its reason and keys. */
-  ot_value live[] = {object, watchers, OT_NIL, OT_NIL, OT_NIL, OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 7);
-  live[3] = normal ? keyword(rt, ":normal") : as_thread(live[0])->result;
-  live[4] = keyword(rt, ":exit");
-  live[5] = keyword(rt, ":ref");
-  live[6] = keyword(rt, ":reason");
-  bool ok = live[3] && live[4] && live[5] && live[6];
-  for (; ok && oti_kind(live[1], K_PAIR); live[1] = oti_cdr(live[1])) {
-    if (!as_thread(oti_car(oti_car(live[1])))->thread) continue;
-    live[2] = oti_table_new(rt);
-    bool made = live[2] && oti_table_set(rt, live[2], live[4], live[0]) &&
-                oti_table_set(rt, live[2], live[5], oti_cdr(oti_car(live[1]))) &&
-                oti_table_set(rt, live[2], live[6], live[3]);
-    oti_thread* watcher = as_thread(oti_car(oti_car(live[1])))->thread;
-    if (made && watcher && mailbox_push(rt, watcher, &live[2]) && watcher->mail_waiting)
-      wake(rt, watcher, OT_TRUE);
-  }
-  oti_roots_pop(&rt->heap, &roots);
+/* Call the exit hook, if Otium set one, with a thread that ended holding
+ * Otium state, such as monitors to notify. It runs on the ending thread with
+ * its status final, after its error has been reported, and can't wait: no
+ * C frame here can be switched out. A pending exit waits for it. */
+static void run_exit_hook(ot_state* rt, oti_thread* me) {
+  oti_threads* ts = rt->threads;
+  if (ts->exit_hook == OT_NIL || as_thread(me->object)->data == OT_NIL) return;
+  bool exiting = rt->exit_pending;
+  rt->exit_pending = false;
+  /* What ended the thread is recorded in its object; the exec goes next. */
   oti_clear_error(rt);
+  rt->interrupted = rt->signaled = rt->raised = false;
+  rt->condition_values[0] = OT_NIL;
+  rt->atomic = 0;
+  if (oti_native_args(rt, 1)) {
+    rt->native.args[0] = me->object;
+    oti_native_invoke(rt, ts->exit_hook, 1);
+  }
+  oti_clear_error(rt);
+  rt->interrupted = rt->signaled = rt->raised = false;
+  rt->exit_pending = exiting;
 }
 
 /* (%spawn name f args): start a thread running (apply f args). */
@@ -1139,8 +1074,7 @@ static ot_value spawn_builtin(ot_state* rt, size_t first, size_t count) {
   oti_thread* t = calloc(1, sizeof(*t));
   if (!t) return oti_fail(rt, "out of host memory");
   t->object = t->entry = t->args = t->wake_value = t->kill_reason = t->watchdog = t->queue_object =
-      t->mailbox = OT_NIL;
-  t->watchers = OT_EMPTY;
+      OT_NIL;
   t->resume = R_BEGIN;
   if (!oti_native_stack_new(rt, &t->exec.native)) {
     free(t);
@@ -1155,7 +1089,7 @@ static ot_value spawn_builtin(ot_state* rt, size_t first, size_t count) {
   ts->all[ts->count++] = t;
   t->entry = rt->stack[first + 1];
   t->args = rt->stack[first + 2];
-  ot_value object = oti_alloc(rt, K_THREAD, 3, OTI_BYTES(oti_thread_obj, 3));
+  ot_value object = oti_alloc(rt, K_THREAD, 4, OTI_BYTES(oti_thread_obj, 4));
   if (!object) {
     unregister(ts, t);
     oti_native_stack_free(rt, &t->exec.native);
@@ -1163,7 +1097,7 @@ static ot_value spawn_builtin(ot_state* rt, size_t first, size_t count) {
     return 0;
   }
   as_thread(object)->name = rt->stack[first];
-  as_thread(object)->result = as_thread(object)->status = OT_NIL;
+  as_thread(object)->result = as_thread(object)->status = as_thread(object)->data = OT_NIL;
   as_thread(object)->thread = t;
   t->object = object;
   if (!exec_init(rt, &t->exec)) {
@@ -1418,43 +1352,26 @@ static ot_value watchdog_builtin(ot_state* rt, size_t first, size_t count) {
   return OT_NIL;
 }
 
-/* (%monitor t ref): send the caller {:exit t :ref ref :reason r} when t ends,
- * at once if it has. */
-static ot_value monitor_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%monitor", count, 2, 2)) return 0;
-  ot_value v = thread_value(rt, rt->stack[first], "actor/monitor");
-  if (!v || !setup(rt)) return 0;
-  ot_value done = keyword(rt, ":done");
-  if (!done) return 0;
-  bool normal = as_thread(rt->stack[first])->status == done;
-  ot_value entry = oti_cons(rt, rt->threads->current->object, rt->stack[first + 1]);
-  if (!entry) return 0;
-  oti_thread* t = as_thread(rt->stack[first])->thread;
-  ot_value list = oti_cons(rt, entry, t ? t->watchers : OT_EMPTY);
-  if (!list) return 0;
-  t = as_thread(rt->stack[first])->thread;
-  if (t) {
-    t->watchers = list;
-    return OT_NIL;
-  }
-  /* Already finished: the message goes now. */
-  notify_watchers(rt, rt->stack[first], list, normal);
-  return OT_NIL;
+/* (%thread-data t) is t's Otium state, nil once t has ended, and
+ * (%thread-data) the running thread's. (%thread-data t v) sets it, unless t
+ * has ended: then it returns #f. */
+static ot_value data_builtin(ot_state* rt, size_t first, size_t count) {
+  if (!oti_check_arity(rt, "otium.thread/%thread-data", count, 0, 2)) return 0;
+  if (!count) return setup(rt) ? as_thread(rt->threads->current->object)->data : 0;
+  ot_value v = thread_value(rt, rt->stack[first], "thread");
+  if (!v) return 0;
+  if (count == 1) return as_thread(v)->data;
+  if (!as_thread(v)->thread) return OT_FALSE;
+  as_thread(v)->data = rt->stack[first + 1];
+  return OT_TRUE;
 }
 
-/* (%demonitor t ref): stop the caller's monitor with ref. */
-static ot_value demonitor_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%demonitor", count, 2, 2)) return 0;
-  ot_value v = thread_value(rt, rt->stack[first], "actor/demonitor");
-  if (!v) return 0;
-  oti_thread* t = as_thread(v)->thread;
-  if (!t) return OT_NIL;
-  ot_value* link = &t->watchers;
-  while (oti_kind(*link, K_PAIR)) {
-    ot_value entry = oti_car(*link);
-    if (oti_cdr(entry) == rt->stack[first + 1]) *link = oti_cdr(*link);
-    else link = &oti_as_pair(*link)->cdr;
-  }
+/* (%thread-exit-hook f): call (f t) as each thread t that has Otium state
+ * ends. */
+static ot_value exit_hook_builtin(ot_state* rt, size_t first, size_t count) {
+  if (!oti_check_arity(rt, "otium.thread/%thread-exit-hook", count, 1, 1)) return 0;
+  if (!setup(rt)) return 0;
+  rt->threads->exit_hook = rt->stack[first];
   return OT_NIL;
 }
 
@@ -1516,11 +1433,12 @@ ot_value oti_thread_io_wait(ot_state* rt, ot_value queue, int fd, bool writing, 
   return result;
 }
 
-/* (%park q deadline): wait on q, returning what woke it: the waker's value,
- * :timeout, or nil for an interrupt. An atomic section is released while
- * waiting and taken again after, which makes check-then-park safe. */
+/* (%park q deadline [hold]): wait on q, returning what woke it: the waker's
+ * value, :timeout, or nil for an interrupt. An atomic section is released
+ * while waiting and taken again after, which makes check-then-park safe.
+ * With hold, it isn't: inside one, only the deadline can end the wait. */
 static ot_value park_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%park", count, 2, 2)) return 0;
+  if (!oti_check_arity(rt, "%park", count, 2, 3)) return 0;
   if (!setup(rt)) return 0;
   oti_waitq* q = waitq_arg(rt, rt->stack[first]);
   uint64_t deadline = 0;
@@ -1531,9 +1449,10 @@ static ot_value park_builtin(ot_state* rt, size_t first, size_t count) {
     rt->atomic = me->saved_atomic;
     return woke;
   }
+  if (deadline && now(rt->threads) >= deadline) return rt->threads->timeout;
   /* Released before waiting, so wait_on allows it. */
   size_t atomic = rt->atomic;
-  rt->atomic = 0;
+  if (count < 3 || !oti_truth(rt->stack[first + 2])) rt->atomic = 0;
   ot_value result = wait_on(rt, q, rt->stack[first], deadline);
   if (result == OTI_PARKED) me->saved_atomic = atomic;
   else rt->atomic = atomic;
@@ -1558,73 +1477,13 @@ static ot_value wake_all_builtin(ot_state* rt, size_t first, size_t count) {
 }
 
 /* (%atomic #t) enters a section no other thread preempts; (%atomic #f)
- * leaves it. */
+ * leaves it. Either returns the depth before. */
 static ot_value atomic_builtin(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "%atomic", count, 1, 1)) return 0;
+  size_t depth = rt->atomic;
   if (rt->stack[first] == OT_TRUE) rt->atomic++;
   else if (rt->atomic) rt->atomic--;
-  return OT_NIL;
-}
-
-/* --- Mailboxes ---------------------------------------------------------- */
-
-/* (%send t message): append to t's mailbox; #f when t has finished. */
-static ot_value send_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%send", count, 2, 2)) return 0;
-  ot_value v = thread_value(rt, rt->stack[first], "send");
-  if (!v) return 0;
-  oti_thread* t = as_thread(v)->thread;
-  if (!t) return OT_FALSE;
-  if (!mailbox_push(rt, t, &rt->stack[first + 1])) return 0;
-  if (t->mail_waiting) wake(rt, t, OT_TRUE);
-  return OT_TRUE;
-}
-
-/* (%mailbox-next deadline): the next message after the cursor, waiting for
- * one until the deadline from %thread-deadline; :timeout when it passes.
- * One receive has one deadline however many messages it skips. */
-static ot_value mailbox_next_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%mailbox-next", count, 1, 1)) return 0;
-  if (!setup(rt)) return 0;
-  uint64_t deadline = 0;
-  if (!deadline_arg(rt, "%mailbox-next", rt->stack[first], &deadline)) return 0;
-  oti_threads* ts = rt->threads;
-  oti_thread* me = ts->current;
-  retried(rt, NULL);
-  if (me->cursor < me->mailbox_count) return mail(me)[me->cursor++];
-  if (deadline && now(ts) >= deadline) return rt->threads->timeout;
-  ot_value result = wait_on(rt, NULL, OT_NIL, deadline);
-  if (result == OTI_PARKED) me->mail_waiting = true;
-  return result;
-}
-
-/* Remove the message the last %mailbox-next returned, so the next scan
- * starts from the beginning. */
-static ot_value mailbox_take_builtin(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "%mailbox-take", count, 0, 0)) return 0;
-  if (!setup(rt)) return 0;
-  oti_thread* me = rt->threads->current;
-  if (me->cursor) {
-    size_t at = me->cursor - 1;
-    mailbox_remove(me, at);
-    for (oti_interruption* saved = me->interruptions; saved; saved = saved->previous) {
-      if (saved->cursor && at < saved->cursor) {
-        if (at == saved->cursor - 1) saved->cursor = 0;
-        else saved->cursor--;
-      }
-    }
-  }
-  me->cursor = 0;
-  return OT_NIL;
-}
-
-static ot_value mailbox_rewind_builtin(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "%mailbox-rewind", count, 0, 0)) return 0;
-  if (!setup(rt)) return 0;
-  rt->threads->current->cursor = 0;
-  return OT_NIL;
+  return ot_int((intptr_t)depth);
 }
 
 /* (%thread-deadline seconds): an absolute deadline for the waiting
@@ -1682,8 +1541,6 @@ static ot_value waiting_builtin(ot_state* rt, size_t first, size_t count) {
     rt->sp = base + 3;
     if (!list) goto done;
     rt->stack[base + 1] = list;
-  } else if (t->mail_waiting) {
-    kind = ":receive";
   } else if (t->queue && t->queue_object == OT_NIL) {
     /* Only a thread's joiners queue has no object. */
     kind = ":join";
@@ -1794,40 +1651,33 @@ static ot_value idle_ms_builtin(ot_state* rt, size_t first, size_t count) {
 }
 #endif
 
+/* clang-format off */
 const oti_builtin_def oti_thread_builtins[] = {
     THREAD_BUILTIN(B_SPAWN, "%spawn", spawn_builtin)
-        THREAD_BUILTIN(B_SELF, "%self", self_builtin){B_YIELD, "%yield", yield_builtin},
-    THREAD_BUILTIN(B_SLEEP, "%sleep", sleep_builtin) THREAD_BUILTIN(
-        B_THREAD_JOIN, "%thread-join",
-        join_builtin) THREAD_BUILTIN(B_THREAD_STATUS, "%thread-status", status_builtin)
-        THREAD_BUILTIN(B_THREAD_RESULT, "%thread-result", result_builtin) THREAD_BUILTIN(
-            B_THREAD_NAME, "%thread-name", name_builtin) THREAD_BUILTIN(B_THREADS, "%threads",
-                                                                        threads_builtin)
-            THREAD_BUILTIN(B_THREAD_DAEMON, "%thread-daemon", daemon_builtin) THREAD_BUILTIN(
-                B_THREAD_KILL, "%thread-kill",
-                kill_builtin) THREAD_BUILTIN(B_MAKE_WAITQ, "%make-waitq",
-                                             make_waitq_builtin) THREAD_BUILTIN(B_PARK, "%park",
-                                                                                park_builtin)
-                THREAD_BUILTIN(B_WAKE_ONE, "%wake-one", wake_one_builtin) THREAD_BUILTIN(
-                    B_WAKE_ALL, "%wake-all", wake_all_builtin) THREAD_BUILTIN(B_ATOMIC, "%atomic",
-                                                                              atomic_builtin)
-                    THREAD_BUILTIN(B_SEND, "%send", send_builtin) THREAD_BUILTIN(
-                        B_MAILBOX_NEXT, "%mailbox-next",
-                        mailbox_next_builtin) THREAD_BUILTIN(B_MAILBOX_TAKE, "%mailbox-take",
-                                                             mailbox_take_builtin)
-                        THREAD_BUILTIN(B_MAILBOX_REWIND, "%mailbox-rewind", mailbox_rewind_builtin)
-                            THREAD_BUILTIN(B_THREAD_DEADLINE, "%thread-deadline", deadline_builtin)
-                                THREAD_BUILTIN(B_SCHEDULER_CLOCK, "%scheduler-clock",
-                                               clock_builtin) THREAD_BUILTIN(B_THREAD_INTERRUPT,
-                                                                             "%thread-interrupt",
-                                                                             interrupt_builtin)
-                                    THREAD_BUILTIN(B_MONITOR, "%monitor", monitor_builtin)
-                                        THREAD_BUILTIN(B_DEMONITOR, "%demonitor", demonitor_builtin)
-                                            THREAD_BUILTIN(B_THREAD_WATCHDOG, "%thread-watchdog",
-                                                           watchdog_builtin)
-                                                THREAD_BUILTIN(B_WAIT_FDS, "%wait-fds",
-                                                               wait_fds_builtin){B_THREAD_IDLE_MS,
-                                                                                 "%thread-idle-ms",
-                                                                                 idle_ms_builtin},
-    THREAD_BUILTIN(B_THREAD_WAITING, "%thread-waiting", waiting_builtin){0, NULL, NULL},
+    THREAD_BUILTIN(B_SELF, "%self", self_builtin)
+    {B_YIELD, "%yield", yield_builtin},
+    THREAD_BUILTIN(B_SLEEP, "%sleep", sleep_builtin)
+    THREAD_BUILTIN(B_THREAD_JOIN, "%thread-join", join_builtin)
+    THREAD_BUILTIN(B_THREAD_STATUS, "%thread-status", status_builtin)
+    THREAD_BUILTIN(B_THREAD_RESULT, "%thread-result", result_builtin)
+    THREAD_BUILTIN(B_THREAD_NAME, "%thread-name", name_builtin)
+    THREAD_BUILTIN(B_THREADS, "%threads", threads_builtin)
+    THREAD_BUILTIN(B_THREAD_DAEMON, "%thread-daemon", daemon_builtin)
+    THREAD_BUILTIN(B_THREAD_KILL, "%thread-kill", kill_builtin)
+    THREAD_BUILTIN(B_MAKE_WAITQ, "%make-waitq", make_waitq_builtin)
+    THREAD_BUILTIN(B_PARK, "%park", park_builtin)
+    THREAD_BUILTIN(B_WAKE_ONE, "%wake-one", wake_one_builtin)
+    THREAD_BUILTIN(B_WAKE_ALL, "%wake-all", wake_all_builtin)
+    THREAD_BUILTIN(B_ATOMIC, "%atomic", atomic_builtin)
+    THREAD_BUILTIN(B_THREAD_DATA, "otium.thread/%thread-data", data_builtin)
+    THREAD_BUILTIN(B_THREAD_EXIT_HOOK, "otium.thread/%thread-exit-hook", exit_hook_builtin)
+    THREAD_BUILTIN(B_THREAD_DEADLINE, "%thread-deadline", deadline_builtin)
+    THREAD_BUILTIN(B_SCHEDULER_CLOCK, "%scheduler-clock", clock_builtin)
+    THREAD_BUILTIN(B_THREAD_INTERRUPT, "%thread-interrupt", interrupt_builtin)
+    THREAD_BUILTIN(B_THREAD_WATCHDOG, "%thread-watchdog", watchdog_builtin)
+    THREAD_BUILTIN(B_WAIT_FDS, "%wait-fds", wait_fds_builtin)
+    {B_THREAD_IDLE_MS, "%thread-idle-ms", idle_ms_builtin},
+    THREAD_BUILTIN(B_THREAD_WAITING, "%thread-waiting", waiting_builtin)
+    {0, NULL, NULL},
 };
+/* clang-format on */

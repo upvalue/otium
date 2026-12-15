@@ -1,7 +1,6 @@
 ;; Actors: request/reply, monitors, delayed sends and names. Run under the
 ;; test scheduler like checks.ot.
 (require otium.test :refer (check report))
-(require otium.actor :as actor)
 (require otium.thread :as thread :refer (spawn self sleep send receive))
 
 (def (settle)
@@ -18,34 +17,34 @@
 (def counter (spawn serve 0))
 
 (send counter {:op :add :n 2})
-(check "call gets the reply" 2 (actor/call counter {:op :get}))
-(check "a nil reply" nil (actor/call (spawn (fn () (receive (:call _ nil)))) 'x))
+(check "call gets the reply" 2 (thread/call counter {:op :get}))
+(check "a nil reply" nil (thread/call (spawn (fn () (receive (:call _ nil)))) 'x))
 (check "the body's error is raised in the caller"
        "`car` expected a pair, got 2"
        (try
-         (actor/call counter {:op :fail})
+         (thread/call counter {:op :fail})
          (catch e (condition-message e))))
-(check "the actor carries on with its state" 2 (actor/call counter {:op :get}))
+(check "the actor carries on with its state" 2 (thread/call counter {:op :get}))
 (check "no stray replies" #t (mailbox-empty?))
 
 (let ((slow (spawn (fn () (receive (:call 'x (sleep 1) 'slow))))))
   (check "call timeout"
          "E0505"
          (try
-           (actor/call slow 'x 0.05)
+           (thread/call slow 'x 0.05)
            (catch e (get e :code))))
   (check "use-value"
          'instead
-         (handler-bind ((thread/timeout? (fn (_) (invoke-restart 'use-value 'instead)))) (actor/call slow 'x 0.05)))
+         (handler-bind ((thread/timeout? (fn (_) (invoke-restart 'use-value 'instead)))) (thread/call slow 'x 0.05)))
   (thread/join slow)
   (check "a late reply is dropped" #t (mailbox-empty?)))
 
-(with-params ((actor/call-timeout 0.05))
+(with-params ((thread/call-timeout 0.05))
   (let ((silent (spawn (fn () (sleep 1)))))
     (check "call-timeout param"
            "E0505"
            (try
-             (actor/call silent 'x)
+             (thread/call silent 'x)
              (catch e (get e :code))))
     (thread/kill! silent)))
 
@@ -55,26 +54,25 @@
                      (sleep 0.2)
                      (receive (:call m (push! log m) m) (:after 0 nil))))))
   (try
-    (actor/call busy 'stale 0.05)
+    (thread/call busy 'stale 0.05)
     (catch _ nil))
   (thread/join busy)
   (check "expired requests are not served" [] log))
 
 (check "call to a finished thread"
-       :normal
-       (let ((t (spawn (fn () nil))))
-         (thread/join t)
-         (try
-           (actor/call t 'x nil)
-           (catch (actor/exited? e) (get e :reason)))))
+       :normal (let ((t (spawn (fn () nil))))
+                 (thread/join t)
+                 (try
+                   (thread/call t 'x nil)
+                   (catch (thread/actor-exited? e) (get e :reason)))))
 
 ;; A call to an actor that ends mid-request raises at once, even with no
 ;; timeout, and leaves no exit message behind.
 (def (call-reason handle)
   (let ((t (spawn (fn () (receive (m (handle)))))))
     (try
-      (actor/call t 'x nil)
-      (catch (actor/exited? e) (list (get e :code) (eq? (get e :thread) t) (get e :reason))))))
+      (thread/call t 'x nil)
+      (catch (thread/actor-exited? e) (list (get e :code) (eq? (get e :thread) t) (get e :reason))))))
 
 (check "actor that returns mid-call" '("E0507" #t :normal) (call-reason (fn () 'done)))
 (check "actor killed mid-call" '("E0507" #t :bye) (call-reason (fn () (thread/kill! (self) :bye))))
@@ -85,11 +83,13 @@
 (check "a successful call leaves no exit message"
        #t
        (begin
-         (actor/call counter {:op :get})
+         (thread/call counter {:op :get})
          (settle)
          (mailbox-empty?)))
-(let ((t (spawn (fn () (receive (:call _ 'answer)) 'finished))))
-  (check "an actor that replies and then ends" 'answer (actor/call t 'x nil))
+(let ((t (spawn (fn ()
+                  (receive (:call _ 'answer))
+                  'finished))))
+  (check "an actor that replies and then ends" 'answer (thread/call t 'x nil))
   (thread/join t)
   (check "its exit message is dropped" #t (mailbox-empty?)))
 
@@ -102,13 +102,18 @@
 
 ;; Taking messages from the front, the back and either side of the middle
 ;; keeps the rest in order, including across the mailbox growing.
-(dotimes (i 20) (send (self) i))
-(def (take-if wanted) (receive (n :when (= n wanted) n)))
+(dotimes (i 20)
+  (send (self) i))
+
+(def (take-if wanted)
+  (receive (n :when (= n wanted) n)))
+
 (check "take from the back half" 15 (take-if 15))
 (check "take from the front half" 3 (take-if 3))
 (check "take the first" 0 (take-if 0))
 (check "take the last" 19 (take-if 19))
-(dotimes (i 20) (send (self) (+ 100 i)))
+(dotimes (i 20)
+  (send (self) (+ 100 i)))
 (check "the rest stay in order"
        (append '(1 2 4 5 6 7 8 9 10 11 12 13 14 16 17 18) (for ((i :range 100 120) (out :collect i)) => out))
        (for ((_ :range 36) (out :collect (receive (n n)))) => out))
@@ -122,19 +127,19 @@
 
 (def versioned (spawn version-loop))
 
-(check "old code" 1 (actor/call versioned 'version))
+(check "old code" 1 (thread/call versioned 'version))
 (eval '(def (version-loop)
          (receive (:call 'version 2))
          (version-loop)))
-(check "the receive already waiting runs old code" 1 (actor/call versioned 'version))
-(check "the next loop runs new code" 2 (actor/call versioned 'version))
+(check "the receive already waiting runs old code" 1 (thread/call versioned 'version))
+(check "the next loop runs new code" 2 (thread/call versioned 'version))
 (thread/kill! versioned)
 
 ;; --- Monitors
 
 (let ((t (spawn (fn () (receive ('go 'done)))))
       (ref nil))
-  (set! ref (actor/monitor t))
+  (set! ref (thread/monitor t))
   (send t 'go)
   (check "normal exit message" '(#t :normal) (receive ({:exit who :ref (== ref) :reason why} (list (eq? who t) why)))))
 
@@ -142,68 +147,127 @@
                   (settle)
                   (car 1))))
       (ref nil))
-  (set! ref (actor/monitor t))
+  (set! ref (thread/monitor t))
   (check "failure reason is the condition" "E0401" (receive ({:exit _ :ref (== ref) :reason why} (get why :code)))))
 
 (let ((t (spawn (fn () (sleep 10))))
       (ref nil))
-  (set! ref (actor/monitor t))
+  (set! ref (thread/monitor t))
   (thread/kill! t 'stop)
   (check "kill reason" 'stop (receive ({:exit _ :ref (== ref) :reason why} why))))
 
 (let ((t (spawn (fn () nil))))
   (thread/join t)
-  (let ((ref (actor/monitor t)))
+  (let ((ref (thread/monitor t)))
     (check "monitoring a finished thread" :normal (receive ({:ref (== ref) :reason why} why) (:after 0 'none)))))
 
 (let ((t (spawn (fn () (receive ('go nil))))))
-  (let ((ref (actor/monitor t)))
-    (actor/demonitor ref)
+  (let ((ref (thread/monitor t)))
+    (thread/demonitor ref)
     (send t 'go)
     (thread/join t)
     (check "demonitor" #t (mailbox-empty?))))
 
+(let ((t (spawn (fn () (receive ('never nil))))))
+  (let ((ref (thread/monitor t)))
+    (thread/kill! t :early)
+    (check "monitoring a thread killed before it ran"
+           :early (receive ({:ref (== ref) :reason why} why) (:after 1 'none)))))
+
+(let ((t (spawn (fn () (receive ('go nil))))))
+  (let ((refs (for ((_ :range 3) (out :collect (thread/monitor t))) => out)))
+    (thread/demonitor (cadr refs))
+    (send t 'go)
+    (thread/join t)
+    (check "each live monitor gets one exit message"
+           (list (car refs) (caddr refs))
+           (let ((got (list (receive ({:exit _ :ref r} r)) (receive ({:exit _ :ref r} r)))))
+             (if (eq? (car got) (car refs))
+                 got
+                 (reverse got))))
+    (check "and the stopped one none" #t (mailbox-empty?))
+    (check "an ended thread's mailbox goes with it" nil (otium.thread/%thread-data t))))
+
+(let ((t (spawn (fn () (receive ('go nil))))))
+  (thread/monitor t)
+  (thread/kill! t)
+  (thread/join t)
+  (receive ({:exit _} nil))
+  (check "a monitored thread that ended takes no sends" #f (send t 'late)))
+
+;; --- Mailbox order under concurrent senders
+
+;; Senders interleave with a receiver that takes some messages from the
+;; middle, so its removals and the dead front's compaction run between
+;; sends. Each sender's messages arrive once, in order.
+(def (in-order? got senders per parity)
+  (reduce (fn (ok s)
+            (and ok
+                 (equal? (map cadr (filter (fn (m) (= (car m) s)) got))
+                         (filter (fn (i) (= (remainder i 2) parity)) (array-to-list (range per))))))
+          #t
+          (range senders)))
+
+(let ((senders 4)
+      (per 200)
+      (receiver (self)))
+  ;; lint: allow(unused-binding) s is used in the spawned closure
+  (dotimes (s senders)
+    (spawn (fn ()
+             (dotimes (i per)
+               (send receiver (list s i))
+               (when (= 0 (remainder i 7)) (thread/yield))))))
+  (let ((odd (for ((_ :range (* senders (/ per 2))) (out :collect (receive ((list s i) :when (odd? i) (list s i)))))
+               => out))
+        (rest (for ((_ :range (* senders (/ per 2))) (out :collect (receive (m m)))) => out)))
+    (check "odd messages from each sender, in order" #t (in-order? odd senders per 1))
+    (check "then the even ones, in order" #t (in-order? rest senders per 0))
+    (check "nothing else" #t (mailbox-empty?))))
+
+(send (self) :timeout)
+(check "a :timeout message is a message" :timeout (receive (m m) (:after 0 'none)))
+
 ;; --- Delayed sends
 
 (let ((start (%scheduler-clock)))
-  (actor/send-after 0.3 (self) 'third)
-  (actor/send-after 0.1 (self) 'first)
-  (actor/send-after 0.2 (self) 'second)
+  (thread/send-after 0.3 (self) 'third)
+  (thread/send-after 0.1 (self) 'first)
+  (thread/send-after 0.2 (self) 'second)
   (check "send-after returns at once" #t (< (- (%scheduler-clock) start) 0.1))
   (check "delivered in order" '(first second third) (list (receive (m m)) (receive (m m)) (receive (m m))))
   (check "after their delays" #t (>= (- (%scheduler-clock) start) 0.3)))
 
-(actor/send-after 0 (self) nil)
+(thread/send-after 0 (self) nil)
 (check "delayed nil message" :received (receive (nil :received) (:after 1 :missing)))
-(actor/send-after 0 (self) #f)
+(thread/send-after 0 (self) #f)
 (check "delayed false message" :received (receive (#f :received) (:after 1 :missing)))
 
 ;; --- Names
 
 (let ((t (spawn (fn () (serve 10)))))
-  (actor/register! :tally t)
-  (check "whereis" #t (eq? t (actor/whereis :tally)))
+  (thread/register! :tally t)
+  (check "whereis" #t (eq? t (thread/whereis :tally)))
   (send :tally {:op :add :n 1})
-  (check "send and call by name" 11 (actor/call :tally {:op :get}))
-  (actor/send-after 0.01 :tally {:op :add :n 1})
+  (check "send and call by name" 11 (thread/call :tally {:op :get}))
+  (thread/send-after 0.01 :tally {:op :add :n 1})
   (sleep 0.05)
-  (check "send-after by name" 12 (actor/call :tally {:op :get}))
+  (check "send-after by name" 12 (thread/call :tally {:op :get}))
   (check "a taken name"
          #t
          (try
            (begin
-             (actor/register! :tally (spawn (fn () nil)))
+             (thread/register! :tally (spawn (fn () nil)))
              #f)
            (catch _ #t)))
   (thread/kill! t)
   (thread/join t)
-  (check "a dead thread's name is free" nil (actor/whereis :tally))
+  (check "a dead thread's name is free" nil (thread/whereis :tally))
   (check "send to a free name" #f (send :tally 'x)))
 
 (let ((t (spawn (fn () (sleep 1)))))
-  (actor/register! 'named t)
-  (actor/unregister! 'named)
-  (check "unregister!" nil (actor/whereis 'named))
+  (thread/register! 'named t)
+  (thread/unregister! 'named)
+  (check "unregister!" nil (thread/whereis 'named))
   (thread/kill! t))
 
 (report "actors")

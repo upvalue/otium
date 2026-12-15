@@ -1,19 +1,35 @@
+;; An interrupt's receive takes a message from in front of where a waiting
+;; receive's scan has got to. The waiting receive must still see a message
+;; sent after, leave the rest in order, and go on from where it was rather
+;; than test the messages it had already passed over again.
 (require otium.thread :as thread :refer (spawn send receive sleep self))
-(def main (self))
+
+(def seen [])
+
 (def target
   (spawn (fn ()
-           (let ((first (%mailbox-next nil)))
-             (send main :ready)
-             (sleep 0.1)
-             (%mailbox-take)
-             (list first (%mailbox-next nil))))))
-(send target :reserved)
+           (let ((got (receive (m :when (begin
+                                          (push! seen m)
+                                          (eq? m :next))
+                                  m))))
+             (list got (receive (m m)) (receive (m m) (:after 0 :empty)))))))
+
+(send target :a)
+(send target :b)
+(let loop ()
+  (unless (equal? (get (thread/waiting-on target) :on) :receive)
+    (sleep 0.001)
+    (loop)))
+
+(def took [])
+
+(thread/interrupt! target (fn () (receive (:a (push! took :a)))))
+(let loop ()
+  (when (= 0 (length took))
+    (sleep 0.001)
+    (loop)))
 (send target :next)
-(receive (:ready nil))
-(thread/interrupt! target
-  (fn ()
-    (send (self) :inner)
-    (receive (:inner nil))))
-(unless (equal? (thread/join target) '(:reserved :next))
-  (error "interrupt corrupted outer mailbox cursor"))
+(unless (equal? (thread/join target) '(:next :b :empty))
+  (error "interrupt corrupted the waiting receive's scan" (thread/join target)))
+(unless (equal? seen [:a :b :next]) (error "the waiting receive tested messages again" seen))
 (println "checks passed")

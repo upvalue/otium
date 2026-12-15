@@ -32,7 +32,7 @@ endforeach
 runtime_include = include_directories(runtime_dir / 'include', runtime_dir / 'src', '../native')
 common = static_library('otium-common', common_sources,
   include_directories: runtime_include, implicit_include_directories: false)
-helpers = static_library('otium-helpers', '../native/utf8/utf8.c', '../native/dev/transport.c',
+helpers = static_library('otium-helpers',
   '../native/line/line-edit.c', '../native/vendor/bestline/bestline.c',
   include_directories: include_directories('../native', '../native/vendor/bestline'),
   override_options: ['warning_level=0', 'werror=false'])

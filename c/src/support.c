@@ -42,36 +42,8 @@ static bool proper(ot_value v) {
   return fast == OT_EMPTY;
 }
 
-size_t oti_utf8_next(const char* s, size_t n, size_t p, uint32_t* cp) {
-  unsigned char b = (unsigned char)s[p++];
-  unsigned more = b < 128 ? 0 : b < 224 ? 1 : b < 240 ? 2 : 3;
-  *cp = more ? b & ((1u << (6 - more)) - 1) : b;
-  while (more-- && p < n) *cp = (*cp << 6) | ((unsigned char)s[p++] & 63);
-  return p;
-}
-
 static ot_value support_string_append(ot_state* rt, size_t first, size_t count) {
-  size_t total = 0;
-  for (size_t i = 0; i < count; i++) {
-    if (!oti_kind(rt->stack[first + i], K_STRING))
-      return oti_fail_type(rt, "string-append", "a string", rt->stack[first + i]);
-    size_t n;
-    oti_text_bytes(rt->stack[first + i], &n);
-    if (n > SIZE_MAX - total - 1) return oti_fail(rt, "string too large");
-    total += n;
-  }
-  char* joined = malloc(total + 1);
-  if (!joined) return oti_fail(rt, "out of host memory");
-  size_t offset = 0;
-  for (size_t i = 0; i < count; i++) {
-    size_t n;
-    const char* s = oti_text_bytes(rt->stack[first + i], &n);
-    memcpy(joined + offset, s, n);
-    offset += n;
-  }
-  ot_value result = oti_text(rt, K_STRING, joined, total);
-  free(joined);
-  return result;
+  return oti_bytes_append(rt, K_STRING, first, count);
 }
 
 static ot_value support_number_string(ot_state* rt, size_t first, size_t count) {
@@ -317,11 +289,9 @@ ot_value oti_string_length_builtin(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "string-length", count, 1, 1)) return 0;
   ot_value v = rt->stack[first];
   if (!oti_kind(v, K_STRING)) return oti_fail_type(rt, "string-length", "a string", v);
-  size_t n, length = 0;
+  size_t n;
   const char* s = oti_text_bytes(v, &n);
-  uint32_t cp;
-  for (size_t pos = 0; pos < n; length++) pos = oti_utf8_next(s, n, pos, &cp);
-  return ot_int((intptr_t)length);
+  return ot_int((intptr_t)oti_utf8_count(s, n));
 }
 
 static ot_value support_string_ref(ot_state* rt, size_t first, size_t count) {
@@ -348,16 +318,8 @@ static ot_value support_substring(ot_state* rt, size_t first, size_t count) {
   intptr_t end = count == 3 ? ot_to_int(rt->stack[first + 2]) : INTPTR_MAX;
   if (start < 0) start = 0;
   if (end < start) end = start;
-  size_t length = 0, a = n, b = n;
-  uint32_t cp;
-  for (size_t pos = 0; pos < n; length++) {
-    size_t before = pos;
-    pos = oti_utf8_next(s, n, pos, &cp);
-    if (length == (size_t)start) a = before;
-    if (length == (size_t)end) b = before;
-  }
-  if ((size_t)start == length) a = n;
-  if ((size_t)end == length) b = n;
+  size_t a = oti_utf8_offset(s, n, (size_t)start);
+  size_t b = a + oti_utf8_offset(s + a, n - a, (size_t)(end - start));
   return oti_text_from(rt, K_STRING, v, a, b - a);
 }
 

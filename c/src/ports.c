@@ -904,12 +904,9 @@ static ot_value port_open_memory(ot_state* rt, const char* who, size_t first, si
   port_object(live[0])->kind = string ? 0 : 1;
   port_object(live[0])->length = n;
   if (input) {
-    ot_value bytes = oti_bytes_new(rt, n);
-    if (bytes) {
-      if (n) memcpy(oti_bytes_data(bytes), oti_bytes_data(rt->stack[first]), n);
-      port_object(live[0])->buffer = bytes;
-    }
+    ot_value bytes = oti_text_from(rt, K_BYTEVECTOR, rt->stack[first], 0, n);
     if (!bytes) return 0;
+    port_object(live[0])->buffer = bytes;
   }
   return live[0];
 }
@@ -952,11 +949,8 @@ static ot_value port_get_output(ot_state* rt, const char* who, size_t first, siz
   size_t n = port_object(live[0])->length;
   /* An empty port has no buffer yet; any empty source will do. */
   live[1] = n ? port_object(live[0])->buffer : live[0];
-  for (size_t i = 0; string && i < n;) {
-    size_t next = oti_utf8_scalar(oti_as_buffer_data(live[1])->bytes, i, n);
-    if (!next) return oti_decode_error(rt, i);
-    i = next;
-  }
+  size_t bad = string ? oti_utf8_invalid(oti_as_buffer_data(live[1])->bytes, 0, n) : SIZE_MAX;
+  if (bad != SIZE_MAX) return oti_decode_error(rt, bad);
   return oti_text_from(rt, string ? K_STRING : K_BYTEVECTOR, live[1], 0, n);
 }
 

@@ -1,15 +1,7 @@
 #include "internal.h"
-#include <stdlib.h>
 #include <string.h>
 
 static bool byte(ot_value v) { return ot_is_int(v) && ot_to_int(v) >= 0 && ot_to_int(v) <= 255; }
-
-ot_value oti_bytes_new(ot_state* rt, size_t n) {
-  if (n > UINT32_MAX - sizeof(size_t) - 32) return oti_fail(rt, "bytevector too large");
-  ot_value v = oti_alloc(rt, K_BYTEVECTOR, 0, sizeof(size_t) + n);
-  if (v) oti_as_bytes(v)->length = n;
-  return v;
-}
 
 static bool slice(ot_state* rt, size_t first, size_t count, size_t n, size_t* start, size_t* end) {
   *start = 0;
@@ -17,30 +9,6 @@ static bool slice(ot_state* rt, size_t first, size_t count, size_t n, size_t* st
   if ((count && !oti_natural(rt->stack[first], start)) ||
       (count > 1 && !oti_natural(rt->stack[first + 1], end)) || *start > *end || *end > n)
     return oti_error(rt, "invalid bytevector or string range");
-  return true;
-}
-
-/* Validate one scalar without reading beyond the requested slice. */
-size_t oti_utf8_scalar(const unsigned char* s, size_t p, size_t end) {
-  unsigned c = s[p];
-  size_t width;
-  if (c < 128) return p + 1;
-  if (c >= 0xc2 && c <= 0xdf) width = 2;
-  else if (c >= 0xe0 && c <= 0xef) width = 3;
-  else if (c >= 0xf0 && c <= 0xf4) width = 4;
-  else return 0;
-  if (width > end - p) return 0;
-  for (size_t j = 1; j < width; j++)
-    if ((s[p + j] & 0xc0) != 0x80) return 0;
-  if ((c == 0xe0 && s[p + 1] < 0xa0) || (c == 0xed && s[p + 1] >= 0xa0) ||
-      (c == 0xf0 && s[p + 1] < 0x90) || (c == 0xf4 && s[p + 1] >= 0x90))
-    return 0;
-  return p + width;
-}
-
-bool oti_utf8_valid(const unsigned char* s, size_t n) {
-  for (size_t p = 0; p < n;)
-    if (!(p = oti_utf8_scalar(s, p, n))) return false;
   return true;
 }
 
@@ -80,17 +48,19 @@ static ot_value bytes_make(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value bytes_append(ot_state* rt, size_t first, size_t count) {
+ot_value oti_bytes_append(ot_state* rt, uint32_t kind, size_t first, size_t count) {
+  bool text = kind == K_STRING;
   size_t n = 0;
   for (size_t i = 0; i < count; i++) {
     ot_value v = rt->stack[first + i];
-    if (!oti_kind(v, K_BYTEVECTOR))
-      return oti_fail_type(rt, "bytevector-append", "a bytevector", v);
+    if (!oti_kind(v, kind))
+      return oti_fail_type(rt, text ? "string-append" : "bytevector-append",
+                           text ? "a string" : "a bytevector", v);
     size_t add = oti_bytes_length(v);
-    if (add > SIZE_MAX - n) return oti_fail(rt, "bytevector too large");
+    if (add > SIZE_MAX - n) return oti_fail(rt, text ? "string too large" : "bytevector too large");
     n += add;
   }
-  ot_value result = oti_bytes_new(rt, n);
+  ot_value result = oti_bytes_alloc(rt, kind, n);
   if (!result) return 0;
   unsigned char* dest = oti_bytes_data(result);
   for (size_t i = 0, offset = 0; i < count; i++) {
@@ -102,26 +72,21 @@ static ot_value bytes_append(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
+static ot_value bytes_append(ot_state* rt, size_t first, size_t count) {
+  return oti_bytes_append(rt, K_BYTEVECTOR, first, count);
+}
+
 static ot_value bytes_string_utf8(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "string->utf8", count, 1, 3)) return 0;
   ot_value a = rt->stack[first];
   if (!oti_kind(a, K_STRING)) return oti_fail_type(rt, "string->utf8", "a string", a);
-  size_t n = oti_bytes_length(a), chars = 0;
-  const unsigned char* s = oti_bytes_data(a);
-  for (size_t p = 0; p < n; chars++) {
-    size_t next = oti_utf8_scalar(s, p, n);
-    if (!next) return oti_decode_error(rt, p);
-    p = next;
-  }
-  size_t start, end;
-  if (!slice(rt, first + 1, count - 1, chars, &start, &end)) return 0;
-  size_t lo = 0, hi;
-  for (size_t i = 0; i < start; i++) lo = oti_utf8_scalar(s, lo, n);
-  hi = lo;
-  for (size_t i = start; i < end; i++) hi = oti_utf8_scalar(s, hi, n);
-  ot_value result = oti_bytes_new(rt, hi - lo);
-  if (result) memcpy(oti_bytes_data(result), oti_bytes_data(rt->stack[first]) + lo, hi - lo);
-  return result;
+  size_t n = oti_bytes_length(a), start, end, bad = oti_utf8_invalid(oti_bytes_data(a), 0, n);
+  if (bad != SIZE_MAX) return oti_decode_error(rt, bad);
+  const char* s = (const char*)oti_bytes_data(a);
+  if (!slice(rt, first + 1, count - 1, oti_utf8_count(s, n), &start, &end)) return 0;
+  size_t lo = oti_utf8_offset(s, n, start);
+  size_t hi = lo + oti_utf8_offset(s + lo, n - lo, end - start);
+  return oti_text_from(rt, K_BYTEVECTOR, a, lo, hi - lo);
 }
 
 static ot_value bytes_length(ot_state* rt, size_t first, size_t count) {
@@ -173,9 +138,7 @@ ot_value oti_bytes_copy_builtin(ot_state* rt, size_t first, size_t count) {
   if (!bytes_target(rt, "bytevector-copy", first, count, 1, 3)) return 0;
   size_t start, end;
   if (!slice(rt, first + 1, count - 1, oti_bytes_length(rt->stack[first]), &start, &end)) return 0;
-  ot_value result = oti_bytes_new(rt, end - start);
-  if (result) memcpy(oti_bytes_data(result), oti_bytes_data(rt->stack[first]) + start, end - start);
-  return result;
+  return oti_text_from(rt, K_BYTEVECTOR, rt->stack[first], start, end - start);
 }
 
 static ot_value bytes_utf8_string(ot_state* rt, size_t first, size_t count) {
@@ -183,11 +146,8 @@ static ot_value bytes_utf8_string(ot_state* rt, size_t first, size_t count) {
   ot_value a = rt->stack[first];
   size_t start, end;
   if (!slice(rt, first + 1, count - 1, oti_bytes_length(a), &start, &end)) return 0;
-  for (size_t p = start; p < end;) {
-    size_t next = oti_utf8_scalar(oti_bytes_data(a), p, end);
-    if (!next) return oti_decode_error(rt, p);
-    p = next;
-  }
+  size_t bad = oti_utf8_invalid(oti_bytes_data(a), start, end);
+  if (bad != SIZE_MAX) return oti_decode_error(rt, bad);
   return oti_text_from(rt, K_STRING, a, start, end - start);
 }
 

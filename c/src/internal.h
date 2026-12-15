@@ -1052,10 +1052,13 @@ uint32_t oti_alias_namespace(ot_state* rt, const char* name, size_t length);
 /* The alias owner gave namespace target, or NULL. */
 const char* oti_namespace_alias(ot_state* rt, uint32_t owner, uint32_t target);
 uint32_t oti_constant(ot_state* rt, ot_value value);
+/* A string, symbol, keyword or bytevector with room for length bytes, all
+ * zero. Text gets a NUL after them, and a symbol its gensym serial. */
+ot_value oti_bytes_alloc(ot_state* rt, uint32_t kind, size_t length);
 ot_value oti_text(ot_state* rt, uint32_t kind, const char* text, size_t length);
 /* Like oti_text, for length bytes from start in source, a string, symbol,
  * keyword, bytevector or buffer data object, which may move while this
- * allocates. */
+ * allocates. kind may be K_BYTEVECTOR too. */
 ot_value oti_text_from(ot_state* rt, uint32_t kind, ot_value source, size_t start, size_t length);
 
 /* A run of bytes, for oti_text_join and oti_intern_join. */
@@ -1096,6 +1099,12 @@ size_t oti_format_float(double value, char* buffer, size_t size);
 bool oti_number(ot_state* rt, const char* who, ot_value value, double* result);
 int oti_integer_real(intptr_t integer, double real);
 size_t oti_utf8_next(const char* s, size_t n, size_t p, uint32_t* cp);
+/* The number of characters in n bytes of valid UTF-8. */
+size_t oti_utf8_count(const char* s, size_t n);
+/* The byte offset of character index, or n when there are fewer characters. */
+size_t oti_utf8_offset(const char* s, size_t n, size_t index);
+/* Where bytes start to end stop being valid UTF-8, or SIZE_MAX when they are. */
+size_t oti_utf8_invalid(const unsigned char* s, size_t start, size_t end);
 size_t oti_utf8_encode(uint32_t cp, char bytes[4]);
 ot_value oti_string_get(ot_value string, ot_value key, ot_value fallback);
 /* A malloc'd copy of the n bytes at s with a NUL after them, or NULL after
@@ -1265,7 +1274,14 @@ bool oti_install_cleanup(ot_state* rt, bool outcome);
 bool oti_run_cleanup(ot_state* rt, bool unwinding);
 void oti_restore_cleanups(ot_state* rt, size_t count);
 ot_value oti_io_error(ot_state* rt, const char* reason);
-ot_value oti_bytes_new(ot_state* rt, size_t n);
+
+static inline ot_value oti_bytes_new(ot_state* rt, size_t n) {
+  return oti_bytes_alloc(rt, K_BYTEVECTOR, n);
+}
+
+/* string-append and bytevector-append: the count arguments from first, each of
+ * kind, joined into a new one. */
+ot_value oti_bytes_append(ot_state* rt, uint32_t kind, size_t first, size_t count);
 size_t oti_utf8_scalar(const unsigned char* s, size_t p, size_t end);
 /* Whether n bytes are well-formed UTF-8. Accepts U+0000; rejects overlong
  * forms, surrogates, truncated sequences and values beyond U+10FFFF. */

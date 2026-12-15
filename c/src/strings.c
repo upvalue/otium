@@ -3,6 +3,59 @@
 #include <ctype.h>
 #include <string.h>
 
+size_t oti_utf8_next(const char* s, size_t n, size_t p, uint32_t* cp) {
+  unsigned char b = (unsigned char)s[p++];
+  unsigned more = b < 128 ? 0 : b < 224 ? 1 : b < 240 ? 2 : 3;
+  *cp = more ? b & ((1u << (6 - more)) - 1) : b;
+  while (more-- && p < n) *cp = (*cp << 6) | ((unsigned char)s[p++] & 63);
+  return p;
+}
+
+size_t oti_utf8_count(const char* s, size_t n) {
+  size_t count = 0;
+  uint32_t cp;
+  for (size_t p = 0; p < n; count++) p = oti_utf8_next(s, n, p, &cp);
+  return count;
+}
+
+size_t oti_utf8_offset(const char* s, size_t n, size_t index) {
+  size_t p = 0;
+  uint32_t cp;
+  for (; index && p < n; index--) p = oti_utf8_next(s, n, p, &cp);
+  return p;
+}
+
+/* Validate one scalar without reading beyond the requested slice. */
+size_t oti_utf8_scalar(const unsigned char* s, size_t p, size_t end) {
+  unsigned c = s[p];
+  size_t width;
+  if (c < 128) return p + 1;
+  if (c >= 0xc2 && c <= 0xdf) width = 2;
+  else if (c >= 0xe0 && c <= 0xef) width = 3;
+  else if (c >= 0xf0 && c <= 0xf4) width = 4;
+  else return 0;
+  if (width > end - p) return 0;
+  for (size_t j = 1; j < width; j++)
+    if ((s[p + j] & 0xc0) != 0x80) return 0;
+  if ((c == 0xe0 && s[p + 1] < 0xa0) || (c == 0xed && s[p + 1] >= 0xa0) ||
+      (c == 0xf0 && s[p + 1] < 0x90) || (c == 0xf4 && s[p + 1] >= 0x90))
+    return 0;
+  return p + width;
+}
+
+size_t oti_utf8_invalid(const unsigned char* s, size_t start, size_t end) {
+  for (size_t p = start; p < end;) {
+    size_t next = oti_utf8_scalar(s, p, end);
+    if (!next) return p;
+    p = next;
+  }
+  return SIZE_MAX;
+}
+
+bool oti_utf8_valid(const unsigned char* s, size_t n) {
+  return oti_utf8_invalid(s, 0, n) == SIZE_MAX;
+}
+
 size_t oti_utf8_encode(uint32_t cp, char bytes[4]) {
   if (cp < 128) {
     bytes[0] = (char)cp;
@@ -30,14 +83,13 @@ char* oti_strndup(ot_state* rt, const char* s, size_t n) {
 
 ot_value oti_string_get(ot_value string, ot_value key, ot_value fallback) {
   if (!ot_is_int(key) || ot_to_int(key) < 0) return fallback;
-  size_t n, at = 0, index = (size_t)ot_to_int(key);
+  size_t n;
   const char* s = oti_text_bytes(string, &n);
-  for (size_t i = 0; at < n; i++) {
-    uint32_t cp;
-    at = oti_utf8_next(s, n, at, &cp);
-    if (i == index) return ((ot_value)cp << 8) | TAG_CHAR;
-  }
-  return fallback;
+  size_t at = oti_utf8_offset(s, n, (size_t)ot_to_int(key));
+  if (at == n) return fallback;
+  uint32_t cp;
+  oti_utf8_next(s, n, at, &cp);
+  return ((ot_value)cp << 8) | TAG_CHAR;
 }
 
 static char* display(ot_state* rt, size_t first, size_t count, size_t* length) {
@@ -84,11 +136,7 @@ static bool append_buffer(ot_state* rt, ot_value* buffer, const char* bytes, siz
   }
   if (n) memcpy(oti_as_buffer_data(info->data)->bytes + info->length, bytes, n);
   info->length = needed;
-  for (size_t p = 0; p < n;) {
-    uint32_t cp;
-    p = oti_utf8_next(bytes, n, p, &cp);
-    info->characters++;
-  }
+  info->characters += oti_utf8_count(bytes, n);
   return true;
 }
 

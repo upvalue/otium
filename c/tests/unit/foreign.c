@@ -21,7 +21,8 @@ static void open_fixtures(ot_state* rt) {
 }
 
 static ot_state* fixture_runtime(void) {
-  ot_state* rt = new_runtime(128 * 1024, 4096);
+  ot_state* rt = new_core_runtime();
+  eval(rt, "(require otium.ffi)");
   open_fixtures(rt);
   return rt;
 }
@@ -54,13 +55,13 @@ TEST(library_loading_and_binding) {
   check_error(rt, "(otium.ffi/open-library '(\"/missing/ffi/library\"))", "load");
   check_error(rt, "(otium.ffi/bind lib \"absent\" '() 'int #t)", "symbol");
   check_error(rt, "(otium.ffi/bind lib \"fixture_id\" '() 'int 0)", "boolean");
-  check_error(rt, "(otium.ffi/bind lib \"fixture_id\" '() 'int)", "arity");
+  check_error(rt, "(otium.ffi/bind lib \"fixture_id\" '() 'int)", "wrong number of arguments");
   check_error(rt, "(otium.ffi/bind lib \"fixture_id\" '(void) 'int #t)", "void argument");
-  check_error(rt, "(otium.ffi/bind lib \"fixture_id\" '(unknown) 'int #t)", "unsupported scalar");
-  check_error(rt, "(otium.ffi/bind lib \"fixture_id\" '(int . int) 'int #t)", "improper");
+  check_error(rt, "(otium.ffi/bind lib \"fixture_id\" '(unknown) 'int #t)", "unknown scalar type");
+  check_error(rt, "(otium.ffi/bind lib \"fixture_id\" '(int . int) 'int #t)", "expected argument type list");
   check_error(
       rt, "(let ((p (list 'int))) (set-cdr! p p) (otium.ffi/bind lib \"fixture_id\" p 'int #t))",
-      "cyclic");
+      "expected argument type list");
   ot_destroy(rt);
 }
 
@@ -209,8 +210,8 @@ TEST(text_survives_collection_in_small_heap) {
   ot_state* rt = new_runtime(8192, 256);
   char source[2048];
   snprintf(source, sizeof(source),
-           "(def lib (otium.ffi/open-library '(\"%s\"))) "
-           "(def text (otium.ffi/bind lib \"echo_utf8\" '(utf8) 'utf8 #t))",
+           "(def lib (otium.ffi/%%open \"%s\")) "
+           "(def text (otium.ffi/%%bind lib \"echo_utf8\" '(22) 22 #t))",
            FIXTURE);
   eval(rt, source);
   check_printed(rt,
@@ -224,7 +225,7 @@ TEST(text_survives_collection_in_small_heap) {
 TEST(allocation_reports_heap_exhaustion) {
   ot_state* rt = new_runtime(128, 64);
   ot_value result;
-  const char* exhaustion = "(otium.ffi/alloc 'u8 5)";
+  const char* exhaustion = "(otium.ffi/%alloc 5 1)";
   CHECK(!ot_eval(rt, exhaustion, strlen(exhaustion), &result));
   CHECK(strstr(ot_error(rt), "heap exhausted"));
   CHECK(ot_call(rt, "otium.ffi/allocation-count", NULL, 0, &result) && result == ot_int(0));

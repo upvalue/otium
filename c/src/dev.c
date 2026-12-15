@@ -7,7 +7,6 @@
 #include <string.h>
 #include <stdlib.h>
 #ifdef OTIUM_FREESTANDING
-#include <time.h>
 #endif
 
 /* A string argument as a C string, or NULL after recording an error. */
@@ -101,18 +100,6 @@ static ot_value dev_send(ot_state* rt, size_t first, size_t count) {
   return OT_NIL;
 }
 
-static ot_value dev_clock(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "otium.dev/%clock", count, 0, 0)) return 0;
-  return ot_int((intptr_t)ot_dev_clock());
-}
-
-static ot_value dev_now(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "otium.dev/%now", count, 0, 0)) return 0;
-  return ot_int((intptr_t)ot_dev_now());
-}
-
 static ot_value dev_pid(ot_state* rt, size_t first, size_t count) {
   (void)first;
   if (!oti_check_arity(rt, "otium.dev/%pid", count, 0, 0)) return 0;
@@ -125,12 +112,6 @@ static ot_value dev_uid(ot_state* rt, size_t first, size_t count) {
   return ot_int(ot_dev_uid());
 }
 
-static ot_value dev_cwd(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "otium.dev/%cwd", count, 0, 0)) return 0;
-  return dev_string(rt, ot_dev_cwd());
-}
-
 static ot_value dev_private_directory(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%private-directory!", count, 1, 1)) return 0;
   const char* path = dev_path(rt, rt->stack[first]);
@@ -141,14 +122,6 @@ static ot_value dev_realpath(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%realpath", count, 1, 1)) return 0;
   const char* path = dev_path(rt, rt->stack[first]);
   return path ? dev_string(rt, ot_dev_realpath(path)) : 0;
-}
-
-static ot_value dev_mtime(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.dev/%mtime", count, 1, 1)) return 0;
-  const char* path = dev_path(rt, rt->stack[first]);
-  if (!path) return 0;
-  int64_t mtime = ot_dev_mtime(path);
-  return mtime < 0 ? OT_FALSE : ot_int((intptr_t)mtime);
 }
 
 /* Push value onto the list in *list. Both must be rooted by the caller. */
@@ -413,13 +386,6 @@ void ot_dev_send(int client, const char* text) {
   (void)text;
 }
 
-uint64_t ot_dev_clock(void) {
-  struct timespec t;
-  return clock_gettime(CLOCK_MONOTONIC, &t)
-             ? 0
-             : (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
-}
-
 int ot_dev_uid(void) { return 0; }
 
 int ot_dev_private_directory(const char* path) {
@@ -429,21 +395,9 @@ int ot_dev_private_directory(const char* path) {
 
 int ot_dev_pid(void) { return 0; }
 
-const char* ot_dev_cwd(void) { return "/"; }
-
-int64_t ot_dev_now(void) {
-  struct timespec t;
-  return clock_gettime(CLOCK_REALTIME, &t) ? 0 : (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 const char* ot_dev_realpath(const char* path) {
   (void)path;
   return NULL;
-}
-
-int64_t ot_dev_mtime(const char* path) {
-  (void)path;
-  return -1;
 }
 #endif
 
@@ -461,14 +415,10 @@ const oti_builtin_def oti_dev_builtins[] = {
     {B_DEV_NEXT, "otium.dev/%next", dev_next},
     {B_DEV_CLIENT, "otium.dev/%client", dev_client},
     {B_DEV_SEND, "otium.dev/%send", dev_send},
-    {B_DEV_CLOCK, "otium.dev/%clock", dev_clock},
-    {B_DEV_NOW, "otium.dev/%now", dev_now},
     {B_DEV_PID, "otium.dev/%pid", dev_pid},
     {B_DEV_UID, "otium.dev/%uid", dev_uid},
-    {B_DEV_CWD, "otium.dev/%cwd", dev_cwd},
     {B_DEV_PRIVATE_DIRECTORY, "otium.dev/%private-directory!", dev_private_directory},
     {B_DEV_REALPATH, "otium.dev/%realpath", dev_realpath},
-    {B_DEV_MTIME, "otium.dev/%mtime", dev_mtime},
     {B_DEV_NAMESPACE_NAMES, "otium.dev/%namespace-names", dev_namespace_names},
     {B_DEV_NAMESPACE_BINDINGS, "otium.dev/%namespace-bindings", dev_namespace_bindings},
     {0, NULL, NULL},

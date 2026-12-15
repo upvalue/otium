@@ -27,7 +27,7 @@ SCOPES = {
 # Outputs of generate-cli.py, generate-reference.py and generate-diagnostics.py.
 GENERATED = {
     "c/src/options.inc",
-    "c/src/runtime-reference.inc",
+    "lib/otium/reference.ot",
     "c/src/diagnostic-catalog.inc",
     "lib/otium/diagnostics/catalog.ot",
 }

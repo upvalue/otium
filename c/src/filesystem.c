@@ -103,7 +103,11 @@ static ot_value metadata(ot_state* rt, const struct stat* st) {
                                                 : ":other";
       live[1] = oti_intern(rt, K_KEYWORD, type, strlen(type));
     } else if (i == 1) live[1] = ot_int((intptr_t)st->st_size);
-    else live[1] = oti_float(rt, (double)st->st_mtime);
+#ifdef __APPLE__
+    else live[1] = oti_float(rt, (double)st->st_mtimespec.tv_sec + st->st_mtimespec.tv_nsec / 1e9);
+#else
+    else live[1] = oti_float(rt, (double)st->st_mtim.tv_sec + st->st_mtim.tv_nsec / 1e9);
+#endif
     ot_value key = oti_intern(rt, K_KEYWORD, keys[i], strlen(keys[i]));
     ok = live[1] && key && oti_table_set(rt, live[0], key, live[1]);
   }

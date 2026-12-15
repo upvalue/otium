@@ -19,6 +19,14 @@
 
 (def event-limit 100)
 
+(def- (%now)
+  "Milliseconds since the Unix epoch."
+  (exact (floor (* (current-second) 1000))))
+
+(def- (%mtime path)
+  "When path was last modified, in milliseconds since the Unix epoch, or #f when it doesn't exist."
+  (and (file-exists? path) (exact (floor (* ((file-info path) :modified) 1000)))))
+
 (defonce launched (%clock))
 
 (defonce reloaded {})
@@ -99,7 +107,7 @@
 
 (def- (status)
   {:pid (%pid)
-   :cwd (%cwd)
+   :cwd (current-directory)
    :script (process/script-name)
    :arguments (process/arguments)
    :uptime-ms (- (%clock) launched)

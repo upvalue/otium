@@ -56,7 +56,6 @@ def main():
                '-L', str(ROOT/'examples'), '-L', str(ROOT/'tests'), str(application), '--',
                '--app-name', args.app_name, '--app-id', args.app_id,
                '--app-version', args.app_version, '--icon', icon, *options]
-    os.environ.setdefault('OTIUM_FFI_LIBRARY', str(BUILD/'libotium-ffi.dylib'))
     os.chdir(ROOT)
     os.execv(str(host), command)
 

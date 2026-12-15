@@ -2,8 +2,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "runtime-reference.inc"
-
 static const char* type_name(ot_value value) {
   if (value == OT_NIL) return ":nil";
   if (value == OT_EMPTY) return ":null";
@@ -72,48 +70,44 @@ static ot_value reflection_current_ns(ot_state* rt, size_t first, size_t count) 
   return oti_intern(rt, K_SYMBOL, name, strlen(name));
 }
 
-static ot_value reflection_describe(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "describe", count, 1, 1)) return 0;
+/* (%binding-doc name): nil when name isn't bound where it's looked up from,
+ * else a pair of the binding's namespace/name and its docstring or nil.
+ * describe is in lib/otium/core.ot. */
+static ot_value reflection_binding_doc(ot_state* rt, size_t first, size_t count) {
+  if (!oti_check_arity(rt, "%binding-doc", count, 1, 1)) return 0;
   ot_value value = rt->stack[first];
-  if (!oti_kind(value, K_SYMBOL)) {
-    oti_error(rt, "describe expects a symbol");
-    return 0;
-  }
+  if (!oti_kind(value, K_SYMBOL)) return oti_fail(rt, "describe expects a symbol");
   size_t n;
   const char* name = oti_text_bytes(value, &n);
   uint32_t index = oti_lookup_global(rt, name, n);
-  /* Special forms and builtins are documented in lib/catalog/runtime.json. */
-  char key[64];
-  const char* reference = "";
-  if (n < sizeof(key)) {
-    memcpy(key, name, n);
-    key[n] = 0;
-    reference = oti_runtime_documentation(key);
-  }
-  if (index == UINT32_MAX || oti_unbound(oti_global_value(rt, index)))
-    return *reference ? oti_text(rt, K_STRING, reference, strlen(reference)) : OT_NIL;
-  const char* space = rt->namespaces[rt->global_info[index].space];
-  const char* local = rt->global_info[index].name;
-  const char* doc = rt->global_info[index].doc.text;
-  size_t length = rt->global_info[index].doc.length;
-  if (!doc) {
-    doc = *reference ? reference : "no documentation";
-    length = strlen(doc);
-  }
-  size_t prefix = strlen(space) + strlen(local) + 3;
-  if (length > SIZE_MAX - prefix - 1) {
-    oti_error(rt, "documentation too large");
-    return 0;
-  }
-  char* text = malloc(prefix + length + 1);
+  if (index == UINT32_MAX || oti_unbound(oti_global_value(rt, index))) return OT_NIL;
+  const oti_global_info* info = &rt->global_info[index];
+  const char* space = rt->namespaces[info->space];
+  size_t space_length = strlen(space), local_length = strlen(info->name);
+  ot_value live[] = {OT_NIL, OT_NIL};
+  oti_roots roots;
+  oti_roots_push(&rt->heap, &roots, live, 2);
+  char* text = malloc(space_length + 1 + local_length);
   if (!text) {
-    oti_error(rt, "out of host memory");
-    return 0;
+    oti_roots_pop(&rt->heap, &roots);
+    return oti_fail(rt, "out of host memory");
   }
-  snprintf(text, prefix + 1, "%s/%s: ", space, local);
-  memcpy(text + prefix, doc, length);
-  ot_value result = oti_text(rt, K_STRING, text, prefix + length);
+  memcpy(text, space, space_length);
+  text[space_length] = '/';
+  memcpy(text + space_length + 1, info->name, local_length);
+  live[0] = oti_text(rt, K_STRING, text, space_length + 1 + local_length);
   free(text);
+  info = &rt->global_info[index];
+  if (live[0] && info->doc.text) live[1] = oti_text(rt, K_STRING, info->doc.text, info->doc.length);
+  ot_value result = 0;
+  if (live[0] && live[1]) {
+    result = oti_alloc(rt, K_PAIR, 2, 0);
+    if (result) {
+      oti_as_pair(result)->car = live[0];
+      oti_as_pair(result)->cdr = live[1];
+    }
+  }
+  oti_roots_pop(&rt->heap, &roots);
   return result;
 }
 
@@ -123,6 +117,6 @@ const oti_builtin_def oti_reflection_builtins[] = {
     {B_EOF_P, "eof-object?", reflection_eof_object_p},
     {B_BUFFER_P, "buffer?", reflection_buffer_p},
     {B_CURRENT_NS, "current-ns", reflection_current_ns},
-    {B_DESCRIBE, "describe", reflection_describe},
+    {B_BINDING_DOC, "%binding-doc", reflection_binding_doc},
     {0, NULL, NULL},
 };

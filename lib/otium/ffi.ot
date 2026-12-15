@@ -60,7 +60,7 @@
   (find-index (fn (s) (eq? s name)) %scalars))
 
 ;; Type codes shared with the runtime: scalars by position in %scalars, then
-;; layout kinds. They match native/ffi/native.h.
+;; layout kinds. They match oti_foreign_scalars in c/src/foreign_types.c.
 (def- KIND_VOID (%scalar-id 'void))
 
 (def- KIND_UTF8 (%scalar-id 'utf8))
@@ -71,8 +71,7 @@
 
 (def- KIND_ARRAY (+ KIND_STRUCT 2))
 
-;; Scalar descriptions by name, built on first use so that requiring this
-;; module doesn't load the native helper.
+;; Scalar descriptions by name, built on first use.
 (def- %scalar-descriptions nil)
 
 (def- (%scalar-description t)
@@ -206,8 +205,8 @@
 (def- (%call-type t result?)
   (let ((d (%describe t "bind")))
     (cond
-      ((or (= (car d) KIND_ARRAY) (and (not result?) (= (car d) KIND_VOID)))
-       (%fail "bind" "signature" "invalid call type"))
+      ((and (not result?) (= (car d) KIND_VOID)) (%fail "bind" "signature" "void argument"))
+      ((= (car d) KIND_ARRAY) (%fail "bind" "signature" "invalid call type"))
       ((< (car d) KIND_STRUCT) (car d))
       (else d))))
 

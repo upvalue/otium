@@ -12,7 +12,6 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #define LIMIT (4u * 1024u * 1024u)
 
@@ -49,36 +48,9 @@ int ot_dev_private_directory(const char* path) {
 
 int ot_dev_pid(void) { return (int)getpid(); }
 
-const char* ot_dev_cwd(void) {
-  static char path[4096];
-  return getcwd(path, sizeof path) ? path : "";
-}
-
 const char* ot_dev_realpath(const char* path) {
   static char resolved[PATH_MAX];
   return realpath(path, resolved) ? resolved : path;
-}
-
-int64_t ot_dev_now(void) {
-  struct timespec now;
-  clock_gettime(CLOCK_REALTIME, &now);
-  return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-}
-
-int64_t ot_dev_mtime(const char* path) {
-  struct stat st;
-  if (stat(path, &st) != 0) return -1;
-#ifdef __APPLE__
-  return (int64_t)st.st_mtime * 1000 + st.st_mtimensec / 1000000;
-#else
-  return (int64_t)st.st_mtim.tv_sec * 1000 + st.st_mtim.tv_nsec / 1000000;
-#endif
-}
-
-uint64_t ot_dev_clock(void) {
-  struct timespec now;
-  clock_gettime(CLOCK_MONOTONIC, &now);
-  return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
 static int nonblock(int fd) {

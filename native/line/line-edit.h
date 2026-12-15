@@ -13,8 +13,4 @@ void ot_line_set_service(void (*service)(void*), void* userdata);
 int ot_line_interrupted(void);
 void ot_line_close(void);
 
-/* Copy a read-only snapshot of visible bindings before reading a prompt. */
-void ot_line_bindings_clear(void);
-void ot_line_binding(const char* name, const char* documentation);
-
 #endif

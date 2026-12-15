@@ -41,122 +41,14 @@ void ot_line_set_service(void (*service)(void*), void* userdata) {
   bestlineUserIO(service_read, NULL, service_poll);
 }
 
-typedef struct binding {
-  char* name;
-  char* documentation;
-} binding;
-
-static binding* bindings;
-static size_t binding_count;
-static size_t binding_capacity;
-
-void ot_line_bindings_clear(void) {
-  for (size_t i = 0; i < binding_count; ++i) {
-    free(bindings[i].name);
-    free(bindings[i].documentation);
-  }
-  binding_count = 0;
-}
-
-void ot_line_binding(const char* name, const char* documentation) {
-  for (size_t i = 0; i < binding_count; ++i)
-    if (strcmp(bindings[i].name, name) == 0) return;
-  if (binding_count == binding_capacity) {
-    size_t capacity = binding_capacity ? binding_capacity * 2 : 128;
-    binding* grown = realloc(bindings, capacity * sizeof(*grown));
-    if (!grown) return;
-    bindings = grown;
-    binding_capacity = capacity;
-  }
-  char* copied_name = strdup(name);
-  char* copied_doc = strdup(documentation ? documentation : "");
-  if (!copied_name || !copied_doc) {
-    free(copied_name);
-    free(copied_doc);
-    return;
-  }
-  bindings[binding_count++] = (binding){copied_name, copied_doc};
-}
-
-static int compare_bindings(const void* a, const void* b) {
-  return strcmp(((const binding*)a)->name, ((const binding*)b)->name);
-}
-
-static int token_boundary(unsigned char c) {
-  return isspace(c) || strchr("()[]{}\"'`,;", c) != NULL;
-}
-
-static void complete(const char* input, int position, bestlineCompletions* results) {
-  if (position < 0 || (size_t)position > strlen(input)) return;
-  /* Do not turn string contents or line comments into binding names. */
-  int quoted = 0, escaped = 0, comment = 0;
-  for (int i = 0; i < position; ++i) {
-    char c = input[i];
-    if (comment) {
-      if (c == '\n') comment = 0;
-      continue;
-    }
-    if (escaped) {
-      escaped = 0;
-      continue;
-    }
-    if (quoted && c == '\\') {
-      escaped = 1;
-      continue;
-    }
-    if (c == '\"') quoted = !quoted;
-    if (!quoted && c == ';') comment = 1;
-  }
-  if (quoted || comment) return;
-  size_t start = (size_t)position;
-  while (start && !token_boundary((unsigned char)input[start - 1])) --start;
-  if (start == 1 && input[0] == ',') start = 0;
-  size_t prefix = (size_t)position - start;
-  if (!prefix) return;
-  size_t end = (size_t)position;
-  if (input[end] && !token_boundary((unsigned char)input[end])) return;
-  for (size_t i = 0; i < binding_count; ++i) {
-    const char* name = bindings[i].name;
-    if (strncmp(name, input + start, prefix) != 0) continue;
-    size_t length = start + strlen(name) + strlen(input + end) + 1;
-    char* candidate = malloc(length);
-    if (!candidate) return;
-    memcpy(candidate, input, start);
-    strcpy(candidate + start, name);
-    strcat(candidate, input + end);
-    bestlineAddCompletion(results, candidate);
-    free(candidate);
-  }
-}
-
+/* ,help prints the editing keys. */
 static int help_command(const char* input) {
   while (isspace((unsigned char)*input)) ++input;
-  if (strncmp(input, ",help", 5) || (input[5] && !isspace((unsigned char)input[5]))) return 0;
-  input += 5;
-  while (isspace((unsigned char)*input)) ++input;
-  size_t length = strlen(input);
-  while (length && isspace((unsigned char)input[length - 1])) --length;
-  if (!length) {
-    puts("Tab completes visible names; repeated Tab cycles matches.\n"
-         ",help NAME shows documentation; ,help PREFIX lists names.\n"
-         "Ctrl-R searches history; Ctrl-X Ctrl-E opens $VISUAL/$EDITOR.\n"
-         "Ctrl-C cancels input; Ctrl-D on an empty line exits.");
-    return 1;
-  }
-  for (size_t i = 0; i < binding_count; ++i) {
-    const binding* entry = bindings + i;
-    if (strlen(entry->name) != length || strncmp(entry->name, input, length)) continue;
-    const char* doc = entry->documentation;
-    printf("%s: %s\n", entry->name, *doc ? doc : "No documentation recorded.");
-    return 1;
-  }
-  size_t matches = 0;
-  for (size_t i = 0; i < binding_count; ++i)
-    if (!strncmp(bindings[i].name, input, length)) {
-      puts(bindings[i].name);
-      ++matches;
-    }
-  if (!matches) printf("No binding or help topic named %.*s.\n", (int)length, input);
+  if (strncmp(input, ",help", 5)) return 0;
+  for (input += 5; isspace((unsigned char)*input); ++input) {}
+  if (*input) return 0;
+  puts("Ctrl-R searches history; Ctrl-X Ctrl-E opens $VISUAL/$EDITOR.\n"
+       "Ctrl-C cancels input; Ctrl-D on an empty line exits.");
   return 1;
 }
 
@@ -249,10 +141,6 @@ const char* ot_line_read(const char* prompt) {
   free(line);
   line = NULL;
   bestlineSetEditorCallback(edit_file);
-  bestlineSetCompletionCallback(complete);
-  ot_line_binding(",help",
-                  ",help NAME shows binding documentation; ,help PREFIX lists matching names.");
-  qsort(bindings, binding_count, sizeof(*bindings), compare_bindings);
   struct sigaction action = {0}, previous;
   action.sa_handler = reading_interrupt;
   sigemptyset(&action.sa_mask);
@@ -275,8 +163,4 @@ void ot_line_close(void) {
   free(line);
   line = NULL;
   bestlineHistoryFree();
-  ot_line_bindings_clear();
-  free(bindings);
-  bindings = NULL;
-  binding_capacity = 0;
 }

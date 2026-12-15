@@ -10,18 +10,24 @@ parser.add_argument('--check', action='store_true')
 args = parser.parse_args()
 entries = json.loads((ROOT / 'lib/catalog/runtime.json').read_text())
 
-def quote(text):
-    return json.dumps(text, ensure_ascii=False)
 
-c = ['/* Generated from lib/catalog/runtime.json. */',
-     'static const char* oti_runtime_documentation(const char* name) {',
-     '  static const struct { const char* name; const char* text; } entries[] = {']
-c += ['    {' + quote(name) + ', ' + quote(text) + '},' for name, text in entries.items()]
-c += ['  };', '  for (size_t i = 0; i < sizeof(entries) / sizeof(*entries); ++i)',
-      '    if (!strcmp(name, entries[i].name)) return entries[i].text;', '  return "";', '}','']
-name = 'c/src/runtime-reference.inc'
+def otium_string(text):
+    escaped = (text.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+               .replace('\t', '\\t'))
+    return f'"{escaped}"'
+
+
+ot = [';; Generated from lib/catalog/runtime.json by tools/generate-reference.py.',
+      '(ns otium.reference)', '',
+      '(def entries', '  "Reference text for builtins and special forms, by name."']
+for index, (name, text) in enumerate(entries.items()):
+    prefix = '  {' if index == 0 else '   '
+    ot.append(f'{prefix}{otium_string(name)} {otium_string(text)}')
+ot[-1] += '})'
+ot.append('')
+name = 'lib/otium/reference.ot'
 path = ROOT / name
-text = '\n'.join(c)
+text = '\n'.join(ot)
 if args.check:
     assert path.read_text() == text, f'Regenerate {name}: python3 tools/generate-reference.py'
 else:

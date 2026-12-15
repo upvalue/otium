@@ -35,23 +35,6 @@ const oti_scalar oti_foreign_scalars[AGGREGATE] = {
 #undef SIGNED
 #undef UNSIGNED
 
-int oti_foreign_scalar(ot_state* rt, ot_value name, bool memory) {
-  if (oti_kind(name, K_SYMBOL)) {
-    size_t length;
-    const char* s = oti_text_bytes(name, &length);
-    for (size_t i = 0; i < sizeof(oti_foreign_scalars) / sizeof(oti_foreign_scalars[0]); i++)
-      if (strlen(oti_foreign_scalars[i].name) == length &&
-          !memcmp(oti_foreign_scalars[i].name, s, length)) {
-        if (memory &&
-            (oti_foreign_scalars[i].kind == T_VOID || oti_foreign_scalars[i].kind == T_UTF8))
-          break;
-        return (int)i;
-      }
-  }
-  oti_ffi_errorf(rt, "type", "unsupported scalar type");
-  return -1;
-}
-
 bool oti_foreign_list_length(ot_state* rt, ot_value list, size_t limit, size_t* count) {
   *count = 0;
   while (oti_kind(list, K_PAIR) && *count < limit) {
@@ -371,15 +354,15 @@ static bool same_abi_type(const ffi_type* a, const ffi_type* b) {
   return !a->elements[i] && !b->elements[i];
 }
 
-static bool call_type(ot_state* rt, oti_signature* s, ot_value v, bool codes, unsigned* id,
+static bool call_type(ot_state* rt, oti_signature* s, ot_value v, unsigned* id,
                       ffi_type** abi) {
-  if (codes && oti_kind(v, K_PAIR)) {
+  if (oti_kind(v, K_PAIR)) {
     size_t budget = 65536;
     *id = AGGREGATE;
     *abi = aggregate_type(rt, s, v, 0, &budget);
     return *abi != NULL;
   }
-  int type = codes ? oti_foreign_scalar_code(rt, v, false) : oti_foreign_scalar(rt, v, false);
+  int type = oti_foreign_scalar_code(rt, v, false);
   if (type < 0) return false;
   *id = (unsigned)type;
   *abi = abi_type(*id);
@@ -387,13 +370,13 @@ static bool call_type(ot_state* rt, oti_signature* s, ot_value v, bool codes, un
 }
 
 oti_signature* oti_foreign_signature(ot_state* rt, oti_signature** cache, ot_value arguments,
-                                     ot_value result, bool codes) {
+                                     ot_value result) {
   oti_signature wanted = {0};
   if (!oti_foreign_list_length(rt, arguments, MAX_ARGUMENTS, &wanted.count)) return 0;
-  bool valid = call_type(rt, &wanted, result, codes, &wanted.result, &wanted.result_type);
+  bool valid = call_type(rt, &wanted, result, &wanted.result, &wanted.result_type);
   ot_value list = arguments;
   for (size_t i = 0; valid && i < wanted.count; i++, list = oti_cdr(list)) {
-    valid = call_type(rt, &wanted, oti_car(list), codes, &wanted.arguments[i],
+    valid = call_type(rt, &wanted, oti_car(list), &wanted.arguments[i],
                       &wanted.argument_types[i]);
     if (valid && wanted.arguments[i] == 0) valid = oti_ffi_errorf(rt, "signature", "void argument");
   }

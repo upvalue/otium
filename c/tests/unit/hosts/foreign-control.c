@@ -17,19 +17,17 @@ int main(int argc, char** argv) {
   const char* mode = argv[1];
   ot_state* rt = new_runtime(128 * 1024, 4096);
   char source[2048];
-  snprintf(source, sizeof(source),
-           "(def lib (otium.ffi/open-library '(\"/missing/ffi/library\" \"%s\"))) "
-           "(def other (otium.ffi/open-library '(\"%s\"))) "
-           "(def extra (otium.ffi/open-library '(\"%s\")))",
-           TEST_SHARED_LIBRARY("ffi-fixture-17"), TEST_SHARED_LIBRARY("ffi-fixture-29"),
-           TEST_SHARED_LIBRARY("c/ffi-extra"));
+  /* No core, so the % builtins under otium.ffi, which take type codes:
+   * positions in otium.ffi's %scalars (void 0, int 12, callback-pointer 21). */
+  snprintf(source, sizeof(source), "(def lib (otium.ffi/%%open \"%s\"))",
+           TEST_SHARED_LIBRARY("ffi-fixture-17"));
   eval(rt, source);
   ot_gc_stress(rt, true);
   if (!strcmp(mode, "exit")) {
     CHECK(ot_load_core(rt, TEST_LIBRARY_DIR));
     eval(rt, "(def cleaned 0)");
     const char* program =
-        "(defer ((otium.ffi/bind lib \"call_n\" '(callback-pointer int) 'int #t)"
+        "(defer ((otium.ffi/%bind lib \"call_n\" '(21 12) 12 #t)"
         " (otium.ffi/%callback '(12) 12 (fn (x) (exit 3))) 2) (set! cleaned (+ cleaned 1)))";
     ot_value result;
     CHECK(!ot_eval(rt, program, strlen(program), &result));
@@ -41,7 +39,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (!strcmp(mode, "thread")) {
-    eval(rt, "((otium.ffi/bind lib \"call_on_thread\" '(callback-pointer) 'void #t)"
+    eval(rt, "((otium.ffi/%bind lib \"call_on_thread\" '(21) 0 #t)"
              " (otium.ffi/%callback '() 0 (fn () nil)))");
     abort();
   }
@@ -49,7 +47,7 @@ int main(int argc, char** argv) {
     fprintf(stderr, "unknown mode: %s\n", mode);
     return 2;
   }
-  eval(rt, "((otium.ffi/bind lib \"store_callback\" '(callback-pointer) 'void #t)"
+  eval(rt, "((otium.ffi/%bind lib \"store_callback\" '(21) 0 #t)"
            " (otium.ffi/%callback '(12) 12 (fn (x) x)))");
   void* library = dlopen(TEST_SHARED_LIBRARY("ffi-fixture-17"), RTLD_NOW | RTLD_LOCAL);
   CHECK(library);

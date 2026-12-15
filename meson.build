@@ -35,8 +35,6 @@ line = both_libraries('otium-line', 'native/line/line-edit.c',
 dev = both_libraries('otium-dev', 'native/dev/transport.c',
   link_whole: utf8, override_options: native_options)
 
-ffi_native = both_libraries('otium-ffi', 'native/ffi/native.c',
-  link_whole: utf8, dependencies: dl, override_options: native_options)
 # Two copies of the FFI test fixture, told apart by fixture_id().
 ffi_fixtures = []
 foreach identity : ['17', '29']
@@ -186,13 +184,13 @@ if ui
 endif
 
 features = ['ffi', 'c-host']
-needed = {'': [otium], 'ffi': [ffi_native] + ffi_fixtures,
+needed = {'': [otium], 'ffi': ffi_fixtures,
   'c-host': [foreign_control, ffi_extra, extension_demo, otium_amalgamation] + ffi_fixtures}
 if ui
   # Display tests share the window server and the build's ui-test-artifacts/, so
   # they're registered as not parallel.
   features += 'ui'
-  needed += {'ui': [ffi_native, ui_library, ui_events, ui_text_reference, sdl_fixture]}
+  needed += {'ui': [ui_library, ui_events, ui_text_reference, sdl_fixture]}
 endif
 listing = run_command(python, harness, '--list', ','.join(features), check: true,
   env: test_env).stdout().strip().split('\n')

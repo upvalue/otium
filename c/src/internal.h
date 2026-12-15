@@ -112,18 +112,11 @@ enum {
   B_SET_CAR,
   B_SET_CDR,
   B_ERROR,
-  B_FFI_OPEN,
-  B_FFI_BIND,
   B_FFI_HAS_SYMBOL,
   B_FFI_POINTER,
   B_FFI_NULL,
   B_FFI_POINTER_EQ,
-  B_FFI_ALLOC,
   B_FFI_FREE,
-  B_FFI_REF,
-  B_FFI_SET,
-  B_FFI_SIZEOF,
-  B_FFI_ALIGNOF,
   B_FFI_VIEW,
   B_FFI_ALLOC_UTF8,
   B_FFI_READ_UTF8,
@@ -271,7 +264,7 @@ enum {
   B_EOF_P,
   B_BUFFER_P,
   B_CURRENT_NS,
-  B_DESCRIBE,
+  B_BINDING_DOC,
   B_SIGNAL,
   B_BYTES,
   B_BYTES_P,
@@ -357,14 +350,10 @@ enum {
   B_DEV_NEXT,
   B_DEV_CLIENT,
   B_DEV_SEND,
-  B_DEV_CLOCK,
-  B_DEV_NOW,
   B_DEV_PID,
   B_DEV_UID,
-  B_DEV_CWD,
   B_DEV_PRIVATE_DIRECTORY,
   B_DEV_REALPATH,
-  B_DEV_MTIME,
   B_DEV_NAMESPACE_NAMES,
   B_DEV_NAMESPACE_BINDINGS,
   B_DEV_EVAL_IN,
@@ -918,9 +907,6 @@ struct ot_state {
 #define OTI_SOURCE_LIMIT ((size_t)16 * 1024 * 1024)
 
 void oti_free_function(oti_function* fn);
-/* Print function id and the functions it creates, as a listing. */
-void oti_disassemble(ot_state* rt, uint32_t id, FILE* out);
-const char* oti_opcode_name(unsigned op);
 /* Read a whole source file. The result is NUL-terminated and owned by the
  * caller; what names the file in error messages. When the file can't be
  * opened, returns NULL with *open_error set and no error recorded. Builds

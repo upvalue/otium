@@ -593,6 +593,27 @@ Includes runtime builtins, special forms, and the Otium prelude."
   "(type-pred type)\nBuild a predicate for conditions of type or its registered subtypes."
   (fn (c) (condition-of-type? c t)))
 
+;; --- documentation ----------------------------------------------------------
+
+;; Reference text for builtins and special forms, from otium.reference, which is
+;; loaded on first use. An empty table when it can't be loaded.
+(def- %reference {})
+
+(def- (reference-text name)
+  (unless (%reference :entries)
+    (put! %reference :entries (try (begin
+                                     (eval '(require otium.reference))
+                                     (eval 'otium.reference/entries))
+                                (catch (error? _) {}))))
+  (get (%reference :entries) (symbol->string name)))
+
+(def (describe name)
+  "(describe 'name)\nReturn namespace/name: docstring for a binding, a no-documentation placeholder for an undocumented binding, or nil for an unknown name. Runtime forms return their shared reference text."
+  (let ((found (%binding-doc name)))
+    (if found
+        (str (car found) ": " (or (cdr found) (reference-text name) "no documentation"))
+        (reference-text name))))
+
 ;; --- pattern matching (specs/match.md) -------------------------------------
 
 ;; A clause compiles to one `and` of tests, so a failing test falls through to

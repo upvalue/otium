@@ -38,7 +38,7 @@ def load():
 def available():
     """Features this checkout can run, for runs that don't come from meson."""
     features = set()
-    if harness.library('libotium-ffi').exists():
+    if harness.library('ffi-fixture-17').exists():
         features.add('ffi')
         if harness.library('libotium-ui').exists():
             features.add('ui')

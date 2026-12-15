@@ -38,6 +38,12 @@ size_t oti_utf8_scalar(const unsigned char* s, size_t p, size_t end) {
   return p + width;
 }
 
+bool oti_utf8_valid(const unsigned char* s, size_t n) {
+  for (size_t p = 0; p < n;)
+    if (!(p = oti_utf8_scalar(s, p, n))) return false;
+  return true;
+}
+
 /* The bytevector first argument, after checking the arity. */
 static bool bytes_target(ot_state* rt, const char* who, size_t first, size_t count, size_t min,
                          size_t max) {

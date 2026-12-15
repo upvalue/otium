@@ -161,36 +161,6 @@ static const char* c_string(ot_state* rt, ot_value value) {
   return s;
 }
 
-static bool utf8(const unsigned char* s, size_t n) {
-  for (size_t i = 0; i < n;) {
-    unsigned char c = s[i++];
-    if (c < 0x80) continue;
-    unsigned more, minimum;
-    uint32_t code;
-    if (c >= 0xc2 && c <= 0xdf) {
-      more = 1;
-      minimum = 0x80;
-      code = c & 31;
-    } else if (c >= 0xe0 && c <= 0xef) {
-      more = 2;
-      minimum = 0x800;
-      code = c & 15;
-    } else if (c >= 0xf0 && c <= 0xf4) {
-      more = 3;
-      minimum = 0x10000;
-      code = c & 7;
-    } else return false;
-    if (more > n - i) return false;
-    while (more--) {
-      c = s[i++];
-      if ((c & 0xc0) != 0x80) return false;
-      code = (code << 6) | (c & 63);
-    }
-    if (code < minimum || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return false;
-  }
-  return true;
-}
-
 static bool pointer(ot_state* rt, ot_value value, oti_pointer* out) {
   *out = (oti_pointer){0};
   if (!oti_kind(value, K_POINTER)) return oti_ffi_errorf(rt, "type", "expected pointer");
@@ -528,7 +498,8 @@ static ot_value from_foreign(ot_state* rt, const oti_scalar* type, oti_foreign_s
     case T_UTF8: {
       if (!value.pointer) return rt->constants[rt->foreign->null_constant];
       size_t n = strlen(value.pointer);
-      if (!utf8(value.pointer, n)) return ffi_failure(rt, "encoding", "invalid UTF-8 result");
+      if (!oti_utf8_valid(value.pointer, n))
+        return ffi_failure(rt, "encoding", "invalid UTF-8 result");
       return oti_text(rt, K_STRING, value.pointer, n);
     }
   }
@@ -1187,7 +1158,7 @@ static ot_value foreign_read_bytes(ot_state* rt, size_t first, size_t count, boo
   argument_context(rt, 0, "pointer");
   if (!access_memory(rt, src, 0, bytes, 1)) return 0;
   if (text) {
-    if (!utf8((const unsigned char*)src.address, bytes))
+    if (!oti_utf8_valid((const unsigned char*)src.address, bytes))
       return ffi_failure(rt, "encoding", "invalid UTF-8");
     return oti_text(rt, K_STRING, (const char*)src.address, bytes);
   }
@@ -1368,7 +1339,7 @@ static ot_value foreign_read_utf8(ot_state* rt, size_t first, size_t count) {
   const char* s = (const char*)p.address;
   const char* end = memchr(s, 0, limit);
   if (!end) return ffi_failure(rt, "bounds", "missing string terminator");
-  if (!utf8((const unsigned char*)s, (size_t)(end - s)))
+  if (!oti_utf8_valid((const unsigned char*)s, (size_t)(end - s)))
     return ffi_failure(rt, "encoding", "invalid UTF-8");
   return oti_text(rt, K_STRING, s, (size_t)(end - s));
 }

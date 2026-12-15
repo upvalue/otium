@@ -1,13 +1,9 @@
 /* Primitives for the development server in otium.dev. The socket transport
- * is native/dev/transport.c; lib/otium/dev.ot handles the protocol and
+ * is dev_transport.c; lib/otium/dev.ot handles the protocol and
  * c/src/dev.ot adapts these to the names it uses. */
 #include "internal.h"
-/* Angle brackets keep the transport out of the amalgamation. */
-#include <dev/transport.h>
 #include <string.h>
 #include <stdlib.h>
-#ifdef OTIUM_FREESTANDING
-#endif
 
 /* A string argument as a C string, or NULL after recording an error. */
 static const char* dev_path(ot_state* rt, ot_value v) {
@@ -36,13 +32,13 @@ static ot_value dev_integer(ot_state* rt, const char* who, size_t first, size_t 
 static ot_value dev_open(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%open", count, 1, 1)) return 0;
   const char* path = dev_path(rt, rt->stack[first]);
-  return path ? ot_bool(ot_dev_open(path) == 0) : 0;
+  return path ? ot_bool(oti_dev_open(path) == 0) : 0;
 }
 
 static ot_value dev_close(ot_state* rt, size_t first, size_t count) {
   (void)first;
   if (!oti_check_arity(rt, "otium.dev/%close", count, 0, 0)) return 0;
-  ot_dev_close();
+  oti_dev_close();
   return OT_NIL;
 }
 
@@ -53,16 +49,16 @@ static ot_value dev_poll(ot_state* rt, size_t first, size_t count) {
     oti_error(rt, "poll timeout out of range");
     return 0;
   }
-  return ot_int(ot_dev_poll((int)timeout));
+  return ot_int(oti_dev_poll((int)timeout));
 }
 
 static ot_value dev_fds(ot_state* rt, size_t first, size_t count) {
   (void)first;
   if (!oti_check_arity(rt, "otium.dev/%transport-fds", count, 0, 0)) return 0;
-  size_t n = ot_dev_fds(NULL, 0), base = rt->sp;
+  size_t n = oti_dev_fds(NULL, 0), base = rt->sp;
   int* pairs = n ? malloc(n * sizeof(int)) : NULL;
   if (n && !pairs) return oti_fail(rt, "out of host memory");
-  ot_dev_fds(pairs, n);
+  oti_dev_fds(pairs, n);
   if (!oti_stack(rt, base + n)) {
     free(pairs);
     return 0;
@@ -78,14 +74,14 @@ static ot_value dev_fds(ot_state* rt, size_t first, size_t count) {
 static ot_value dev_next(ot_state* rt, size_t first, size_t count) {
   (void)first;
   if (!oti_check_arity(rt, "otium.dev/%next", count, 0, 0)) return 0;
-  const char* text = ot_dev_next();
+  const char* text = oti_dev_next();
   return text ? dev_string(rt, text) : OT_FALSE;
 }
 
 static ot_value dev_client(ot_state* rt, size_t first, size_t count) {
   (void)first;
   if (!oti_check_arity(rt, "otium.dev/%client", count, 0, 0)) return 0;
-  return ot_int(ot_dev_client());
+  return ot_int(oti_dev_client());
 }
 
 static ot_value dev_send(ot_state* rt, size_t first, size_t count) {
@@ -96,32 +92,32 @@ static ot_value dev_send(ot_state* rt, size_t first, size_t count) {
   }
   const char* text = dev_path(rt, rt->stack[first + 1]);
   if (!text) return 0;
-  ot_dev_send((int)ot_to_int(rt->stack[first]), text);
+  oti_dev_send((int)ot_to_int(rt->stack[first]), text);
   return OT_NIL;
 }
 
 static ot_value dev_pid(ot_state* rt, size_t first, size_t count) {
   (void)first;
   if (!oti_check_arity(rt, "otium.dev/%pid", count, 0, 0)) return 0;
-  return ot_int(ot_dev_pid());
+  return ot_int(oti_dev_pid());
 }
 
 static ot_value dev_uid(ot_state* rt, size_t first, size_t count) {
   (void)first;
   if (!oti_check_arity(rt, "otium.dev/%uid", count, 0, 0)) return 0;
-  return ot_int(ot_dev_uid());
+  return ot_int(oti_dev_uid());
 }
 
 static ot_value dev_private_directory(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%private-directory!", count, 1, 1)) return 0;
   const char* path = dev_path(rt, rt->stack[first]);
-  return path ? ot_bool(ot_dev_private_directory(path)) : 0;
+  return path ? ot_bool(oti_dev_private_directory(path)) : 0;
 }
 
 static ot_value dev_realpath(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "otium.dev/%realpath", count, 1, 1)) return 0;
   const char* path = dev_path(rt, rt->stack[first]);
-  return path ? dev_string(rt, ot_dev_realpath(path)) : 0;
+  return path ? dev_string(rt, oti_dev_realpath(path)) : 0;
 }
 
 /* Push value onto the list in *list. Both must be rooted by the caller. */
@@ -355,51 +351,6 @@ static ot_value dev_set_param_default(ot_state* rt, size_t first, size_t count) 
   oti_as_param(rt->stack[first])->value = rt->stack[first + 1];
   return OT_NIL;
 }
-
-#ifdef OTIUM_FREESTANDING
-/* Without an operating system there is no socket or file system: the server
- * can't listen, and the rest answer as for a process with nothing to report. */
-int ot_dev_open(const char* path) {
-  (void)path;
-  return -1;
-}
-
-void ot_dev_close(void) {}
-
-size_t ot_dev_fds(int* pairs, size_t capacity) {
-  (void)pairs;
-  (void)capacity;
-  return 0;
-}
-
-int ot_dev_poll(int timeout) {
-  (void)timeout;
-  return 0;
-}
-
-const char* ot_dev_next(void) { return NULL; }
-
-int ot_dev_client(void) { return -1; }
-
-void ot_dev_send(int client, const char* text) {
-  (void)client;
-  (void)text;
-}
-
-int ot_dev_uid(void) { return 0; }
-
-int ot_dev_private_directory(const char* path) {
-  (void)path;
-  return 0;
-}
-
-int ot_dev_pid(void) { return 0; }
-
-const char* ot_dev_realpath(const char* path) {
-  (void)path;
-  return NULL;
-}
-#endif
 
 const oti_builtin_def oti_dev_builtins[] = {
     {B_DEV_CATALOG, "otium.dev/%catalog", dev_catalog},

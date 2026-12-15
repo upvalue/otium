@@ -58,11 +58,10 @@ if native_enabled
 endif
 
 # Position-independent code costs a few percent in the VM, and the runtime is
-# only linked statically. The development server's socket transport lives in
-# native/dev.
+# only linked statically.
 # Native code: native.c, and sljit built with its own conventions.
 native_sources = []
-runtime_link = [dev.get_static_lib()]
+runtime_link = []
 sljit_include = include_directories('../native/vendor/sljit')
 if native_enabled
   native_sources = files('src/native.c', 'src/fasl.c')
@@ -84,7 +83,7 @@ amalgamation = custom_target('amalgamation',
   depend_files: files('include/otium.h', 'src/main.c', 'src/options.inc') + runtime_headers)
 otium_amalgamation = executable('otium-amalgamation', amalgamation[0], amalgamation[2],
   c_args: amalgamation_args, include_directories: native_include,
-  link_with: [dev.get_static_lib(), line.get_static_lib()], dependencies: runtime_deps,
+  link_with: line.get_static_lib(), dependencies: runtime_deps,
   override_options: runtime_options, build_by_default: false)
 
 # Each tests/unit/NAME.c is one suite, and all of them link into one runner.

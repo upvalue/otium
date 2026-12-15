@@ -1253,6 +1253,30 @@ void oti_restore_cleanups(ot_state* rt, size_t count);
 ot_value oti_io_error(ot_state* rt, const char* reason);
 ot_value oti_bytes_new(ot_state* rt, size_t n);
 size_t oti_utf8_scalar(const unsigned char* s, size_t p, size_t end);
+/* Whether n bytes are well-formed UTF-8. Accepts U+0000; rejects overlong
+ * forms, surrogates, truncated sequences and values beyond U+10FFFF. */
+bool oti_utf8_valid(const unsigned char* s, size_t n);
+
+/* The development server's transport, in dev_transport.c: one process-wide
+ * server on the interpreter thread. open borrows path and returns 0 or -1.
+ * close removes the socket only if its inode still matches, and may be
+ * repeated. poll waits at most timeout milliseconds (-1 for ever) and returns
+ * whether a request is queued; bad frames disconnect their client. fds writes
+ * fd/event pairs (1 read, 2 write) and returns the slots needed. next returns
+ * a borrowed request valid until the next call or close, or NULL; client is
+ * the ID of its sender. send copies text; client 0 broadcasts. realpath
+ * returns static storage, or path on failure. */
+int oti_dev_open(const char* path);
+void oti_dev_close(void);
+int oti_dev_poll(int timeout);
+size_t oti_dev_fds(int* pairs, size_t capacity);
+const char* oti_dev_next(void);
+int oti_dev_client(void);
+void oti_dev_send(int client, const char* text);
+int oti_dev_uid(void);
+int oti_dev_private_directory(const char* path);
+int oti_dev_pid(void);
+const char* oti_dev_realpath(const char* path);
 void oti_port_repr(FILE* out, ot_value port);
 void oti_foreign_repr(FILE* out, ot_value v);
 ot_value oti_thread_name(ot_value thread);

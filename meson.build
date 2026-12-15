@@ -22,18 +22,12 @@ native_include = include_directories('native')
 # follow their libraries' conventions.
 native_options = ['warning_level=2']
 
-utf8 = static_library('otium-utf8', 'native/utf8/utf8.c',
-  pic: true, override_options: native_options)
-
 bestline = static_library('bestline', 'native/vendor/bestline/bestline.c',
   pic: true, override_options: ['warning_level=0', 'werror=false'])
 
 line = both_libraries('otium-line', 'native/line/line-edit.c',
   include_directories: include_directories('native/vendor/bestline'),
   link_whole: bestline, override_options: native_options)
-
-dev = both_libraries('otium-dev', 'native/dev/transport.c',
-  link_whole: utf8, override_options: native_options)
 
 # Two copies of the FFI test fixture, told apart by fixture_id().
 ffi_fixtures = []
@@ -43,10 +37,6 @@ foreach identity : ['17', '29']
     name_prefix: '', name_suffix: extension,
     build_by_default: false, override_options: native_options + ['c_std=c11'])
 endforeach
-
-utf8_checks = executable('otium-utf8-checks', 'tests/native/utf8.c',
-  include_directories: include_directories('native/utf8'),
-  link_with: utf8, override_options: native_options)
 
 python = find_program('python3')
 subdir('c')
@@ -178,7 +168,6 @@ test_kwargs = {'workdir': source_root, 'env': test_env}
 # Compiled checks.
 test('unit', unit_tests, suite: 'c', timeout: 300,
   depends: ffi_fixtures + ffi_extra, kwargs: test_kwargs)
-test('utf8', utf8_checks, suite: 'native', kwargs: test_kwargs)
 if ui
   test('ui caret', ui_caret_checks, suite: 'native', kwargs: test_kwargs)
 endif

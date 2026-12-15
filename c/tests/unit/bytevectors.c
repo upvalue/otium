@@ -1,4 +1,5 @@
 #include "helpers.h"
+#include "internal.h"
 
 TEST(bytevector_script) {
   ot_state* rt = new_core_runtime();
@@ -34,9 +35,49 @@ TEST(bytevectors_and_utf8) {
   ot_destroy(rt);
 }
 
+/* oti_utf8_valid, which checks foreign text and dev server requests. */
+TEST(utf8_validation) {
+  static const struct {
+    const char* bytes;
+    size_t size;
+    bool valid;
+  } cases[] = {
+      {"", 0, true},
+      {"hello", 5, true},
+      {"a\0b", 3, true},
+      {"\xc2\x80", 2, true},
+      {"\xdf\xbf", 2, true},
+      {"\xe0\xa0\x80", 3, true},
+      {"\xed\x9f\xbf", 3, true},
+      {"\xee\x80\x80", 3, true},
+      {"\xef\xbf\xbf", 3, true},
+      {"\xf0\x90\x80\x80", 4, true},
+      {"\xf4\x8f\xbf\xbf", 4, true},
+      {"\x80", 1, false},
+      {"\xc0\xaf", 2, false},
+      {"\xc1\xbf", 2, false},
+      {"\xe0\x9f\xbf", 3, false},
+      {"\xed\xa0\x80", 3, false},
+      {"\xed\xbf\xbf", 3, false},
+      {"\xf0\x8f\xbf\xbf", 4, false},
+      {"\xf4\x90\x80\x80", 4, false},
+      {"\xf5\x80\x80\x80", 4, false},
+      {"\xff", 1, false},
+      {"\xc2x", 2, false},
+      {"\xc2\x80", 1, false},
+      {"\xe2\x82\xac", 2, false},
+      {"\xf0\x9f\x98\x80", 3, false},
+      {"\xc2\0", 2, false},
+  };
+
+  for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++)
+    CHECK(oti_utf8_valid((const unsigned char*)cases[i].bytes, cases[i].size) == cases[i].valid);
+}
+
 static const test_case tests[] = {
     TEST_ENTRY(bytevector_script),
     TEST_ENTRY(bytevectors_and_utf8),
+    TEST_ENTRY(utf8_validation),
 };
 
 TEST_SUITE(bytevectors, tests);

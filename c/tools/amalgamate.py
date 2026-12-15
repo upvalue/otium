@@ -6,10 +6,9 @@ Writes three files to OUTPUT_DIR:
   otium.c  every internal header and runtime source, each included once
   main.c   the command-line launcher
 
-The development server's transport and the line editor stay separate, under
-native/. Build with:
+The line editor stays separate, under native/. Build with:
 
-  cc -Inative otium.c main.c native/dev/transport.c native/utf8/utf8.c \
+  cc -Inative otium.c main.c \
      native/line/line-edit.c native/vendor/bestline/bestline.c \
      -Inative/vendor/bestline $(pkg-config --cflags --libs libffi) -lm -ldl -pthread
 

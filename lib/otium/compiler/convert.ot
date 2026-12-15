@@ -60,9 +60,6 @@
 (def (fail message form off)
   (%compile-error message (offset-of form off)))
 
-(def (declaration-fail message form off)
-  (%compile-error message (offset-of form off) 'invalid-declaration))
-
 ;; --- Facts that need a second attempt ---------------------------------------
 
 ;; Named lets are compiled as loops until one turns out to escape: then the
@@ -197,8 +194,7 @@
   (let ((t {}))
     (for ((name :in '(quote quasiquote unquote unquote-splicing if cond begin fn let set!
                       def def- while and or try unwind-protect defer %call-with-cleanup
-                      restart-case handler-bind with-params defparam defclass defabstract
-                      reset-class! defgeneric reset-generic! defmethod defonce syntax-quote defmacro
+                      restart-case handler-bind with-params defparam defonce syntax-quote defmacro
                       ns require)))
       (put! t name #t))
     t))
@@ -252,8 +248,6 @@
     ((handler-bind) (handler-form form args site off))
     ((with-params) (params-form form args site off))
     ((defparam) (defparam-form form args site off))
-    ((defclass defabstract reset-class!) (class-form form head args site off))
-    ((defgeneric reset-generic! defmethod) (generic-form form head args site off))
     ((defonce) (fail "defonce requires top-level context" form off))
     (else (fail "form not implemented by the compiler" form off))))
 
@@ -845,126 +839,6 @@
                  [:seq off [[:gdef off cell [:make-param off (literal (car args) off)
                                              (expression (car value) (non-tail site) off)]]
                             (literal nil off)]]))))))
-
-;; --- Classes and generics, as compiler.c compiles them ---------------------
-
-(def (class-key? x key) (and (keyword? x) (equal? (keyword->string x) key)))
-
-(def (class-form form head args site off)
-  (let ((name (and (pair? args) (car args))))
-    (if (or (not (site-top site)) (not (site-definitions site)) (not (symbol? name)))
-        (declaration-fail "class declaration requires a top-level name" form off)
-        (let ((abstract (eq? head 'defabstract)) (reset (eq? head 'reset-class!))
-              (fields (cdr args)) (parent nil))
-          (when (and (pair? fields) (class-key? (car fields) "is"))
-            (if (not (pair? (cdr fields)))
-                (fail "missing class parent" form off)
-                (begin
-                  (set! parent (car (cdr fields)))
-                  (set! fields (cdr (cdr fields))))))
-          (when (and abstract (pair? fields)) (fail "abstract classes cannot have slots" form off))
-          (let ((items []) (accessors []))
-            (for ((p :in fields))
-              (let ((slot (if (pair? p) (car p) p)))
-                (unless (and (symbol? slot) (not (and (pair? p) (improper? p))))
-                  (fail "invalid slot declaration" p off))
-                (let ((init nil) (state nil) (getter nil))
-                  (when (pair? p)
-                    (let walk ((o (cdr p)))
-                      (unless (null? o)
-                        (unless (pair? (cdr o)) (fail "missing slot option value" (car o) off))
-                        (let ((value (car (cdr o))))
-                          (cond ((and (class-key? (car o) "init") (nil? init)) (set! init [value]))
-                                ((and (class-key? (car o) "state") (nil? state)) (set! state [value]))
-                                ((and (class-key? (car o) "accessor") (nil? getter) (symbol? value))
-                                 (set! getter value))
-                                (else (fail "invalid or duplicate slot option" (car o) off))))
-                        (walk (cdr (cdr o))))))
-                  (push! items (literal (string->keyword (symbol->string slot)) off))
-                  (push! items (if init
-                                   [:fn off (lambda-form '() (list (get init 0)) site off nil nil)]
-                                   (literal #f off)))
-                  (push! items (if state (expression (get state 0) (non-tail site) off) (literal #f off)))
-                  (when getter (push! accessors [slot getter])))))
-            (let ((define (builtin-call "%define-class"
-                                       [(literal name off)
-                                        (if parent
-                                            (expression parent (non-tail site) off)
-                                            [:class-object off])
-                                        (literal abstract off)
-                                        (builtin-call "array" items off #f)
-                                        (literal reset off)]
-                                       off #f))
-                  (nodes []))
-              (push! nodes define)
-              (for ((a :in accessors))
-                (let ((slot (get a 0)) (getter (get a 1)))
-                  (push! nodes (generic-form form 'defgeneric (list (list getter '%instance)) site off))
-                  (push! nodes (accessor-method getter name slot site off))))
-              (push! nodes (expression name (with-site site :definitions #f) off))
-              [:seq off nodes]))))))
-
-(def (accessor-method getter class slot site off)
-  (let ((key (string->keyword (symbol->string slot))))
-    (generic-form nil 'defmethod (list (list getter (list '%instance class))
-                                       (list '%instance (list 'quote key)))
-                  site off)))
-
-(def (string->keyword s) (keyword s))
-
-(def (generic-form form head args site off)
-  (if (or (not (site-top site)) (not (site-definitions site)))
-      (declaration-fail "generic declarations require top level" form off)
-      (let ((method (eq? head 'defmethod)) (signature args) (around #f))
-        (when (and method (pair? signature) (class-key? (car signature) "around"))
-          (set! around #t)
-          (set! signature (cdr signature)))
-        (let ((sig (and (pair? signature) (car signature))))
-          (unless (and (pair? sig) (not (improper? sig)))
-            (declaration-fail "expected a generic signature" form off))
-          (let ((name (car sig)))
-            (unless (symbol? name) (declaration-fail "generic name must be a symbol" name off))
-            (let ((params []) (types []))
-              (for ((p :in (cdr sig)))
-                (let ((binding p) (type nil))
-                  (when (and method (pair? p))
-                    (unless (and (pair? (cdr p)) (null? (cdr (cdr p))))
-                      (declaration-fail "invalid method parameter" p off))
-                    (set! binding (car p))
-                    (set! type (car (cdr p))))
-                  (when (or (not (symbol? binding)) (eq? binding '&) (eq? binding '&optional))
-                    (declaration-fail "generics need fixed parameters" p off))
-                  (when (find (fn (q) (eq? q binding)) params)
-                    (declaration-fail "duplicate generic parameter" p off))
-                  (push! params binding)
-                  (push! types (if type (expression type (non-tail site) off) [:class-object off]))))
-              (if method
-                  (let ((forms (cdr signature)) (has-next #f))
-                    (when (class-key? (car forms) "next")
-                      (let ((binding (and (pair? (cdr forms)) (car (cdr forms)))))
-                        (unless (and (symbol? binding) (not (eq? binding '&)) (not (eq? binding '&optional))
-                                     (not (string-contains? (symbol->string binding) "/")))
-                          (fail "next method needs a local binding name" (car forms) off))
-                        (unless (pair? (cdr (cdr forms))) (fail "next method needs a body" (car forms) off))
-                        (when (find (fn (q) (eq? q binding)) params)
-                          (fail "next binding conflicts with parameter" binding off))
-                        (set! has-next #t)
-                        (set! params (list-to-array (cons binding (array-to-list params))))
-                        (set! forms (cdr (cdr forms)))))
-                    (builtin-call "%define-method"
-                                  [(expression name (non-tail site) off)
-                                   (builtin-call "list" types off #f)
-                                   [:fn off (lambda-form (array-to-list params) forms site off nil nil)]
-                                   (literal around off)
-                                   (literal has-next off)]
-                                  off (site-tail site)))
-                  (if (and (pair? (cdr signature))
-                           (or (not (string? (car (cdr signature)))) (pair? (cdr (cdr signature)))))
-                      (fail "defgeneric accepts only an optional docstring" form off)
-                      (builtin-call "%define-generic"
-                                    [(literal name off) (literal (length params) off)
-                                     (literal (eq? head 'reset-generic!) off)]
-                                    off (site-tail site))))))))))
 
 ;; --- Top level ---------------------------------------------------------------
 

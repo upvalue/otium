@@ -25,8 +25,9 @@
 ;;
 ;; Output is the input with macros replaced, parameter lists normalized to
 ;; dotted form, keywords and other non-literal atoms quoted, and body
-;; definitions moved ahead of plain expressions. The runtime then compiles
-;; it with its core forms.
+;; definitions moved ahead of plain expressions, and class and generic
+;; declarations turned into calls. The runtime then compiles it with its core
+;; forms.
 
 (def- expander-core-forms
   '(quote quasiquote
@@ -252,8 +253,7 @@
       ((eq? head 'try) (exp-try form scope))
       ((eq? head 'with-slots) (exp-with-slots form scope))
       ((eq? head 'symbol-macrolet) (exp-symbol-macrolet form scope))
-      ;; The runtime reports misplaced declarations with its own code.
-      ((exp-memq head expander-declarations) form)
+      ((exp-memq head expander-declarations) (exp-misplaced-declaration form))
       ((or (eq? head 'def) (eq? head 'def-))
        (exp-fail "E0105" "macroexpand: definition is only allowed at top level or in a body" form))
       (else (exp-fail "E0105" "macroexpand: form requires top-level context" form)))))
@@ -757,11 +757,7 @@
              (exp-shape! form 3 4)
              (let ((name (exp-top-name! (exp-name! (car (cdr form)) form) form))) (exp-value-definition form name (cdr (cdr form)) '())))
             ((or (eq? head 'ns) (eq? head 'require)) (exp-module-form form))
-            ((eq? head 'defmethod) (exp-method form))
-            ((exp-memq head expander-declarations)
-             (if (and (pair? (cdr form)) (symbol? (car (cdr form))))
-                 (exp-top-name! (car (cdr form)) form))
-             form)
+            ((exp-memq head expander-declarations) (exp-expr (exp-declaration form head) '()))
             (else (exp-expr form '()))))
         (exp-expr form '()))))
 
@@ -778,30 +774,210 @@
                           (cons (car rest) (exp-body (cdr rest) (cdr r)))
                           (exp-body rest (cdr r))))))))
 
-;; (defmethod (generic param-or-(param Type) ...) body...)
-(def- (exp-method form)
-  (let ((rest (cdr form)))
-    (if (and (pair? rest) (eq? (car rest) :around))
-        (let ((expanded (exp-method (cons 'defmethod (cdr rest))))) (cons 'defmethod (cons :around (cdr expanded))))
-        (let ((head (if (pair? rest)
-                        (car rest)
-                        #f)))
-          (if (and (pair? head) (list? head))
-              (let ((body (cdr rest))
-                    (names (exp-map (fn (p)
-                                      (if (pair? p)
-                                          (car p)
-                                          p))
-                                    (cdr head))))
-                (if (and (pair? body) (eq? (car body) :next))
-                    (if (or (null? (cdr body)) (null? (cdr (cdr body))))
-                        form
-                        (cons 'defmethod
-                              (cons head
-                                    (cons :next (cons (car (cdr body))
-                                                      (exp-body (cdr (cdr body)) (cons (car (cdr body)) names)))))))
-                    (cons 'defmethod (cons head (exp-body body names)))))
-              form)))))
+;; --- classes and generics ------------------------------------------------------------
+
+;; Top-level class and generic declarations become calls to the runtime's
+;; %define-class, %define-generic and %define-method, which the caller then
+;; expands as ordinary expressions. Runtime names are written qualified so a
+;; namespace's own definitions can't capture them.
+
+(def- (exp-declaration-error message form whole tagged)
+  (let ((offset (or (%source-offset form) (%source-offset whole))))
+    (if tagged
+        (%compile-error message offset 'invalid-declaration)
+        (%compile-error message offset))))
+
+(def- (exp-misplaced-declaration form)
+  (exp-declaration-error (if (exp-memq (car form) '(defgeneric reset-generic! defmethod))
+                             "generic declarations require top level"
+                             "class declaration requires a top-level name")
+                         form
+                         form
+                         #t))
+
+(def- (exp-declaration form head)
+  (exp-proper! form form)
+  (if (exp-memq head '(defgeneric reset-generic! defmethod))
+      (exp-generic form head)
+      (exp-class form head)))
+
+;; (defclass Name [:is Parent] slot-or-(slot option value ...) ...), and
+;; defabstract and reset-class! of the same shape.
+(def- (exp-class form head)
+  (let ((name (if (pair? (cdr form))
+                  (car (cdr form))
+                  #f))
+        (fields (if (pair? (cdr form))
+                    (cdr (cdr form))
+                    '()))
+        (parent 'otium.core/Object))
+    (if (not (symbol? name)) (exp-declaration-error "class declaration requires a top-level name" form form #t))
+    (exp-top-name! name form)
+    (if (and (pair? fields) (eq? (car fields) :is))
+        (if (pair? (cdr fields))
+            (begin
+              (set! parent (car (cdr fields)))
+              (set! fields (cdr (cdr fields))))
+            (exp-declaration-error "missing class parent" form form #f)))
+    (if (and (eq? head 'defabstract) (pair? fields))
+        (exp-declaration-error "abstract classes cannot have slots" form form #f))
+    (let ((slots (exp-map (fn (p) (exp-class-slot p form)) fields))
+          (class (gensym "class"))
+          (call (list 'otium.core/%define-class
+                      (list 'quote name)
+                      parent
+                      (eq? head 'defabstract)
+                      (cons 'otium.core/array (exp-slot-items slots))
+                      (eq? head 'reset-class!)))
+          (accessors (exp-accessors slots class)))
+      ;; %define-class returns the class.
+      (if (null? accessors)
+          call
+          (cons 'let (cons (list (list class call)) (exp-append accessors (list class))))))))
+
+;; A slot as (name (init) (state) accessor), where an option not given is #f.
+(def- (exp-class-slot p form)
+  (let ((slot (if (pair? p)
+                  (car p)
+                  p)))
+    (if (not (and (symbol? slot) (or (not (pair? p)) (list? p))))
+        (exp-declaration-error "invalid slot declaration" p form #f))
+    (exp-slot-options (if (pair? p)
+                          (cdr p)
+                          '())
+                      (list slot #f #f #f)
+                      form)))
+
+(def- (exp-slot-options options entry form)
+  (if (pair? options)
+      (let ((option (car options))
+            (init (car (cdr entry)))
+            (state (car (cdr (cdr entry))))
+            (getter (car (cdr (cdr (cdr entry))))))
+        (if (not (pair? (cdr options))) (exp-declaration-error "missing slot option value" option form #f))
+        (let ((value (car (cdr options))))
+          (exp-slot-options (cdr (cdr options))
+                            (cond
+                              ((and (eq? option :init) (not init)) (list (car entry) (list value) state getter))
+                              ((and (eq? option :state) (not state)) (list (car entry) init (list value) getter))
+                              ((and (eq? option :accessor) (not getter) (symbol? value))
+                               (list (car entry) init state value))
+                              (else (exp-declaration-error "invalid or duplicate slot option" option form #f)))
+                            form)))
+      entry))
+
+(def- (exp-slot-key slot)
+  (keyword (symbol->string (car slot))))
+
+;; Key, init thunk and state for each slot, as %define-class takes them.
+(def- (exp-slot-items slots)
+  (if (pair? slots)
+      (let ((init (car (cdr (car slots))))
+            (state (car (cdr (cdr (car slots))))))
+        (cons (exp-slot-key (car slots))
+              (cons (if init
+                        (list 'fn '() (car init))
+                        #f)
+                    (cons (if state
+                              (car state)
+                              #f)
+                          (exp-slot-items (cdr slots))))))
+      '()))
+
+;; A one-parameter generic and a method reading the slot, for each accessor.
+(def- (exp-accessors slots class)
+  (if (pair? slots)
+      (let ((getter (car (cdr (cdr (cdr (car slots))))))
+            (rest (exp-accessors (cdr slots) class)))
+        (if getter
+            (let ((instance (gensym "instance")))
+              (cons (list 'otium.core/%define-generic (list 'quote getter) 1 #f)
+                    (cons (list 'otium.core/%define-method
+                                getter
+                                (list 'otium.core/list class)
+                                (list 'fn (list instance) (list instance (exp-slot-key (car slots))))
+                                #f
+                                #f)
+                          rest)))
+            rest))
+      '()))
+
+;; (defgeneric (name param ...) ["doc"]), reset-generic! of the same shape,
+;; and (defmethod [:around] (name param-or-(param Type) ...) [:next name] body...).
+(def- (exp-generic form head)
+  (let ((method (eq? head 'defmethod))
+        (signature (cdr form))
+        (around (and method (pair? signature) (eq? (car signature) :around))))
+    (if around (set! signature (cdr signature)))
+    (let ((sig (if (pair? signature)
+                   (car signature)
+                   #f)))
+      (if (not (and (pair? sig) (list? sig))) (exp-declaration-error "expected a generic signature" form form #t))
+      (if (not (symbol? (car sig))) (exp-declaration-error "generic name must be a symbol" (car sig) form #t))
+      (let ((params (exp-generic-params (cdr sig) method '() form)))
+        (cond
+          (method (exp-method (car sig) params (cdr signature) around form))
+          ((and (pair? (cdr signature)) (or (not (string? (car (cdr signature)))) (pair? (cdr (cdr signature)))))
+           (exp-declaration-error "defgeneric accepts only an optional docstring" form form #f))
+          (else (list 'otium.core/%define-generic
+                      (list 'quote (car sig))
+                      (length params)
+                      (eq? head 'reset-generic!))))))))
+
+;; Each parameter as (name . type), where type is (expression) or #f.
+(def- (exp-generic-params ps method seen form)
+  (if (pair? ps)
+      (let ((p (car ps))
+            (typed (and method (pair? p)))
+            (binding (if typed
+                         (car p)
+                         p)))
+        (if (and typed (not (and (list? p) (pair? (cdr p)) (null? (cdr (cdr p))))))
+            (exp-declaration-error "invalid method parameter" p form #t))
+        (if (or (not (symbol? binding)) (eq? binding '&) (eq? binding '&optional))
+            (exp-declaration-error "generics need fixed parameters" p form #t))
+        (if (exp-memq binding seen) (exp-declaration-error "duplicate generic parameter" p form #t))
+        (cons (cons binding
+                    (if typed
+                        (cdr p)
+                        #f))
+              (exp-generic-params (cdr ps) method (cons binding seen) form)))
+      '()))
+
+(def- (exp-method name params forms around form)
+  (let ((names (exp-map car params))
+        (types (cons 'otium.core/list
+                     (exp-map (fn (p)
+                                (if (cdr p)
+                                    (car (cdr p))
+                                    'otium.core/Object))
+                              params))))
+    (if (and (pair? forms) (eq? (car forms) :next))
+        (let ((binding (if (pair? (cdr forms))
+                           (car (cdr forms))
+                           #f)))
+          (if (not (and (symbol? binding)
+                        (not (eq? binding '&))
+                        (not (eq? binding '&optional))
+                        (not (exp-slash? binding))))
+              (exp-declaration-error "next method needs a local binding name" forms form #f))
+          (if (not (pair? (cdr (cdr forms)))) (exp-declaration-error "next method needs a body" forms form #f))
+          (if (exp-memq binding names) (exp-declaration-error "next binding conflicts with parameter" binding form #f))
+          (list 'otium.core/%define-method
+                name
+                types
+                (cons 'fn (cons (cons binding names) (cdr (cdr forms))))
+                around
+                #t))
+        (list 'otium.core/%define-method name types (cons 'fn (cons names forms)) around #f))))
+
+(def- (exp-slash? sym)
+  (let ((s (symbol->string sym)))
+    (let scan ((i 0))
+      (cond
+        ((>= i (string-length s)) #f)
+        ((equal? (string-ref s i) #\/) #t)
+        (else (scan (+ i 1)))))))
 
 ;; The runtime calls (*expander* form) for each top-level form, after
 ;; splitting top-level begin with (expander-expand-head form #f).

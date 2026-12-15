@@ -502,4 +502,46 @@
        (fails? '(defmethod (escape-next x)
                   :next)))
 
+;; Declarations expand to calls of core functions. A namespace's own
+;; definitions of those names must not capture them.
+(ns classes.hygiene)
+
+(require otium.test :refer (check fails? report))
+
+(def (list . xs)
+  :captured)
+
+(def Object nil)
+
+(def %define-class nil)
+
+(def %define-generic nil)
+
+(def %define-method nil)
+
+(defabstract Shape)
+
+(defclass Square
+  :is Shape
+  (side :init 2 :accessor side-of))
+
+(defgeneric (describe-shape s))
+
+(defmethod (describe-shape s)
+  :other)
+
+(defmethod (describe-shape (s Square))
+  :next next
+  (list (next s)))
+
+(check "hygienic class" 2 ((make Square) :side))
+(check "hygienic accessor" 5 (side-of (make Square :side 5)))
+(check "hygienic method" :captured (describe-shape (make Square)))
+(check "unspecialized parameter is Object" :other (describe-shape 1))
+(check "declarations expand to calls"
+       'otium.core/%define-method
+       (car (macroexpand-all '(defmethod (describe-shape (s Square))
+                                s))))
+(check "misplaced declaration" #t (fails? '(when #t (defgeneric (late x)))))
+
 (report "classes")

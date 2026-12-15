@@ -759,6 +759,15 @@
                    (set! names (cons (second body) names))
                    (set! body (cdr (cdr body))))
                  (walk-body walk (bind-all walk scope names :method) body)))
+              ;; The expander turns defmethod into this call. A method's
+              ;; parameters are fixed by its generic, so unused ones are fine.
+              ((and (member head '(%define-method otium.core/%define-method))
+                    (= (length (proper x)) 6)
+                    (pair? (nth x 3))
+                    (eq? (car (nth x 3)) 'fn))
+               (walk-all walk scope (list (second x) (nth x 2)))
+               (let ((method (nth x 3)))
+                 (walk-body walk (bind-all walk scope (parameter-names (second method)) :method) (cdr (cdr method)))))
               ((member head
                        '(ns require
                           defclass

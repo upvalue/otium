@@ -109,7 +109,7 @@ static ot_value codegen_compile_error(ot_state* rt, size_t first, size_t count) 
   size_t length;
   const char* text = oti_text_bytes(message, &length);
   char code[32] = "";
-  /* A declaration error is tagged, as compiler.c's declaration_error. */
+  /* The expander raises misplaced or malformed declarations this way. */
   if (count == 3 && oti_kind(rt->stack[first + 2], K_SYMBOL)) {
     bool fresh = !oti_failed(rt);
     char* copy = oti_strndup(rt, text, length);

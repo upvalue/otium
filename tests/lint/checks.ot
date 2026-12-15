@@ -57,6 +57,13 @@
   (check "helper location" 2 ((d :span) :line))
   (check "helper severity" :warning (d :severity)))
 
+(check "unused method parameters"
+       '()
+       (codes "(defgeneric (paint shape canvas)) (defmethod (paint (shape Number) canvas) :next n shape)"))
+(check "unused binding in method body"
+       '("L0202")
+       (codes "(defgeneric (paint shape canvas)) (defmethod (paint shape canvas) (let ((y 1)) shape))"))
+
 (check "definitions spliced from begin" 0 (lift-count "(def (f x) (begin (def y x)) (def (a) y) (a))"))
 (check "macro-generated enclosing binding"
        0

@@ -1,12 +1,16 @@
 # Otium
 
 Otium is an experimental little vibe-coded Lisp (but this README was written by
-a human). It has a focus on pragmatism, supporting live development, and
-reasonable performance.
+a human). The elevator pitch for Otium is:
 
-This repository contains two other programs written in Otium (& a little bit of
-C). Manse, a terminal multiplexer / Lisp development environment and OtOS, a
-unikernel operating system.
+- Pragmatic and easy to use
+- Live development oriented
+- Small runtime (suitable for multi-MB embedded systems)
+- "Good, not great" performance
+
+This repository also contains
+- Manse: A terminal multiplexer and Lisp IDE
+- OtOS: A unikernal operating system for embedded systems
 
 # The language & runtime
 
@@ -14,10 +18,12 @@ Here's a couple of factoids about it:
 
 - Most directly descended from Scheme, but takes some ideas from Clojure,
   Janet, Common Lisp in terms of practicality.
-- Runtime is intended to be suitable for multi-MB memory embedded systems e.g.
-  ESP32, RP2350 devices.
+- Runtime is intended to be suitable for long-running programs on multi-MB
+  memory embedded systems e.g. ESP32, RP2350 devices.
 - "Good, not great" performance. It has a modest optimizing native-code
-  compiler backed by sljit.
+  compiler backed by sljit. It won't be competitive with industrial strength
+  stuff like Chez Scheme or SBCL but should be better than most dynamic
+  language implementations.
 - Aims to be solid on memory usage. It uses an Immix-inspired non-generational
   garbage collector which has a separate and tuned profile for low memory
   systems.

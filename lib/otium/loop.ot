@@ -161,9 +161,8 @@
 
 ;; Steps are computed left to right into temporaries before the recursive
 ;; call, so accumulator side effects happen in clause order. The outer
-;; bindings are passed through the loop unchanged: a loop that is not in tail
-;; position becomes a closure on every entry, and passing them keeps them out
-;; of it (24 bytes against 32 for one binding).
+;; bindings stay outside the loop, which the compiler runs in the enclosing
+;; frame.
 ;;
 ;; In a named loop the steps are pasted in where the body calls the name, so
 ;; the names the clauses bind and the steps use are saved at the start of the
@@ -195,7 +194,7 @@
 ;; limit.
 (def- (expand-for name clauses plans final body)
   (let ((outer (parts plans :outer))
-        (vars (append (map (fn (b) (list (car b) (car b) (car b))) outer) (parts plans :vars)))
+        (vars (parts plans :vars))
         (binds (parts plans :binds))
         (loop (gensym "loop"))
         (temps (map (fn (_) (gensym "next")) vars))

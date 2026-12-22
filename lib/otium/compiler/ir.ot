@@ -15,7 +15,7 @@
 ;;   (gcall [:tail] [:check] [:tail-position] ns/f a ...)
 ;;                                 [:gcall off cell args tail? check? tail-position?]
 ;;   (bcall "name" a ...)          [:bcall off builtin-name args]
-;;   (prim name a ...)  (gprim name ns/f a ...)  (known [:tail] name ns/f a ...)
+;;   (prim name a ...)  (known [:tail] name ns/f a ...)
 ;;                                 prim's names include the types pass's
 ;;                                 unchecked %car, %cdr, %fx+, %fx<, ...
 ;;   (loop name.1 ((i.2 init) ...) body)  (recur name.1 a ...)  (while test body)
@@ -111,7 +111,6 @@
      (append (list 'gcall) (flags node [4 5 6] call-flags) (list (global (get node 2))) (texts p (get node 3))))
     ((:bcall) (cons 'bcall (cons (get node 2) (texts p (get node 3)))))
     ((:prim) (cons 'prim (cons (get node 2) (texts p (get node 3)))))
-    ((:gprim) (append (list 'gprim (get node 2) (global (get node 3))) (texts p (get node 4))))
     ((:known)
      (append (list 'known) (flags node [5] [:tail]) (list (get node 2) (global (get node 3))) (texts p (get node 4))))
     ((:loop)
@@ -298,10 +297,6 @@
       ((prim)
        (unless (and (pair? args) (symbol? (car args))) (parse-fail "prim needs a name" x))
        [:prim off (car args) (parse-nodes p (cdr args) f)])
-      ((gprim)
-       (unless (and (pair? args) (symbol? (car args)) (pair? (cdr args)))
-         (parse-fail "gprim needs a name and global" x))
-       [:gprim off (car args) (cell-of (car (cdr args))) (parse-nodes p (cdr (cdr args)) f)])
       ((known)
        (let ((split (take-flags args '(:tail))))
          (let ((rest (get split 1)))
@@ -568,14 +563,11 @@
      (shape node 4)
      (unless (memq (get node 2) primitive-names) (verify-fail "expected a primitive's name" node (get node 2)))
      (check-nodes v (get node 3) node f))
-    ((:gprim :known)
-     (shape node
-            (if (eq? (get node 0) :known)
-                6
-                5))
+    ((:known)
+     (shape node 6)
      (unless (symbol? (get node 2)) (verify-fail "expected a name" node nil))
      (check-cell node 3)
-     (when (eq? (get node 0) :known) (check-flag node 5))
+     (check-flag node 5)
      (check-nodes v (get node 4) node f))
     ((:loop)
      (shape node 5)
@@ -699,7 +691,6 @@
          (put! new 3 (copy-array c (get node 3) owner))
          new))
       ((:prim) [:prim off (get node 2) (copy-array c (get node 3) owner)])
-      ((:gprim) [:gprim off (get node 2) (get node 3) (copy-array c (get node 4) owner)])
       ((:known) [:known off (get node 2) (get node 3) (copy-array c (get node 4) owner) (get node 5)])
       ((:loop)
        (let ((loop (get node 2))

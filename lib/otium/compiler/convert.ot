@@ -10,7 +10,7 @@
 ;;   [:if off test then else]    [:seq off nodes]         [:let off vars inits body]
 ;;   [:fn off info]              [:call off f args tail?]
 ;;   [:gcall off cell args tail? check? tail-position?]
-;;   [:gprim off name cell args]                         [:known off name cell args tail?]
+;;   [:known off name cell args tail?]
 ;;   [:bcall off builtin-name args]                       [:prim off name args]
 ;;   [:loop off loop inits body] [:recur off loop args]   [:while off test body]
 ;;   [:try off body var clauses] [:cleanup off fn outcome? body]
@@ -179,20 +179,13 @@
         [:evaluator off]
         [:gref off cell])))
 
-;; Builtins compiled inline, by the name of the builtin a cell holds. Each
-;; needs exactly this many arguments, as compiler.c's table.
-(def- primitive-arities
-  {'+ 2 '- 2 '* 2 '< 2 '<= 2 '> 2 '>= 2 '= 2 'eq? 2 'cons 2 'car 1 'cdr 1 'not 1 'null? 1 'pair? 1})
-
 ;; The primitive a call's head names, or nil.
 (def (primitive-of form site)
   (let ((head (car form)))
     (when (and (symbol? head) (not (lookup (site-env site) head)) (not (improper? form)))
       (let ((cell (%native-cell head)))
         (let ((builtin (%native-cell-builtin cell)))
-          (when builtin
-            (let ((arity (get primitive-arities builtin)))
-              (when (and arity (= arity (length (cdr form)))) builtin))))))))
+          (when (and builtin (known/prim? builtin (length (cdr form)))) builtin))))))
 
 ;; Special forms are recognized by name even where a local shadows it, as in
 ;; compiler.c; primitives only where nothing does.
@@ -678,10 +671,7 @@
                 [:gcall off (%native-cell 'otium.core/%append2) nodes (site-tail site) #f])
                ;; A field of a record, read or written in place.
                ((and (record-access cell (length nodes)) (options/rewrite? "records" off))
-                [:gprim off (record-access cell (length nodes)) cell nodes])
-               ;; Collection access, inline on arrays while the global
-               ;; still holds the builtin.
-               ((and builtin (= (or (get guarded-arities builtin) -1) (length nodes))) [:gprim off builtin cell nodes])
+                [:known off (record-access cell (length nodes)) cell nodes #f])
                ((and builtin (direct-builtin? builtin cell off)) [:known off builtin cell nodes (site-tail site)])
                ;; A builtin of core in tail position runs in its caller's frame, as in
                ;; the VM, so errors point at the call. apply stays a tail call.
@@ -753,7 +743,7 @@
     ((and (pair? form) (eq? (car form) 'quote) (pair? (cdr form)) (keyword? (car (cdr form)))) (car (cdr form)))
     (else nil)))
 
-;; record-get or record-set! for a call of a reader or writer defrecord
+;; field-get or field-set! for a call of a reader or writer defrecord
 ;; defined, with its number of arguments, or nil. Only defrecord can change
 ;; those, unless core is unlocked.
 (def (record-access cell argc)
@@ -766,8 +756,8 @@
                       1))
                (options/enabled? "records"))
       (if (get entry 2)
-          'record-set!
-          'record-get))))
+          'field-set!
+          'field-get))))
 
 ;; A constant that equal? compares as eq? does: a keyword, which is always
 ;; interned, or an immediate. A symbol isn't, since a gensym can have the
@@ -775,10 +765,6 @@
 (def (eq-constant? node)
   (and (eq? (get node 0) :const)
        (let ((v (get node 2))) (or (keyword? v) (int? v) (char? v) (boolean? v) (nil? v) (null? v)))))
-
-;; Builtins whose globals can be redefined, inlined behind a check that the
-;; global still holds them.
-(def- guarded-arities {'get 2 'put! 3 'length 1})
 
 (def (primitive name args site off)
   [:prim off name (list-to-array (map (fn (a) (expression a (non-tail site) off)) args))])

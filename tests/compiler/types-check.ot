@@ -99,6 +99,21 @@
        (if (prim not (prim pair? x.1))
            nil
            (prim %car x.1))))
+    ;; One the table gives no type for proves nothing about its argument.
+    ((fn f
+       (x.1)
+       (if (known list? otium.core/list? x.1)
+           0
+           (if (known nil? otium.core/nil? x.1)
+               1
+               2)))
+     (fn f
+       (x.1)
+       (if (known list? otium.core/list? x.1)
+           0
+           (if (known nil? otium.core/nil? x.1)
+               1
+               2))))
     ;; A predicate from the table.
     ((fn f
        (x.1)

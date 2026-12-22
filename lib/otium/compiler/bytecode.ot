@@ -898,7 +898,6 @@
       ((:fn) (emit-bc! c op-closure dst (function! (code-unit c) (get node 2) c)) (finish! c dst tail))
       ((:call) (call! c node dst tail))
       ((:gcall) (global-call! c (get node 2) (get node 3) dst tail))
-      ((:gprim) (global-call! c (get node 3) (get node 4) dst tail))
       ((:known) (global-call! c (get node 3) (get node 4) dst tail))
       ((:bcall) (builtin-call! c (get node 2) (get node 3) dst tail))
       ((:prim) (prim! c node dst tail))

@@ -62,6 +62,7 @@
    'number t-number
    'empty t-empty
    'nil t-nil
+   'nil-type t-nil
    'boolean t-boolean
    'pair t-pair
    'list (bitwise-ior t-pair t-empty)
@@ -270,13 +271,6 @@
            (known-result st (core-builtin (get node 2)) (get node 3) types env node))))
     ((:known) (let ((types (walk-all st (get node 4) env))) (known-result st (get node 2) (get node 4) types env node)))
     ((:bcall) (walk-all st (get node 3) env) (typed st t-any node))
-    ((:gprim)
-     (walk-all st (get node 4) env)
-     (typed st
-            (if (and (eq? (get node 2) 'length) (%native-core-cell? (get node 3)) (%core-locked?))
-                t-fixnum
-                t-any)
-            node))
     ((:prim) (walk-prim st node env))
     ((:loop) (walk-loop st node env))
     ((:recur)
@@ -344,10 +338,8 @@
 
 ;; The type a predicate the table says narrows its argument gives, from the
 ;; argument's type.
-(def- narrowing-predicates '(null? pair? nil? symbol? keyword? string? char? boolean? number? int? float? array?))
-
 (def (narrows name)
-  (and (memq name narrowing-predicates) (type-named ((known/entry name) :narrows))))
+  (let ((e (known/entry name))) (and e (e :narrows) (get named (e :narrows)))))
 
 (def (predicate-result n t)
   (cond
@@ -371,24 +363,6 @@
            node)))
 
 ;; --- Primitives --------------------------------------------------------------
-
-(def- fixnum-ops
-  {'+ '%fx+
-   '- '%fx-
-   '* '%fx*
-   '< '%fx<
-   '<= '%fx<=
-   '> '%fx>
-   '>= '%fx>=
-   '= '%fx=
-   '%fx+ '%fx+
-   '%fx- '%fx-
-   '%fx* '%fx*
-   '%fx< '%fx<
-   '%fx<= '%fx<=
-   '%fx> '%fx>
-   '%fx>= '%fx>=
-   '%fx= '%fx=})
 
 (def (walk-prim st node env)
   (let ((name (get node 2))
@@ -415,8 +389,8 @@
         ((cons) (typed st t-pair node))
         ((+ - * < <= > >= = %fx+ %fx- %fx* %fx< %fx<= %fx> %fx>= %fx=)
          (let ((fixnums (and (within? (get types 0) t-fixnum) (within? (get types 1) t-fixnum))))
-           (when (and fixnums (not (eq? name (get fixnum-ops name))) (rewrite? st (str "types:" name) node))
-             (put! node 2 (get fixnum-ops name)))
+           (when (and fixnums (known/unchecked-name name) (rewrite? st (str "types:" name) node))
+             (put! node 2 (known/unchecked-name name)))
            (when (and (not fixnums) (state-rewrite st) options/notes?)
              (options/note! (get node 1)
                             (str "`"
@@ -547,26 +521,21 @@
                           (narrowed env ref (without t-any c))
                           (copy env)))))))))
 
-;; Whether node can be dropped when its value isn't used: it has no effects
-;; and can't raise.
-(def- pure-prims '(pair? null? not eq? cons %car %cdr %fx+ %fx- %fx* %fx< %fx<= %fx> %fx>= %fx=))
-
-(def (pure? node)
+;; Whether evaluating node can do nothing but produce its value: no effects,
+;; no raise.
+(def (effect-free? node)
   (case (get node 0)
-    ((:const :fn) #t)
+    ((:const :fn :unbound) #t)
     ((:lref) (not (get node 3)))
-    ((:prim) (and (memq (get node 2) pure-prims) (all-pure? (get node 3))))
-    ((:known)
-     (let ((e (known/entry (get node 2))))
-       (and e
-            (memq :flushable (or (e :flags) '()))
-            (pair? (e :args))
-            (= (length (e :args)) (length (get node 4)))
-            (all-pure? (get node 4)))))
+    ((:prim) (and (known/flushable? (get node 2) (length (get node 3))) (all-effect-free? (get node 3))))
+    ((:known) (and (known/flushable? (get node 2) (length (get node 4))) (all-effect-free? (get node 4))))
+    ((:if) (and (effect-free? (get node 2)) (effect-free? (get node 3)) (effect-free? (get node 4))))
+    ((:seq) (all-effect-free? (get node 2)))
+    ((:let) (and (all-effect-free? (get node 3)) (effect-free? (get node 4))))
     (else #f)))
 
-(def (all-pure? nodes)
-  (let loop ((i 0)) (or (= i (length nodes)) (and (pure? (get nodes i)) (loop (+ i 1))))))
+(def (all-effect-free? nodes)
+  (let loop ((i 0)) (or (= i (length nodes)) (and (effect-free? (get nodes i)) (loop (+ i 1))))))
 
 ;; --- Control -----------------------------------------------------------------
 
@@ -602,7 +571,7 @@
     (unless test? (replace! env branch-env))
     (put! node i branch)
     (if (rewrite? st "types:if" node)
-        (if (pure? (get node 2))
+        (if (effect-free? (get node 2))
             branch
             [:seq (get node 1) [(get node 2) branch]])
         node)))

@@ -27,7 +27,8 @@
 ;; code: allocation past the heap's end, primitives on anything but
 ;; fixnums and pairs, the poll, errors.
 
-(ns otium.compiler.lower (:require (otium.compiler.convert :as cv) (otium.compiler.options :as options)))
+(ns otium.compiler.lower
+  (:require (otium.compiler.convert :as cv) (otium.compiler.known :as known) (otium.compiler.options :as options)))
 
 ;; --- Representation ---------------------------------------------------------
 
@@ -461,10 +462,6 @@
       ((:let) (bind-let fc node) (value fc (get node 4)))
       ((:fn) (closure fc (get node 2) offset))
       ((:prim) (primitive fc (get node 2) (get node 3) offset))
-      ((:gprim)
-       (if (memq (get node 2) '(record-get record-set!))
-           (record-field fc node offset)
-           (guarded-primitive fc node offset)))
       ((:evaluator)
        (let ((r (vreg! fc)))
          (ccall! fc h-evaluator [(constant fc (unit-namespace (fc-u fc)))] r offset)
@@ -727,8 +724,6 @@
             (emit! fc [:op2 :mul 0 x x y])
             (emit! fc [:op2 :add 0 r x [:imm 1]])))))
 
-(def- checked-names {'%fx+ '+ '%fx- '- '%fx* '* '%fx< '< '%fx<= '<= '%fx> '> '%fx>= '>= '%fx= '=})
-
 ;; Where a failed check of an unchecked operation goes, in check mode.
 (def (proof-trap fc offset)
   (let ((trap (label! fc)))
@@ -785,29 +780,21 @@
            (b (operand fc (get args 1)))
            (r (vreg! fc)))
        (when options/check-mode (both-fixnums fc a b (proof-trap fc offset)))
-       (fixnum-arithmetic fc (get checked-names name) a b r)
+       (fixnum-arithmetic fc (known/checked-name name) a b r)
        r))
     ((%fx< %fx<= %fx> %fx>= %fx=) (boolean fc (fn (otherwise) (test-primitive fc name args otherwise offset))))
     ((< <= > >= =) (boolean fc (fn (otherwise) (test-primitive fc name args otherwise offset))))
     ((eq? not null? pair?) (boolean fc (fn (otherwise) (test-primitive fc name args otherwise offset))))
     (else (error "native compiler: unknown primitive" name))))
 
-;; get, put! and length on an array with a fixnum index in range, inline; the
-;; call through the global otherwise. A global of locked core can't change,
-;; so only another namespace's global needs checking that it still holds the
-;; builtin.
-(def (guarded-primitive fc node offset)
+;; get, put! and length on an array with a fixnum index in range, inline.
+(def (array-access fc node offset)
   (let ((name (get node 2))
-        (j (cell! (fc-u fc) (get node 3)))
         (args (map (fn (n) (in-vreg fc (value fc n))) (get node 4)))
         (r (vreg! fc))
         (join (label! fc))
         (slow (label! fc)))
-    (let ((a (get args 0))
-          (g (raw! fc)))
-      (unless (and (%native-core-cell? (get node 3)) (%core-locked?))
-        (emit! fc [:mov g [:cell j 0]])
-        (emit! fc [:cmpj :ne g [:imm (%native-builtin (symbol->string name))] slow]))
+    (let ((a (get args 0)))
       (kind-check fc a kind-array slow)
       (if (eq? name 'length)
           (let ((n (raw! fc)))
@@ -829,17 +816,7 @@
                 (begin
                   (emit! fc [:mov [:mem at 12] (get args 2)])
                   (emit! fc [:mov r a]))))))
-    (emit! fc [:label join])
-    (if (direct-slow-path? node)
-        (in-cold fc
-                 (fn ()
-                   (emit! fc [:label slow])
-                   (builtin-ccall! fc name args r offset)
-                   (emit! fc [:jump join])))
-        (begin
-          (cold! fc [:label slow])
-          (cold! fc [:call :cell j args r #f (fc-handlers fc) offset])
-          (cold! fc [:jump join])))
+    (or-builtin fc name args r offset slow join)
     r))
 
 ;; A call of a reader or writer defrecord defined, as a load or store when
@@ -856,7 +833,7 @@
       (kind-check fc a kind-record slow)
       (emit! fc [:mov t [:cell (cell! (fc-u fc) (get entry 0)) 0]])
       (emit! fc [:cmpj :ne t [:mem a offset-record-type] slow])
-      (if (eq? (get node 2) 'record-get)
+      (if (eq? (get node 2) 'field-get)
           (emit! fc [:mov r [:mem a at]])
           (begin
             (emit! fc [:mov [:mem a at] (get args 1)])
@@ -901,7 +878,7 @@
            (b (operand fc (get args 1))))
        (when (and (fixnum-operand? a) (fixnum-operand? b)) (set! a (in-vreg fc a)))
        (when options/check-mode (both-fixnums fc a b (proof-trap fc offset)))
-       (emit! fc [:cmpj (get (get comparisons (get checked-names name)) 1) (tagged a) (tagged b) otherwise])))
+       (emit! fc [:cmpj (get (get comparisons (known/checked-name name)) 1) (tagged a) (tagged b) otherwise])))
     ((eq?)
      (let ((a (in-vreg fc (value fc (get args 0))))
            (b (value fc (get args 1))))
@@ -988,7 +965,13 @@
       ((or (and (memq name '(bitwise-and bitwise-ior bitwise-xor bitwise-arithmetic-shift)) (= n 2))
            (and (eq? name 'bitwise-not) (= n 1)))
        (bitwise fc node offset))
-      ((= n (or (get bytevector-arities name) -1)) (bytevector-access fc node offset))
+      ((memq name '(field-get field-set!)) (record-field fc node offset))
+      ((or (and (eq? name 'get) (= n 2)) (and (eq? name 'put!) (= n 3)) (and (eq? name 'length) (= n 1)))
+       (array-access fc node offset))
+      ((or (and (eq? name 'bytevector-length) (= n 1))
+           (and (eq? name 'bytevector-u8-ref) (= n 2))
+           (and (eq? name 'bytevector-u8-set!) (= n 3)))
+       (bytevector-access fc node offset))
       ((and (eq? name 'push!) (= n 2)) (array-push fc node offset))
       ((eq? name 'array) (array-literal fc node offset))
       ((and (memq name '(max min)) (= n 2)) (fixnum-extremum fc node offset))
@@ -1215,8 +1198,6 @@
 
 ;; bytevector-length, -u8-ref and -u8-set! on a bytevector, inline, with the
 ;; builtin for anything it would fail on.
-(def- bytevector-arities {'bytevector-length 1 'bytevector-u8-ref 2 'bytevector-u8-set! 3})
-
 (def (bytevector-access fc node offset)
   (let ((name (get node 2))
         (ops (map (fn (op) (in-vreg fc op)) (arguments fc (get node 4))))
@@ -1327,11 +1308,6 @@
     (when (> (length ops) (or (unit-max-args u) 0)) (set-unit-max-args! u (length ops)))
     (store-args fc ops)
     (ccall! fc h-builtin [[:imm (builtin-id name)] [:imm (length ops)]] r offset)))
-
-;; get, put! and length's slow path, when the global is locked core's, calls
-;; the builtin directly.
-(def (direct-slow-path? node)
-  (and (%native-core-cell? (get node 3)) (%core-locked?) (options/enabled? "direct")))
 
 (def (arguments fc nodes)
   (let ((ops []))

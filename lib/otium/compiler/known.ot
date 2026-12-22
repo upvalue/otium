@@ -19,7 +19,12 @@
 ;;                        or eval, which dispatch treats specially
 ;;
 ;; :narrows, for predicates, is the type the argument has when the result is
-;; true.
+;; true. nil's is nil-type, since an entry can't hold nil itself.
+;;
+;; :prim is the number of arguments with which it becomes a :prim node, an
+;; operation both backends have instructions for. :unchecked names the :prim
+;; the types pass puts in its place once the arguments have the types it
+;; takes: a pair, or fixnums.
 
 (ns otium.compiler.known)
 
@@ -38,6 +43,26 @@
 (def (flag? name flag)
   (let ((e (get known name))) (and e (memq flag (or (e :flags) '())) #t)))
 
+;; The checked operations by the names of their unchecked forms.
+(def checked {})
+
+;; What the unchecked operation named name does with its checks, or nil.
+(def (checked-name name)
+  (get checked name))
+
+(def (unchecked-name name)
+  (let ((e (get known name))) (and e (e :unchecked))))
+
+;; Whether a call of name with argc arguments is a :prim node.
+(def (prim? name argc)
+  (let ((e (get known name))) (and e (eq? (e :prim) argc))))
+
+;; Whether name takes argc arguments and does nothing but return a value.
+(def (flushable? name argc)
+  (or (and (get checked name) #t)
+      (and (flag? name :flushable)
+           (let ((args (get (get known name) :args))) (or (not (list? args)) (= (length args) argc))))))
+
 ;; Whether a call to the builtin named name may skip dispatch.
 (def (direct? name)
   (flag? name :direct))
@@ -53,11 +78,11 @@
 
 ;; --- Pairs and lists ---------------------------------------------------------
 
-(defknown car (pair) any :flags (:flushable-if-typed :fast-path))
+(defknown car (pair) any :flags (:flushable-if-typed :fast-path) :prim 1 :unchecked %car)
 
-(defknown cdr (pair) any :flags (:flushable-if-typed :fast-path))
+(defknown cdr (pair) any :flags (:flushable-if-typed :fast-path) :prim 1 :unchecked %cdr)
 
-(defknown cons (any any) pair :flags (:flushable :allocates :fast-path))
+(defknown cons (any any) pair :flags (:flushable :allocates :fast-path) :prim 2)
 
 (defknown list rest list :flags (:foldable :flushable :allocates :direct))
 
@@ -67,15 +92,15 @@
 
 ;; --- Predicates ----------------------------------------------------------------
 
-(defknown null? (any) boolean :flags (:foldable :flushable :fast-path) :narrows empty)
+(defknown null? (any) boolean :flags (:foldable :flushable :fast-path) :narrows empty :prim 1)
 
-(defknown pair? (any) boolean :flags (:foldable :flushable :fast-path) :narrows pair)
+(defknown pair? (any) boolean :flags (:foldable :flushable :fast-path) :narrows pair :prim 1)
 
-(defknown not (any) boolean :flags (:foldable :flushable :fast-path))
+(defknown not (any) boolean :flags (:foldable :flushable :fast-path) :prim 1)
 
-(defknown eq? (any any) boolean :flags (:foldable :flushable :fast-path))
+(defknown eq? (any any) boolean :flags (:foldable :flushable :fast-path) :prim 2)
 
-(defknown nil? (any) boolean :flags (:foldable :flushable :direct) :narrows nil)
+(defknown nil? (any) boolean :flags (:foldable :flushable :direct) :narrows nil-type)
 
 (defknown symbol? (any) boolean :flags (:foldable :flushable :direct) :narrows symbol)
 
@@ -114,21 +139,21 @@
 ;; Arithmetic and comparisons take any number of numbers. Two become a :prim;
 ;; more are inline when they're all fixnums, and call the builtin otherwise.
 
-(defknown + rest number :flags (:foldable :flushable-if-typed :fast-path :direct))
+(defknown + rest number :flags (:foldable :flushable-if-typed :fast-path :direct) :prim 2 :unchecked %fx+)
 
-(defknown - rest number :flags (:foldable :flushable-if-typed :fast-path :direct))
+(defknown - rest number :flags (:foldable :flushable-if-typed :fast-path :direct) :prim 2 :unchecked %fx-)
 
-(defknown * rest number :flags (:foldable :flushable-if-typed :fast-path :direct))
+(defknown * rest number :flags (:foldable :flushable-if-typed :fast-path :direct) :prim 2 :unchecked %fx*)
 
-(defknown < rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct))
+(defknown < rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct) :prim 2 :unchecked %fx<)
 
-(defknown <= rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct))
+(defknown <= rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct) :prim 2 :unchecked %fx<=)
 
-(defknown > rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct))
+(defknown > rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct) :prim 2 :unchecked %fx>)
 
-(defknown >= rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct))
+(defknown >= rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct) :prim 2 :unchecked %fx>=)
 
-(defknown = rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct))
+(defknown = rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct) :prim 2 :unchecked %fx=)
 
 (defknown quotient (number number) number :flags (:foldable :direct))
 
@@ -168,11 +193,11 @@
 
 ;; --- Collections -----------------------------------------------------------------
 
-(defknown get rest any :flags (:fast-path))
+(defknown get rest any :flags (:fast-path :direct))
 
-(defknown put! (any any any) any :flags (:fast-path))
+(defknown put! (any any any) any :flags (:fast-path :direct))
 
-(defknown length (sequence) fixnum :flags (:flushable-if-typed :fast-path))
+(defknown length (sequence) fixnum :flags (:flushable-if-typed :fast-path :direct))
 
 (defknown array rest array :flags (:flushable :allocates :direct))
 
@@ -235,3 +260,6 @@
 (defknown char-alphabetic? (char) boolean :flags (:foldable :flushable-if-typed :direct))
 
 (defknown char-numeric? (char) boolean :flags (:foldable :flushable-if-typed :direct))
+
+(for ((name e :in known))
+  (when (e :unchecked) (put! checked (e :unchecked) name)))

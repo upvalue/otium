@@ -166,7 +166,7 @@
             (if (prim < i.3 3)
                 (recur l.2 (prim + i.3 1))
                 (begin
-                  (while #f (gprim get otium.core/get x.1 0))
+                  (while #f (known get otium.core/get x.1 0))
                   (set-global! user/ir-check-x
                                (fn nil
                                  ()

@@ -86,7 +86,7 @@
              (walk r callee f)
              (walk-all r (get node 3) f)))))
     ((:gcall :bcall :prim) (walk-all r (get node 3) f))
-    ((:gprim :known) (walk-all r (get node 4) f))
+    ((:known) (walk-all r (get node 4) f))
     ((:loop)
      (walk-all r (get node 3) f)
      (let ((loop (get node 2)))

@@ -28,6 +28,10 @@
 
 (def- OPT-SCROLLBACK-MAX-LINES (enum "GhosttyTerminalOption" "SCROLLBACK_MAX_LINES" 28))
 
+(def- OPT-COLOR-FOREGROUND (enum "GhosttyTerminalOption" "COLOR_FOREGROUND" 11))
+
+(def- OPT-COLOR-BACKGROUND (enum "GhosttyTerminalOption" "COLOR_BACKGROUND" 12))
+
 (def- DATA-TITLE (enum "GhosttyTerminalData" "TITLE" 12))
 
 (def- DATA-ACTIVE-SCREEN (enum "GhosttyTerminalData" "ACTIVE_SCREEN" 6))
@@ -645,6 +649,16 @@
         (check! "colors_get" (%colors-get (term :state) c))
         (let ((rgb (fn (path) (map (fn (k) (ffi/field-ref c Colors (append path (list k)))) '(r g b)))))
           {:foreground (rgb '(foreground)) :background (rgb '(background))}))
+      (ffi/free! c))))
+
+(def (set-colors! term foreground background)
+  "Set the default colours, each (red green blue). Programs can still override them."
+  (let ((c (ffi/alloc Rgb 1)))
+    (defer
+      (for ((option :in (list OPT-COLOR-FOREGROUND OPT-COLOR-BACKGROUND)) (rgb :in (list foreground background)))
+        (for ((field :in '(r g b)) (value :in rgb))
+          (ffi/field-set! c Rgb (list field) value))
+        (check! "terminal_set" (%terminal-set (term :handle) option c)))
       (ffi/free! c))))
 
 ;; Cells. Each cell is read on demand while the iterators are positioned on it.

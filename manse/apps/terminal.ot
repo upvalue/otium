@@ -11,6 +11,7 @@
 (require manse.settings :as settings)
 (require manse.fonts :as fonts)
 (require manse.keyboard :as keyboard)
+(require manse.theme :as theme)
 
 (defclass TerminalApp
   :is apps/App
@@ -120,6 +121,22 @@ advance, and its line height times :line-height."
                (bitwise-arithmetic-shift (caddr rgb) 8)
                alpha))
 
+(def- (rgb color)
+  "The (red green blue) of a packed RGBA color."
+  (map (fn (shift) (bitwise-and (bitwise-arithmetic-shift color shift) 255)) '(-24 -16 -8)))
+
+(def (theme-key)
+  "The theme colours a terminal starts from. Paint caches key on it."
+  (list theme/TEXT theme/BACKGROUND))
+
+(def (apply-theme! session)
+  "Give the terminal the theme's default colours when they have changed."
+  (let ((term (session :term)))
+    (unless (equal? (theme-key) (term :theme))
+      (g/set-colors! term (rgb theme/TEXT) (rgb theme/BACKGROUND))
+      (g/update! term)
+      (put! term :theme (theme-key)))))
+
 (def (changed! session)
   ;; Paint caches key on this.
   (put! session :version (+ 1 (get session :version 0))))
@@ -216,7 +233,7 @@ advance, and its line height times :line-height."
 ;; settled size, depend only on those.
 (defmethod (ui/paint-key (w Terminal))
   (let ((session (w :session)))
-    (list (get session :version 0) (session :exit) (session :closed?) (font-key) (padding))))
+    (list (get session :version 0) (session :exit) (session :closed?) (font-key) (theme-key) (padding))))
 
 ;; The outer cache replays idle terminals; row caches reuse unchanged text
 ;; after output or focus changes. While an enclosing column
@@ -241,6 +258,7 @@ advance, and its line height times :line-height."
                         (g :focused?)
                         (session :exit)
                         (font-key)
+                        (theme-key)
                         (padding)
                         paint-terminal
                         paint-row
@@ -297,6 +315,7 @@ advance, and its line height times :line-height."
 (def (paint-terminal session g bounds fit?)
   (let ((start (time/seconds))
         (term (session :term)))
+    (apply-theme! session)
     (put! session :faces (faces (g :renderer)))
     (let ((metrics-key (list (font-key) (native/gpu-scale (g :renderer)))))
       (unless (equal? metrics-key (session :metrics-key))

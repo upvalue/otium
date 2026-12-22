@@ -4,4 +4,22 @@
 (check "running color" theme/GREEN (workspace/status-color :running))
 (set! theme/GREEN 123)
 (check "running color follows redefinition" 123 (workspace/status-color :running))
+
+;; Terminals take the theme's default colours, and follow it when it changes.
+(require manse.apps.terminal :as terminal)
+(require manse.ghostty :as g)
+
+(def session {:term (g/new 4 2)})
+
+(terminal/apply-theme! session)
+(set! theme/BACKGROUND 0x010203ff)
+(set! theme/TEXT 0xfdfeffff)
+(terminal/apply-theme! session)
+(check "terminal colors follow the theme"
+       '((253 254 255) (1 2 3))
+       (let ((colors (g/colors (session :term)))) (list (colors :foreground) (colors :background))))
+(g/free! (session :term))
+
+;; Columns and the lines between them fill the window exactly.
+(check "two halves and a line" 1032.0 (+ (* 2 (workspace/column-width 0.5 1032)) workspace/divider))
 (report "theme reload")

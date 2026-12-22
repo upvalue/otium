@@ -113,7 +113,7 @@
     (check "click updates the model" 1 (focused-id))
     (put! session-1 :cell-w 8)
     (put! session-1 :cell-h 16)
-    (terminal/fit! session-1 (ui/bounds 0 0 652 332))
+    (let ((padding (* 2 (terminal/padding)))) (terminal/fit! session-1 (ui/bounds 0 0 (+ 640 padding) (+ 320 padding))))
     (check "first grid resized" 20 (length (g/text (session-1 :term))))
     (check "second grid unchanged" 24 (length (g/text (session-2 :term))))
     (reconcile!)
@@ -194,7 +194,7 @@
 
 (check "workspace accepts app-owned nonterminal view"
        "A nonterminal app"
-       ((ui/instance (get (ui/children (get (ui/children (mixed-strip)) 0)) 2)) :text))
+       ((ui/instance (ui/find-key (mixed-strip) :body)) :text))
 (workspace/step! window)
 (check "workspace polls nonterminal apps" 1 (note :ticks))
 (check "app changes invalidate window" #t (window :dirty?))

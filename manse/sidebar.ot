@@ -32,16 +32,16 @@
               :radius 6
               :style :bare
               :background background
-              :hover (or background theme/SIDEBAR_HOVER)
+              :hover (or background theme/HOVER)
               :on-press on-press}
              (ui/row {:padding-x 8 :padding-y 6 :gap 8 :align-items :center} children)))
 
 (def- (icon-button key name on-press)
-  (ui/button {:key key :focusable #f :padding 4 :radius 4 :style :bare :hover theme/SIDEBAR_HOVER :on-press on-press}
+  (ui/button {:key key :focusable #f :padding 4 :radius 4 :style :bare :hover theme/HOVER :on-press on-press}
              (ui/icon {:name name :size 14 :color theme/FAINT})))
 
 (def- (header dispatch)
-  (ui/row {:padding-x 8 :padding-y 4 :align-items :center}
+  (ui/row {:height theme/HEADER_HEIGHT :padding-x 8 :align-items :center}
           (ui/label {:size 12 :grow 1 :color theme/FAINT} "Workspaces")
           (icon-button :new-workspace :plus (fn () (dispatch :workspace-new)))))
 
@@ -50,10 +50,7 @@
   ;; itself when it has no apps. The active workspace keeps brighter text.
   (let ((id (item :id))
         (filled? (and active? (not (strip/focused (item :strip))))))
-    (ui/row {:key (str "workspace-row-" id)
-             :align-items :center
-             :radius 6
-             :background (when filled? theme/SIDEBAR_SELECTED)}
+    (ui/row {:key (str "workspace-row-" id) :align-items :center :radius 6 :background (when filled? theme/SELECTED)}
             (ui/button {:key (str "expand-" id)
                         :focusable #f
                         :width CARET
@@ -69,7 +66,7 @@
             (row-button (str "workspace-" id)
                         (fn () (dispatch (list :workspace-select id)))
                         (- ROW_WIDTH CARET)
-                        (when filled? theme/SIDEBAR_SELECTED)
+                        (when filled? theme/SELECTED)
                         (ui/label {:size TEXT_SIZE
                                    :wrap #f
                                    :color (if active?
@@ -85,7 +82,7 @@
             (row-button (str "app-" app-id)
                         (fn () (dispatch (list :app-select workspace-id app-id)))
                         (- ROW_WIDTH CARET)
-                        (when focused? theme/SIDEBAR_SELECTED)
+                        (when focused? theme/SELECTED)
                         (ui/icon {:name (apps/icon (entry :app))
                                   :size 14
                                   :color (cond
@@ -100,13 +97,12 @@
                                   (fit (apps/label entry) (- ROW_WIDTH CARET 38)))))))
 
 (def (view state registry dispatch)
-  (ui/row {:key :sidebar-edge :width width :background theme/SIDEBAR_EDGE}
+  (ui/row {:key :sidebar-edge :width width :background theme/BORDER}
           (ui/column {:key :sidebar
                       :width (- width 1)
                       :padding-x PADDING
-                      :padding-y 10
                       :gap 2
-                      :background theme/SIDEBAR
+                      :background theme/BACKGROUND
                       :keymap {"Up" :sidebar-up
                                "Down" :sidebar-down
                                "Escape" :sidebar-dismiss

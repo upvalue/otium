@@ -11,7 +11,7 @@
    :hinting {:default :light :kind :choice :choices '(:none :light :normal :mono :light-subpixel)}
    :line-height {:default 1.0 :kind :number :min 0.5 :max 3}
    :fallback-fonts {:default #f :kind :names}
-   :padding {:default 6 :min 0 :max 16384}
+   :padding {:default 12 :min 0 :max 16384}
    :width {:default 900 :min 1 :max 16384}
    :height {:default 800 :min 1 :max 16384}
    :terminals {:default 0 :min 0 :max 16}

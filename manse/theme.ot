@@ -1,60 +1,48 @@
-;; Manse's colours and UI font, after Delta: near-black content, a slightly
-;; lighter sidebar, hairline edges and flat rows. Constants by convention, but
-;; plain defs, so reloading this file restyles Manse.
+;; Manse's colours and UI font: one near-black background everywhere, with
+;; spacing and text brightness telling regions apart and hairlines only where
+;; two regions touch. Constants by convention, but plain defs, so reloading
+;; this file restyles Manse, live terminals included.
 (ns manse.theme)
 (require otium.ui :as ui)
 (require otium.gfx :as gfx)
 (require manse.fonts :as fonts)
 
-(def BACKGROUND 0x191c1fff)
+(def BACKGROUND 0x0a0b0cff)
 
-(def PANEL 0x202327ff)
+(def SURFACE 0x1a1c1fff)
 
-(def SURFACE 0x2d2f35ff)
+(def HOVER 0x121315ff)
 
-(def HOVER 0x26292dff)
+(def SELECTED 0x181a1cff)
 
-(def SELECTED 0x2d3036ff)
+(def BORDER 0x1e2023ff)
 
-(def BORDER 0x33363cff)
-
-(def BORDER_VARIANT 0x292c31ff)
+(def FOCUS 0x3c4046ff)
 
 (def SCRIM 0x00000099)
 
-(def TEXT 0xe6e8ebff)
+(def TEXT 0xdcdee2ff)
 
-(def MUTED 0xa0a4abff)
+(def MUTED 0x969aa1ff)
 
-(def FAINT 0x6b7078ff)
+(def FAINT 0x666a71ff)
 
 (def ACCENT 0x74ade8ff)
 
 (def GREEN 0xa1c181ff)
 
-(def YELLOW 0xe5c07bff)
-
 (def RED 0xd07277ff)
-
-(def PURPLE 0xb477cfff)
-
-(def CYAN 0x6eb4bfff)
 
 (def HINT 0xe5c07bff)
 
-(def HINT_TEXT 0x191c1fff)
+(def HINT_TEXT 0x0a0b0cff)
 
 (def HINT_TYPED 0x8a7140ff)
 
-(def SIDEBAR 0x202327ff)
-
-(def SIDEBAR_EDGE 0x292c31ff)
-
-(def SIDEBAR_HOVER 0x272a2eff)
-
-(def SIDEBAR_SELECTED 0x2d2f35ff)
-
 (def UI_SIZE 13)
+
+;; Column titles and the sidebar's heading sit on one line.
+(def HEADER_HEIGHT 36)
 
 (def UI_FONT "Inter-Regular.otf")
 
@@ -63,9 +51,9 @@
       :text TEXT
       :muted FAINT
       :selection SELECTED
-      :focus ACCENT
+      :focus FOCUS
       :input BACKGROUND
-      :disabled PANEL
+      :disabled HOVER
       :accent-pressed SELECTED
       :accent ACCENT
       :surface SURFACE

@@ -4,6 +4,7 @@
 (require manse.apps.browser.model :as model)
 (require manse.apps.browser.inspect :as inspect)
 (require manse.apps.browser.paged-list :as paged)
+(require manse.settings :as settings)
 (require manse.theme :as theme)
 (require manse.widgets :as w)
 (require otium.dev :as dev)
@@ -55,24 +56,23 @@
 
 ;; Pieces
 
-(def (button text action &optional (style :plain))
-  (ui/button {:padding 6 :radius 6 :style style :on-press action}
-             (ui/label {:size 12
-                        :wrap #f
-                        :color (if (eq? style :accent)
-                                   theme/BACKGROUND
-                                   theme/TEXT)}
-                       text)))
+;; Buttons and list rows fill this far around their text when hovered or
+;; selected. Other text is inset to match, so it all shares a left edge.
+(def INSET 8)
+
+(def (button text action &optional (color theme/MUTED))
+  (ui/button {:padding INSET :radius 4 :style :bare :hover theme/SELECTED :on-press action}
+             (ui/label {:size 12 :wrap #f :color color} text)))
 
 (def (tab app tab label)
   (button label
           (fn () (set! (app :tab) tab))
           (if (eq? (app :tab) tab)
-              :accent
-              :bare)))
+              theme/TEXT
+              theme/FAINT)))
 
 (def (caption text)
-  (ui/label {:size 12 :wrap #f :color theme/FAINT} text))
+  (ui/row {:padding-x INSET} (ui/label {:size 12 :wrap #f :color theme/FAINT} text)))
 
 (def (status pending? done?)
   (caption (cond
@@ -183,7 +183,7 @@
 
 (defmethod (apps/view (app BrowserApp))
   (apply ui/column
-         {:grow 1 :padding 12 :gap 10}
+         {:grow 1 :padding-x (max 0 (- (settings/options :padding) INSET)) :padding-y 6 :gap 10}
          (ui/row {:gap 4 :align-items :center}
                  (tab app :namespaces "Namespaces")
                  (tab app :bindings "Bindings")

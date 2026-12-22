@@ -298,13 +298,13 @@ MANSE_KEYS runs actions by key name, separated by spaces, at iteration 40."
 
 ;; The view
 
-(def padding 8)
-
-(def gap 8)
+(def divider
+  "Width of the line between columns."
+  1)
 
 (def (column-width fraction viewport)
   "Width of a column taking fraction of the window, so that fractions summing to 1 fill it exactly."
-  (max 160 (- (* fraction (+ (- viewport (* 2 padding)) gap)) gap)))
+  (max 160 (- (* fraction (+ viewport divider)) divider)))
 
 (def (focused-column tree)
   "Only a direct child of the content strip is an app column."
@@ -402,17 +402,19 @@ one the last view asked for, e.g. by a click. Record the focus this view asks fo
 (def (header s entry focused?)
   (let ((info (apps/info (entry :app)))
         (label (strip/label-of s (entry :id))))
-    (ui/row {:height 30 :padding-x 10 :gap 8 :align-items :center}
-            (w/dot (status-color (get info :status)) 6)
+    ;; The title lines up with the terminal's text. Running is the normal
+    ;; state, so only other states get a dot.
+    (ui/row {:height theme/HEADER_HEIGHT :padding-x (settings/options :padding) :gap 8 :align-items :center}
+            (unless (eq? (get info :status) :running) (w/dot (status-color (get info :status)) 6))
             (w/text (if focused?
                         theme/TEXT
-                        theme/MUTED)
+                        theme/FAINT)
                     theme/UI_SIZE
                     (apps/label entry))
             (w/spacer)
             (if label
                 (w/hint-badge label (strip/typed s))
-                (w/text theme/FAINT 11 (strip/width-label s (entry :id)))))))
+                (when focused? (w/text theme/FAINT 11 (strip/width-label s (entry :id))))))))
 
 (def (column s entry viewport)
   (let ((id (entry :id))
@@ -430,27 +432,29 @@ one the last view asked for, e.g. by a click. Record the focus this view asks fo
                 :animate-size #t
                 :align-items :stretch
                 :width (column-width (strip/width-of s id) viewport)
-                :padding-x 1
-                :padding-y 1
-                :radius 6
                 :background theme/BACKGROUND
-                :border (if focused?
-                            theme/ACCENT
-                            theme/BORDER_VARIANT)
                 :on-press (fn ()
                             (strip/focus! s id)
                             (put! workspace :sidebar-focus? #f)
                             (invalidate!))}
                (header s entry focused?)
-               (ui/column {:height 1 :background theme/BORDER_VARIANT})
                body)))
+
+(def (columns s entries viewport)
+  "The strip's columns, edge to edge, with a line between neighbours."
+  (for ((id :in (strip/ids s))
+        (i :range (length (strip/ids s)))
+        (out :collect (list (when (> i 0)
+                              (ui/column {:key (str "divider-" id) :width divider :background theme/BORDER}))
+                            (column s (find (fn (entry) (equal? (entry :id) id)) entries) viewport))))
+    => out))
 
 (def (card title children)
   (ui/column {:width 360
               :padding 16
               :gap 10
               :radius 8
-              :background theme/PANEL
+              :background theme/BACKGROUND
               :border theme/BORDER
               ;; Take clicks so only the backdrop closes the popup.
               :on-press (fn () nil)}
@@ -507,6 +511,33 @@ one the last view asked for, e.g. by a click. Record the focus this view asks fo
                          "unknown"))
                 (row "Otium threads" (str (info :threads)))))))
 
+(def- PALETTE_ROW
+  "A command's row and the gap after it."
+  32)
+
+(def- PALETTE_HEIGHT (* 12 PALETTE_ROW))
+
+(def- (palette-row p command i selected?)
+  (ui/row {:key i
+           :height (- PALETTE_ROW 2)
+           :padding-x 10
+           :gap 10
+           :radius 4
+           :align-items :center
+           :background (when selected? theme/SELECTED)
+           :on-press (fn ()
+                       (put! p :selected i)
+                       (palette-run!))}
+          (ui/label {:size 13
+                     :wrap #f
+                     :width 0
+                     :grow 1
+                     :color (if selected?
+                                theme/TEXT
+                                theme/MUTED)}
+                    (command :name))
+          (when (command :key) (w/key-cap (command :key)))))
+
 (def (palette)
   (let ((p (workspace :palette))
         (matches (palette-matches))
@@ -515,7 +546,7 @@ one the last view asked for, e.g. by a click. Record the focus this view asks fo
                 :padding 8
                 :gap 2
                 :radius 8
-                :background theme/PANEL
+                :background theme/BACKGROUND
                 :border theme/BORDER
                 :on-press (fn () nil)}
                (ui/text-field {:key :palette-query
@@ -531,28 +562,15 @@ one the last view asked for, e.g. by a click. Record the focus this view asks fo
                (ui/column {:height 6})
                (if (null? matches)
                    (ui/row {:padding 10} (ui/label {:size 13 :color theme/FAINT} "No matching commands"))
-                   (for ((c :in matches)
-                         (i :range (length matches))
-                         (out :collect (ui/row {:key i
-                                                :padding-x 10
-                                                :padding-y 7
-                                                :gap 10
-                                                :radius 4
-                                                :align-items :center
-                                                :background (when (= i selected) theme/SELECTED)
-                                                :on-press (fn ()
-                                                            (put! p :selected i)
-                                                            (palette-run!))}
-                                               (ui/label {:size 13
-                                                          :wrap #f
-                                                          :width 0
-                                                          :grow 1
-                                                          :color (if (= i selected)
-                                                                     theme/TEXT
-                                                                     theme/MUTED)}
-                                                         (c :name))
-                                               (when (c :key) (w/key-cap (c :key))))))
-                     => out)))))
+                   (ui/scroll {:key :palette-list
+                               :axis :y
+                               :gap 2
+                               :height (min PALETTE_HEIGHT (* PALETTE_ROW (length matches)))
+                               :reveal selected}
+                              (for ((c :in matches)
+                                    (i :range (length matches))
+                                    (out :collect (palette-row p c i (= i selected))))
+                                => out))))))
 
 (def (popup name)
   "A card over the whole window. Escape, its own key or a click outside closes it;
@@ -585,9 +603,15 @@ the other popup's key switches to that one. The palette sits near the top."
                       (list (ui/text-field {:key :rename
                                             :focus #t
                                             :height 36
+                                            :size 14
+                                            :font :ui
                                             :value (workspace :rename)
                                             :on-change (fn (value) (put! workspace :rename value))})
-                            (ui/button {:on-press (fn () (action! :rename-save))} "Save")))))
+                            (ui/button {:padding 8
+                                        :radius 6
+                                        :size theme/UI_SIZE
+                                        :on-press (fn () (action! :rename-save))}
+                                       "Save")))))
              (w/spacer)))
 
 (def (view tree)
@@ -615,17 +639,16 @@ the other popup's key switches to that one. The palette sits near the top."
                   (unless narrow? (sidebar/view (workspace :groups) (workspace :apps) (fn (action) (action! action))))
                   (ui/column {:width 0 :grow 1}
                              (when narrow?
-                               (ui/button {:on-press (fn () (action! :sidebar)) :height 32}
+                               (ui/button {:on-press (fn () (action! :sidebar))
+                                           :height 32
+                                           :padding 0
+                                           :radius 0
+                                           :size theme/UI_SIZE
+                                           :style :bare
+                                           :hover theme/HOVER}
                                           ((groups/active (workspace :groups)) :name)))
-                             (ui/scroll {:key :strip
-                                         :axis :x
-                                         :grow 1
-                                         :padding padding
-                                         :gap gap
-                                         :reveal (strip/focused s)}
-                                        (map (fn (id)
-                                               (column s (find (fn (entry) (equal? (entry :id) id)) entries) viewport))
-                                             (strip/ids s)))))
+                             (ui/scroll {:key :strip :axis :x :grow 1 :reveal (strip/focused s)}
+                                        (columns s entries viewport))))
           (when (and narrow? (workspace :drawer?))
             (ui/row {:key :workspace-drawer :overlay #t :modal #t :background theme/SCRIM}
                     (sidebar/view (workspace :groups) (workspace :apps) (fn (action) (action! action)))

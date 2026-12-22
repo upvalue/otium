@@ -179,6 +179,8 @@ bool oti_reclaim(ot_state* rt) {
   /* The collection also clears the reclaim marks, including those left by
    * a mark that failed partway. */
   oti_heap_collect(&rt->heap);
+  /* Collecting makes room for fast allocation, which GC stress does without. */
+  if (rt->stress_gc) oti_heap_set_ready(&rt->heap, rt->heap.used);
   if (rt->stack_stale > rt->sp) rt->stack_stale = rt->sp;
   oti_foreign_collect(rt);
   free(m.functions);

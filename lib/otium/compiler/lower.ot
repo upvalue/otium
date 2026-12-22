@@ -27,87 +27,149 @@
 ;; code: allocation past the heap's end, primitives on anything but
 ;; fixnums and pairs, the poll, errors.
 
-(ns otium.compiler.lower
-  (:require (otium.compiler.convert :as cv)
-            (otium.compiler.options :as options)))
+(ns otium.compiler.lower (:require (otium.compiler.convert :as cv) (otium.compiler.options :as options)))
 
 ;; --- Representation ---------------------------------------------------------
 
 ;; Machine words of immediates, and object layouts, as in c/src/internal.h.
 (def word-nil 2)
+
 (def word-false 6)
+
 (def word-true 10)
+
 (def word-empty 14)
+
 (def word-unbound 18)
+
 (def word-eof 30)
+
 (def kind-pair 1)
+
 (def kind-box 2)
+
 (def kind-closure 3)
+
 (def kind-float 4)
+
 (def kind-array 8)
+
 (def kind-array-data 12)
+
 (def kind-record 29)
+
 (def offset-array-data 16)
+
 (def offset-array-length 24)
+
 (def offset-array-capacity 32)
+
 (def offset-array-items 16)
+
 (def offset-float 16)
+
 (def header-bytes 16)
+
 ;; The smallest OTI_LARGE_MIN in c/src/heap.h, so native code is right for
 ;; either collector profile.
 (def large-object-bytes 2048)
+
 (def offset-kind 12)
+
 (def offset-car 16)
+
 (def offset-cdr 24)
+
 (def offset-bytes-length 16)
+
 (def offset-bytes-data 24)
+
 (def kind-bytevector 22)
+
 (def offset-record-type 16)
+
 (def offset-record-values 24)
+
 (def offset-box 16)
+
 (def offset-code 16)
+
 (def offset-captures 24)
 
 ;; Helpers in native.c, by number.
 (def h-alloc 0)
+
 (def h-prim1 1)
+
 (def h-prim2 2)
+
 (def h-arity 3)
+
 (def h-unbound 4)
+
 (def h-uninitialized 5)
+
 (def h-define 6)
+
 (def h-set-global 7)
+
 (def h-poll 8)
+
 (def h-rest 9)
+
 (def h-try 10)
+
 (def h-end-try 11)
+
 (def h-raise 12)
+
 (def h-cleanup 13)
+
 (def h-run-cleanup 14)
+
 (def h-handlers 15)
+
 (def h-unhandlers 16)
+
 (def h-bind-param 17)
+
 (def h-unbind-params 18)
+
 (def h-make-param 19)
+
 (def h-restarts 20)
+
 (def h-end-restarts 21)
+
 (def h-restart-apply 22)
+
 (def h-evaluator 23)
+
 (def h-pop-cleanup 24)
+
 (def h-builtin 25)
+
 (def h-proof-failed 26)
 
 ;; State fields.
 (def sf-heap-end 0)
+
 (def sf-heap-start 1)
+
 (def sf-limit 2)
+
 (def sf-args 3)
+
 (def sf-call-other 4)
+
 (def sf-native-sp 5)
+
 (def sf-callee 6)
+
 (def sf-argc 7)
 
-(def (builtin-id name) (quotient (%native-builtin name) 256))
+(def (builtin-id name)
+  (quotient (%native-builtin name) 256))
 
 (def- builtin-ids
   (let ((t {}))
@@ -117,14 +179,15 @@
 
 ;; The operand for a constant: an immediate when it is one, else nil.
 (def (immediate value)
-  (cond ((int? value) [:fix value])
-        ((nil? value) [:imm word-nil])
-        ((eq? value #t) [:imm word-true])
-        ((eq? value #f) [:imm word-false])
-        ((null? value) [:imm word-empty])
-        ((char? value) [:imm (+ (* (char->integer value) 256) 22)])
-        ((eof-object? value) [:imm word-eof])
-        (else nil)))
+  (cond
+    ((int? value) [:fix value])
+    ((nil? value) [:imm word-nil])
+    ((eq? value #t) [:imm word-true])
+    ((eq? value #f) [:imm word-false])
+    ((null? value) [:imm word-empty])
+    ((char? value) [:imm (+ (* (char->integer value) 256) 22)])
+    ((eof-object? value) [:imm word-eof])
+    (else nil)))
 
 ;; --- Units ------------------------------------------------------------------
 
@@ -137,7 +200,13 @@
 (defrecord Unit (labels literals cells cell-map functions statics pending namespace descriptors max-args))
 
 (def (new-unit)
-  (make-unit :labels 0 :literals [] :cells [] :cell-map {} :functions [] :statics [] :pending []
+  (make-unit :labels 0
+             :literals []
+             :cells []
+             :cell-map {}
+             :functions []
+             :statics []
+             :pending []
              :namespace (current-ns)))
 
 (def (unit-label! u)
@@ -148,11 +217,10 @@
 (def (literal! u value)
   (let ((literals (unit-literals u)))
     (let find-it ((i 0))
-      (cond ((= i (length literals))
-             (push! literals value)
-             i)
-            ((eq? (get literals i) value) i)
-            (else (find-it (+ i 1)))))))
+      (cond
+        ((= i (length literals)) (push! literals value) i)
+        ((eq? (get literals i) value) i)
+        (else (find-it (+ i 1)))))))
 
 ;; A literal no other use shares, for a static closure.
 (def (fresh-literal! u)
@@ -189,8 +257,27 @@
 ;; variable lives by id, :handlers the landing labels in scope, :loops the
 ;; heads and registers of inline loops.
 (defrecord Context
-  (u info code cold next raw locs handlers loops closure params optional-regs rest-reg live ranges
-   location spills save-base swap target stage slots)
+  (u info
+     code
+     cold
+     next
+     raw
+     locs
+     handlers
+     loops
+     closure
+     params
+     optional-regs
+     rest-reg
+     live
+     ranges
+     location
+     spills
+     save-base
+     swap
+     target
+     stage
+     slots)
   :prefix fc)
 
 (def (make-context u info)
@@ -208,13 +295,17 @@
       (put! raw n #t))
     n))
 
-(def (emit! fc ins) (push! (fc-code fc) ins))
+(def (emit! fc ins)
+  (push! (fc-code fc) ins))
 
-(def (cold! fc ins) (push! (fc-cold fc) ins))
+(def (cold! fc ins)
+  (push! (fc-cold fc) ins))
 
-(def (label! fc) (unit-label! (fc-u fc)))
+(def (label! fc)
+  (unit-label! (fc-u fc)))
 
-(def (vreg? x) (int? x))
+(def (vreg? x)
+  (int? x))
 
 ;; An operand in a register.
 (def (in-vreg fc op)
@@ -238,41 +329,41 @@
 
 ;; --- Variables ----------------------------------------------------------------
 
-(def (boxed? var) (and (cv/var-captured var) (or (cv/var-assigned var) (cv/var-early var))))
+(def (boxed? var)
+  (and (cv/var-captured var) (or (cv/var-assigned var) (cv/var-early var))))
 
-(def (closure-reg fc) (fc-closure fc))
+(def (closure-reg fc)
+  (fc-closure fc))
 
 ;; Where var is: [:reg v], [:box v], or [:cap index boxed?].
 (def (var-loc fc var)
   (or (get (fc-locs fc) (cv/var-id var))
       (let ((captures (cv/fn-captures (fc-info fc))))
         (let find-it ((i 0))
-          (cond ((= i (length captures))
-                 (error "native compiler: variable not in scope" (cv/var-name var)))
-                ((eq? (get captures i) var) [:cap i (boxed? var)])
-                (else (find-it (+ i 1))))))))
+          (cond
+            ((= i (length captures)) (error "native compiler: variable not in scope" (cv/var-name var)))
+            ((eq? (get captures i) var) [:cap i (boxed? var)])
+            (else (find-it (+ i 1))))))))
 
-(def (capture-mem fc i) [:mem (closure-reg fc) (+ offset-captures (* 8 i))])
+(def (capture-mem fc i)
+  [:mem (closure-reg fc) (+ offset-captures (* 8 i))])
 
 ;; A register reading var, checked for initialization when check is true.
 (def (read-var fc var check offset)
   (let ((loc (var-loc fc var)))
     (case (get loc 0)
-      ((:reg)
-       (when check (check-bound fc (get loc 1) 0 offset))
-       (get loc 1))
+      ((:reg) (when check (check-bound fc (get loc 1) 0 offset)) (get loc 1))
       ((:box)
        (let ((v (vreg! fc)))
          (emit! fc [:mov v [:mem (get loc 1) offset-box]])
          (check-bound fc v 0 offset)
          v))
-      (else
-       (let ((v (vreg! fc)))
-         (emit! fc [:mov v (capture-mem fc (get loc 1))])
-         (when (get loc 2)
-           (emit! fc [:mov v [:mem v offset-box]])
-           (check-bound fc v 1 offset))
-         v)))))
+      (else (let ((v (vreg! fc)))
+              (emit! fc [:mov v (capture-mem fc (get loc 1))])
+              (when (get loc 2)
+                (emit! fc [:mov v [:mem v offset-box]])
+                (check-bound fc v 1 offset))
+              v)))))
 
 (def (check-bound fc v captured offset)
   (let ((slow (label! fc)))
@@ -285,10 +376,10 @@
     (case (get loc 0)
       ((:reg) (emit! fc [:mov (get loc 1) value]))
       ((:box) (emit! fc [:mov [:mem (get loc 1) offset-box] (in-vreg fc value)]))
-      (else
-       (let ((b (vreg! fc)) (v (in-vreg fc value)))
-         (emit! fc [:mov b (capture-mem fc (get loc 1))])
-         (emit! fc [:mov [:mem b offset-box] v]))))))
+      (else (let ((b (vreg! fc))
+                  (v (in-vreg fc value)))
+              (emit! fc [:mov b (capture-mem fc (get loc 1))])
+              (emit! fc [:mov [:mem b offset-box] v]))))))
 
 ;; Bind var to a value just computed: in a box when it needs one.
 (def (bind-var fc var value offset)
@@ -311,8 +402,10 @@
 
 (def (allocate-inline fc kind fields bytes offset)
   (let ((size (+ header-bytes (* 8 fields) bytes))
-        (p (vreg! fc)) (top (raw! fc))
-        (slow (label! fc)) (join (label! fc)))
+        (p (vreg! fc))
+        (top (raw! fc))
+        (slow (label! fc))
+        (join (label! fc)))
     (emit! fc [:op2 :add 0 top [:alloc] [:imm size]])
     (emit! fc [:cmpj :gt top [:state sf-heap-end] slow])
     (emit! fc [:mov p [:alloc]])
@@ -334,10 +427,13 @@
 ;; Operands that are immediates can be stored directly; others go through a
 ;; register so an instruction has at most one register-based memory operand.
 (def (in-vreg-or-imm fc op)
-  (if (and (array? op) (memq (get op 0) '(:imm :fix))) op (in-vreg fc op)))
+  (if (and (array? op) (memq (get op 0) '(:imm :fix)))
+      op
+      (in-vreg fc op)))
 
 (def (make-pair fc a b offset)
-  (let ((a (in-vreg-or-imm fc a)) (b (in-vreg-or-imm fc b)))
+  (let ((a (in-vreg-or-imm fc a))
+        (b (in-vreg-or-imm fc b)))
     (let ((p (allocate fc kind-pair 2 0 offset)))
       (emit! fc [:mov [:mem p offset-car] a])
       (emit! fc [:mov [:mem p offset-cdr] b])
@@ -345,7 +441,8 @@
 
 ;; --- Expressions -------------------------------------------------------------
 
-(def (node-offset node) (get node 1))
+(def (node-offset node)
+  (get node 1))
 
 ;; The value of node as an operand.
 (def (value fc node)
@@ -354,12 +451,11 @@
       ((:const) (constant fc (get node 2)))
       ((:unbound) [:imm word-unbound])
       ((:lref) (read-var fc (get node 2) (get node 3) offset))
-      ((:lset)
-       (write-var fc (get node 2) (value fc (get node 3)))
-       [:imm word-nil])
+      ((:lset) (write-var fc (get node 2) (value fc (get node 3))) [:imm word-nil])
       ((:gref) (global-ref fc (get node 2) offset))
       ((:gdef)
-       (let ((v (in-vreg fc (value fc (get node 3)))) (r (vreg! fc)))
+       (let ((v (in-vreg fc (value fc (get node 3))))
+             (r (vreg! fc)))
          (ccall! fc h-define [[:cellidx (cell! (fc-u fc) (get node 2))] v] r offset)
          r))
       ((:gset)
@@ -368,11 +464,10 @@
          [:imm word-nil]))
       ((:seq)
        (let ((nodes (get node 2)))
-         (for ((i :range (- (length nodes) 1))) (effect fc (get nodes i)))
+         (for ((i :range (- (length nodes) 1)))
+           (effect fc (get nodes i)))
          (value fc (get nodes (- (length nodes) 1)))))
-      ((:let)
-       (bind-let fc node)
-       (value fc (get node 4)))
+      ((:let) (bind-let fc node) (value fc (get node 4)))
       ((:fn) (closure fc (get node 2) offset))
       ((:prim) (primitive fc (get node 2) (get node 3) offset))
       ((:gprim)
@@ -400,19 +495,23 @@
 ;; Nodes with control flow deliver their value to a target: a register and a
 ;; label to jump to.
 (def (via-target fc node)
-  (let ((r (vreg! fc)) (done (label! fc)))
+  (let ((r (vreg! fc))
+        (done (label! fc)))
     (tail fc node [r done])
     (emit! fc [:label done])
     r))
 
-(def (effect fc node) (value fc node))
+(def (effect fc node)
+  (value fc node))
 
 (def (constant fc value)
-  (or (immediate value)
-      [:const (literal! (fc-u fc) value)]))
+  (or (immediate value) [:const (literal! (fc-u fc) value)]))
 
 (def (global-ref fc cell offset)
-  (let ((v (vreg! fc)) (t (raw! fc)) (slow (label! fc)) (j (cell! (fc-u fc) cell)))
+  (let ((v (vreg! fc))
+        (t (raw! fc))
+        (slow (label! fc))
+        (j (cell! (fc-u fc) cell)))
     (emit! fc [:mov v [:cell j 0]])
     (emit! fc [:op2 :and 0 t v [:imm 255]])
     (emit! fc [:cmpj :eq t [:imm word-unbound] slow])
@@ -421,9 +520,12 @@
     v))
 
 (def (bind-let fc node)
-  (let ((vars (get node 2)) (inits (get node 3)) (offset (node-offset node)))
+  (let ((vars (get node 2))
+        (inits (get node 3))
+        (offset (node-offset node)))
     (for ((i :range (length vars)))
-      (let ((var (get vars i)) (init (get inits i)))
+      (let ((var (get vars i))
+            (init (get inits i)))
         (if (self-capture? var init)
             ;; A function that captures the variable it's bound to, as for
             ;; a named let whose name is assigned: the box comes first.
@@ -438,36 +540,34 @@
 ;; Deliver node's value to target: nil returns it from the function, [r label]
 ;; puts it in r and jumps to label.
 (def (tail fc node target)
-  (let ((offset (node-offset node)))
-    (case (get node 0)
-      ((:if)
-       (let ((otherwise (label! fc)))
-         (test fc (get node 2) otherwise)
-         (tail fc (get node 3) target)
-         (emit! fc [:label otherwise])
-         (tail fc (get node 4) target)))
-      ((:seq)
-       (let ((nodes (get node 2)))
-         (for ((i :range (- (length nodes) 1))) (effect fc (get nodes i)))
-         (tail fc (get nodes (- (length nodes) 1)) target)))
-      ((:let)
-       (bind-let fc node)
-       (tail fc (get node 4) target))
-      ((:call :gcall :bcall)
-       (if (and (nil? target) (tail-call? node))
-           (call fc node nil #t)
-           (let ((r (vreg! fc)))
-             (call fc node r #f)
-             (deliver fc r target))))
-      ((:loop) (inline-loop fc node target))
-      ((:recur) (recur fc node))
-      ((:while) (while-loop fc node) (deliver fc [:imm word-nil] target))
-      ((:try) (deliver fc (try-form fc node) target))
-      ((:cleanup) (deliver fc (cleanup-form fc node) target))
-      ((:handlers) (deliver fc (handlers-form fc node) target))
-      ((:params) (deliver fc (params-form fc node) target))
-      ((:restarts) (deliver fc (restarts-form fc node) target))
-      (else (deliver fc (value fc node) target)))))
+  (case (get node 0)
+    ((:if)
+     (let ((otherwise (label! fc)))
+       (test fc (get node 2) otherwise)
+       (tail fc (get node 3) target)
+       (emit! fc [:label otherwise])
+       (tail fc (get node 4) target)))
+    ((:seq)
+     (let ((nodes (get node 2)))
+       (for ((i :range (- (length nodes) 1)))
+         (effect fc (get nodes i)))
+       (tail fc (get nodes (- (length nodes) 1)) target)))
+    ((:let) (bind-let fc node) (tail fc (get node 4) target))
+    ((:call :gcall :bcall)
+     (if (and (nil? target) (tail-call? node))
+         (call fc node nil #t)
+         (let ((r (vreg! fc)))
+           (call fc node r #f)
+           (deliver fc r target))))
+    ((:loop) (inline-loop fc node target))
+    ((:recur) (recur fc node))
+    ((:while) (while-loop fc node) (deliver fc [:imm word-nil] target))
+    ((:try) (deliver fc (try-form fc node) target))
+    ((:cleanup) (deliver fc (cleanup-form fc node) target))
+    ((:handlers) (deliver fc (handlers-form fc node) target))
+    ((:params) (deliver fc (params-form fc node) target))
+    ((:restarts) (deliver fc (restarts-form fc node) target))
+    (else (deliver fc (value fc node) target))))
 
 (def (deliver fc op target)
   (if (nil? target)
@@ -482,23 +582,21 @@
 (def (test fc node otherwise)
   (case (get node 0)
     ((:prim) (test-primitive fc (get node 2) (get node 3) otherwise (node-offset node)))
-    ((:const)
-     (unless (and (not (nil? (get node 2))) (not (eq? (get node 2) #f)))
-       (emit! fc [:jump otherwise])))
+    ((:const) (unless (and (not (nil? (get node 2))) (not (eq? (get node 2) #f))) (emit! fc [:jump otherwise])))
     ((:if)
-     (let ((alt (label! fc)) (done (label! fc)))
+     (let ((alt (label! fc))
+           (done (label! fc)))
        (test fc (get node 2) alt)
        (test fc (get node 3) otherwise)
        (emit! fc [:jump done])
        (emit! fc [:label alt])
        (test fc (get node 4) otherwise)
        (emit! fc [:label done])))
-    ((:let)
-     (bind-let fc node)
-     (test fc (get node 4) otherwise))
+    ((:let) (bind-let fc node) (test fc (get node 4) otherwise))
     ((:seq)
      (let ((nodes (get node 2)))
-       (for ((i :range (- (length nodes) 1))) (effect fc (get nodes i)))
+       (for ((i :range (- (length nodes) 1)))
+         (effect fc (get nodes i)))
        (test fc (get nodes (- (length nodes) 1)) otherwise)))
     ((:known)
      (if (inline-test? node)
@@ -522,19 +620,16 @@
     (emit! fc [:cmpj :ne k [:imm kind-pair] slow])))
 
 (def (both-fixnums fc a b slow)
-  (cond ((fixnum-operand? b)
-         (emit! fc [:op2u :and :zero a [:imm 1]])
-         (emit! fc [:jcond :zero slow]))
-        ((fixnum-operand? a)
-         (emit! fc [:op2u :and :zero b [:imm 1]])
-         (emit! fc [:jcond :zero slow]))
-        (else
-         (let ((t (raw! fc)))
-           (emit! fc [:op2 :and 0 t a b])
-           (emit! fc [:op2u :and :zero t [:imm 1]])
-           (emit! fc [:jcond :zero slow])))))
+  (cond
+    ((fixnum-operand? b) (emit! fc [:op2u :and :zero a [:imm 1]]) (emit! fc [:jcond :zero slow]))
+    ((fixnum-operand? a) (emit! fc [:op2u :and :zero b [:imm 1]]) (emit! fc [:jcond :zero slow]))
+    (else (let ((t (raw! fc)))
+            (emit! fc [:op2 :and 0 t a b])
+            (emit! fc [:op2u :and :zero t [:imm 1]])
+            (emit! fc [:jcond :zero slow])))))
 
-(def (fixnum-operand? op) (and (array? op) (eq? (get op 0) :fix)))
+(def (fixnum-operand? op)
+  (and (array? op) (eq? (get op 0) :fix)))
 
 ;; A fixnum operand whose doubled value, the difference its tagged word
 ;; makes to a sum, is itself a fixnum: an immediate the compiler can work out.
@@ -545,29 +640,38 @@
 ;; Operands for a binary primitive: registers, or fixnum immediates.
 (def (operand fc node)
   (let ((op (value fc node)))
-    (if (fixnum-operand? op) op (in-vreg fc op))))
+    (if (fixnum-operand? op)
+        op
+        (in-vreg fc op))))
 
-(def- comparisons
-  {'< [:slt :sge] '<= [:sle :sgt] '> [:sgt :sle] '>= [:sge :slt] '= [:eq :ne]})
+(def- comparisons {'< [:slt :sge] '<= [:sle :sgt] '> [:sgt :sle] '>= [:sge :slt] '= [:eq :ne]})
 
 (def (slow-builtin fc name args r offset join)
   (let ((slow (label! fc)))
     (cold! fc [:label slow])
-    (cold-ccall! fc (if (= (length args) 1) h-prim1 h-prim2)
-                 (list-to-array (cons [:imm (get builtin-ids name)] (array-to-list args))) r offset)
+    (cold-ccall! fc
+                 (if (= (length args) 1)
+                     h-prim1
+                     h-prim2)
+                 (list-to-array (cons [:imm (get builtin-ids name)] (array-to-list args)))
+                 r
+                 offset)
     (cold! fc [:jump join])
     slow))
 
 ;; Emit into the cold section: what thunk emits as hot code goes there, and
 ;; its own slow paths after it.
 (def (in-cold fc thunk)
-  (let ((code (fc-code fc)) (cold (fc-cold fc)) (colder []))
+  (let ((code (fc-code fc))
+        (cold (fc-cold fc))
+        (colder []))
     (set-fc-code! fc cold)
     (set-fc-cold! fc colder)
     (thunk)
     (set-fc-code! fc code)
     (set-fc-cold! fc cold)
-    (for ((ins :in colder)) (push! cold ins))))
+    (for ((ins :in colder))
+      (push! cold ins))))
 
 (def (float-check fc x otherwise)
   (let ((k (raw! fc)))
@@ -582,17 +686,17 @@
   (let ((builtin (slow-builtin fc name [a b] r offset join)))
     (if (and (vreg? a) (vreg? b))
         (let ((slow (label! fc)))
-          (in-cold fc (fn ()
-                        (emit! fc [:label slow])
-                        (float-check fc a builtin)
-                        (float-check fc b builtin)
-                        (let ((p (allocate fc kind-float 0 8 offset)))
-                          (emit! fc [:fmov [:freg 0] [:mem a offset-float]])
-                          (emit! fc [:fop2 (get {'+ :add '- :sub '* :mul} name) [:freg 0] [:freg 0]
-                                     [:mem b offset-float]])
-                          (emit! fc [:fmov [:mem p offset-float] [:freg 0]])
-                          (emit! fc [:mov r p])
-                          (emit! fc [:jump join]))))
+          (in-cold fc
+                   (fn ()
+                     (emit! fc [:label slow])
+                     (float-check fc a builtin)
+                     (float-check fc b builtin)
+                     (let ((p (allocate fc kind-float 0 8 offset)))
+                       (emit! fc [:fmov [:freg 0] [:mem a offset-float]])
+                       (emit! fc [:fop2 (get {'+ :add '- :sub '* :mul} name) [:freg 0] [:freg 0] [:mem b offset-float]])
+                       (emit! fc [:fmov [:mem p offset-float] [:freg 0]])
+                       (emit! fc [:mov r p])
+                       (emit! fc [:jump join]))))
           slow)
         builtin)))
 
@@ -602,41 +706,41 @@
 (def (slow-comparison fc name a b r offset join otherwise cont)
   (let ((builtin (slow-builtin fc name [a b] r offset join)))
     (if (and (vreg? a) (vreg? b))
-        (let ((slow (label! fc)) (x (raw! fc)))
-          (in-cold fc (fn ()
-                        (emit! fc [:label slow])
-                        (float-check fc a builtin)
-                        (float-check fc b builtin)
-                        (emit! fc [:fmov [:freg 0] [:mem a offset-float]])
-                        (emit! fc [:mov x b])
-                        (emit! fc [:fcmpj (get float-false name) [:freg 0] [:mem x offset-float] otherwise])
-                        (emit! fc [:jump cont])))
+        (let ((slow (label! fc))
+              (x (raw! fc)))
+          (in-cold fc
+                   (fn ()
+                     (emit! fc [:label slow])
+                     (float-check fc a builtin)
+                     (float-check fc b builtin)
+                     (emit! fc [:fmov [:freg 0] [:mem a offset-float]])
+                     (emit! fc [:mov x b])
+                     (emit! fc [:fcmpj (get float-false name) [:freg 0] [:mem x offset-float] otherwise])
+                     (emit! fc [:jump cont])))
           slow)
         builtin)))
 
 (def (fixnum-arithmetic fc name a b r)
   (case name
     ((+)
-     (cond ((doubles-to-fixnum? b) (emit! fc [:op2 :add 0 r a [:imm (* 2 (get b 1))]]))
-           ((doubles-to-fixnum? a) (emit! fc [:op2 :add 0 r b [:imm (* 2 (get a 1))]]))
-           (else
-            (emit! fc [:op2 :add 0 r (in-vreg fc a) b])
-            (emit! fc [:op2 :sub 0 r r [:imm 1]]))))
+     (cond
+       ((doubles-to-fixnum? b) (emit! fc [:op2 :add 0 r a [:imm (* 2 (get b 1))]]))
+       ((doubles-to-fixnum? a) (emit! fc [:op2 :add 0 r b [:imm (* 2 (get a 1))]]))
+       (else (emit! fc [:op2 :add 0 r (in-vreg fc a) b]) (emit! fc [:op2 :sub 0 r r [:imm 1]]))))
     ((-)
      (if (doubles-to-fixnum? b)
          (emit! fc [:op2 :sub 0 r a [:imm (* 2 (get b 1))]])
          (begin
            (emit! fc [:op2 :sub 0 r (in-vreg fc a) b])
            (emit! fc [:op2 :add 0 r r [:imm 1]]))))
-    (else
-     (let ((x (raw! fc)) (y (raw! fc)))
-       (emit! fc [:op2 :sub 0 x a [:imm 1]])
-       (emit! fc [:op2 :ashr 0 y b [:imm 1]])
-       (emit! fc [:op2 :mul 0 x x y])
-       (emit! fc [:op2 :add 0 r x [:imm 1]])))))
+    (else (let ((x (raw! fc))
+                (y (raw! fc)))
+            (emit! fc [:op2 :sub 0 x a [:imm 1]])
+            (emit! fc [:op2 :ashr 0 y b [:imm 1]])
+            (emit! fc [:op2 :mul 0 x x y])
+            (emit! fc [:op2 :add 0 r x [:imm 1]])))))
 
-(def- checked-names
-  {'%fx+ '+ '%fx- '- '%fx* '* '%fx< '< '%fx<= '<= '%fx> '> '%fx>= '>= '%fx= '=})
+(def- checked-names {'%fx+ '+ '%fx- '- '%fx* '* '%fx< '< '%fx<= '<= '%fx> '> '%fx>= '>= '%fx= '=})
 
 ;; Where a failed check of an unchecked operation goes, in check mode.
 (def (proof-trap fc offset)
@@ -648,18 +752,28 @@
 (def (primitive fc name args offset)
   (case name
     ((car cdr)
-     (let ((x (in-vreg fc (value fc (get args 0)))) (r (vreg! fc)) (join (label! fc)))
+     (let ((x (in-vreg fc (value fc (get args 0))))
+           (r (vreg! fc))
+           (join (label! fc)))
        (let ((slow (slow-builtin fc name [x] r offset join)))
          (pair-check fc x slow)
-         (emit! fc [:mov r [:mem x (if (eq? name 'car) offset-car offset-cdr)]])
+         (emit! fc
+                [:mov r
+                 [:mem x
+                  (if (eq? name 'car)
+                      offset-car
+                      offset-cdr)]])
          (emit! fc [:label join])
          r)))
     ((cons)
      (let ((a (value fc (get args 0))))
-       (let ((a (in-vreg-or-imm fc a)) (b (value fc (get args 1))))
+       (let ((a (in-vreg-or-imm fc a))
+             (b (value fc (get args 1))))
          (make-pair fc a b offset))))
     ((+ - *)
-     (let ((a (operand fc (get args 0))) (b (operand fc (get args 1))) (r (vreg! fc))
+     (let ((a (operand fc (get args 0)))
+           (b (operand fc (get args 1)))
+           (r (vreg! fc))
            (join (label! fc)))
        (let ((slow (slow-arithmetic fc name a b r offset join)))
          (both-fixnums fc a b slow)
@@ -669,21 +783,26 @@
     ;; Unchecked operations the types pass proved safe. Check mode keeps the
     ;; check, and a failure traps.
     ((%car %cdr)
-     (let ((x (in-vreg fc (value fc (get args 0)))) (r (vreg! fc)))
+     (let ((x (in-vreg fc (value fc (get args 0))))
+           (r (vreg! fc)))
        (when options/check-mode (pair-check fc x (proof-trap fc offset)))
-       (emit! fc [:mov r [:mem x (if (eq? name '%car) offset-car offset-cdr)]])
+       (emit! fc
+              [:mov r
+               [:mem x
+                (if (eq? name '%car)
+                    offset-car
+                    offset-cdr)]])
        r))
     ((%fx+ %fx- %fx*)
-     (let ((a (operand fc (get args 0))) (b (operand fc (get args 1))) (r (vreg! fc)))
+     (let ((a (operand fc (get args 0)))
+           (b (operand fc (get args 1)))
+           (r (vreg! fc)))
        (when options/check-mode (both-fixnums fc a b (proof-trap fc offset)))
        (fixnum-arithmetic fc (get checked-names name) a b r)
        r))
-    ((%fx< %fx<= %fx> %fx>= %fx=)
-     (boolean fc (fn (otherwise) (test-primitive fc name args otherwise offset))))
-    ((< <= > >= =)
-     (boolean fc (fn (otherwise) (test-primitive fc name args otherwise offset))))
-    ((eq? not null? pair?)
-     (boolean fc (fn (otherwise) (test-primitive fc name args otherwise offset))))
+    ((%fx< %fx<= %fx> %fx>= %fx=) (boolean fc (fn (otherwise) (test-primitive fc name args otherwise offset))))
+    ((< <= > >= =) (boolean fc (fn (otherwise) (test-primitive fc name args otherwise offset))))
+    ((eq? not null? pair?) (boolean fc (fn (otherwise) (test-primitive fc name args otherwise offset))))
     (else (error "native compiler: unknown primitive" name))))
 
 ;; get, put! and length on an array with a fixnum index in range, inline; the
@@ -691,10 +810,15 @@
 ;; so only another namespace's global needs checking that it still holds the
 ;; builtin.
 (def (guarded-primitive fc node offset)
-  (let ((name (get node 2)) (j (cell! (fc-u fc) (get node 3)))
+  (let ((name (get node 2))
+        (j (cell! (fc-u fc) (get node 3)))
         (args (map (fn (n) (in-vreg fc (value fc n))) (get node 4)))
-        (r (vreg! fc)) (join (label! fc)) (slow (label! fc)))
-    (let ((a (get args 0)) (g (raw! fc)) (k (raw! fc)))
+        (r (vreg! fc))
+        (join (label! fc))
+        (slow (label! fc)))
+    (let ((a (get args 0))
+          (g (raw! fc))
+          (k (raw! fc)))
       (unless (and (%native-core-cell? (get node 3)) (%core-locked?))
         (emit! fc [:mov g [:cell j 0]])
         (emit! fc [:cmpj :ne g [:imm (%native-builtin (symbol->string name))] slow]))
@@ -707,7 +831,9 @@
             (emit! fc [:mov n [:mem a offset-array-length]])
             (emit! fc [:op2 :shl 0 n n [:imm 1]])
             (emit! fc [:op2 :or 0 r n [:imm 1]]))
-          (let ((i (get args 1)) (index (raw! fc)) (at (raw! fc)))
+          (let ((i (get args 1))
+                (index (raw! fc))
+                (at (raw! fc)))
             (emit! fc [:op2u :and :zero i [:imm 1]])
             (emit! fc [:jcond :zero slow])
             (emit! fc [:op2 :ashr 0 index i [:imm 1]])
@@ -722,10 +848,11 @@
                   (emit! fc [:mov r a]))))))
     (emit! fc [:label join])
     (if (direct-slow-path? node)
-        (in-cold fc (fn ()
-                      (emit! fc [:label slow])
-                      (builtin-ccall! fc name args r offset)
-                      (emit! fc [:jump join])))
+        (in-cold fc
+                 (fn ()
+                   (emit! fc [:label slow])
+                   (builtin-ccall! fc name args r offset)
+                   (emit! fc [:jump join])))
         (begin
           (cold! fc [:label slow])
           (cold! fc [:call :cell j args r #f (fc-handlers fc) offset])
@@ -737,8 +864,12 @@
 (def (record-field fc node offset)
   (let ((entry (get otium.core/%record-accessors (get node 3)))
         (args (map (fn (n) (in-vreg fc (value fc n))) (get node 4)))
-        (r (vreg! fc)) (join (label! fc)) (slow (label! fc)))
-    (let ((a (get args 0)) (k (raw! fc)) (t (raw! fc))
+        (r (vreg! fc))
+        (join (label! fc))
+        (slow (label! fc)))
+    (let ((a (get args 0))
+          (k (raw! fc))
+          (t (raw! fc))
           (at (+ offset-record-values (* 8 (get entry 1)))))
       (emit! fc [:op2u :and :zero a [:imm 7]])
       (emit! fc [:jcond :nonzero slow])
@@ -759,7 +890,9 @@
 
 ;; A boolean from a test.
 (def (boolean fc test-to)
-  (let ((r (vreg! fc)) (done (label! fc)) (otherwise (label! fc)))
+  (let ((r (vreg! fc))
+        (done (label! fc))
+        (otherwise (label! fc)))
     (test-to otherwise)
     (emit! fc [:mov r [:imm word-true]])
     (emit! fc [:jump done])
@@ -771,8 +904,11 @@
 (def (test-primitive fc name args otherwise offset)
   (case name
     ((< <= > >= =)
-     (let ((a (operand fc (get args 0))) (b (operand fc (get args 1)))
-           (r (vreg! fc)) (join (label! fc)) (cont (label! fc)))
+     (let ((a (operand fc (get args 0)))
+           (b (operand fc (get args 1)))
+           (r (vreg! fc))
+           (join (label! fc))
+           (cont (label! fc)))
        (when (and (fixnum-operand? a) (fixnum-operand? b)) (set! a (in-vreg fc a)))
        (let ((slow (slow-comparison fc name a b r offset join otherwise cont)))
          (both-fixnums fc a b slow)
@@ -782,27 +918,27 @@
          (falsy-jump fc r otherwise)
          (emit! fc [:label cont]))))
     ((%fx< %fx<= %fx> %fx>= %fx=)
-     (let ((a (operand fc (get args 0))) (b (operand fc (get args 1))))
+     (let ((a (operand fc (get args 0)))
+           (b (operand fc (get args 1))))
        (when (and (fixnum-operand? a) (fixnum-operand? b)) (set! a (in-vreg fc a)))
        (when options/check-mode (both-fixnums fc a b (proof-trap fc offset)))
        (emit! fc [:cmpj (get (get comparisons (get checked-names name)) 1) (tagged a) (tagged b) otherwise])))
     ((eq?)
-     (let ((a (in-vreg fc (value fc (get args 0)))) (b (value fc (get args 1))))
+     (let ((a (in-vreg fc (value fc (get args 0))))
+           (b (value fc (get args 1))))
        (emit! fc [:cmpj :ne a b otherwise])))
     ((not)
-     (let ((x (value fc (get args 0))) (t (raw! fc)))
+     (let ((x (value fc (get args 0)))
+           (t (raw! fc)))
        (emit! fc [:op2 :or 0 t x [:imm 4]])
        (emit! fc [:cmpj :ne t [:imm word-false] otherwise])))
-    ((null?)
-     (let ((x (in-vreg fc (value fc (get args 0)))))
-       (emit! fc [:cmpj :ne x [:imm word-empty] otherwise])))
-    ((pair?)
-     (let ((x (in-vreg fc (value fc (get args 0)))))
-       (pair-check fc x otherwise)))
+    ((null?) (let ((x (in-vreg fc (value fc (get args 0))))) (emit! fc [:cmpj :ne x [:imm word-empty] otherwise])))
+    ((pair?) (let ((x (in-vreg fc (value fc (get args 0))))) (pair-check fc x otherwise)))
     (else (falsy-jump fc (primitive fc name args offset) otherwise))))
 
 ;; Fixnum immediates compare as their tagged words.
-(def (tagged op) op)
+(def (tagged op)
+  op)
 
 ;; --- Closures ------------------------------------------------------------------
 
@@ -817,7 +953,8 @@
                   (code (raw! fc)))
               (emit! fc [:addr code (cv/fn-xep info)])
               (emit! fc [:mov [:mem p offset-code] code])
-              (let loop ((vs values) (i 0))
+              (let loop ((vs values)
+                         (i 0))
                 (unless (null? vs)
                   (emit! fc [:mov [:mem p (+ offset-captures (* 8 i))] (car vs)])
                   (loop (cdr vs) (+ i 1))))
@@ -828,67 +965,75 @@
   (let ((loc (var-loc fc var)))
     (case (get loc 0)
       ((:reg :box) (get loc 1))
-      (else
-       (let ((v (vreg! fc)))
-         (emit! fc [:mov v (capture-mem fc (get loc 1))])
-         v)))))
+      (else (let ((v (vreg! fc)))
+              (emit! fc [:mov v (capture-mem fc (get loc 1))])
+              v)))))
 
 ;; --- Calls ------------------------------------------------------------------------
 
 ;; Arguments are evaluated left to right; a global callee is read after them.
 (def (call fc node dst tail)
-  (let ((offset (node-offset node)) (u (fc-u fc)))
+  (let ((offset (node-offset node))
+        (u (fc-u fc)))
     (case (get node 0)
       ((:call)
        (let ((f (in-vreg fc (value fc (get node 2)))))
-         (let ((args (arguments fc (get node 3))))
-           (emit! fc [:call :value f args dst tail (fc-handlers fc) offset]))))
+         (let ((args (arguments fc (get node 3)))) (emit! fc [:call :value f args dst tail (fc-handlers fc) offset]))))
       ((:gcall)
        (when (get node 5) (global-ref fc (get node 2) offset))
        (let ((args (arguments fc (get node 3))))
-         (emit! fc [:call :cell (cell! u (get node 2)) args dst tail (fc-handlers fc) offset
-                    (get node 6)])))
-      (else
-       (let ((args (arguments fc (get node 3))))
-         (emit! fc [:call :imm (get node 2) args dst tail (fc-handlers fc) offset (get node 6)]))))))
+         (emit! fc [:call :cell (cell! u (get node 2)) args dst tail (fc-handlers fc) offset (get node 6)])))
+      (else (let ((args (arguments fc (get node 3))))
+              (emit! fc [:call :imm (get node 2) args dst tail (fc-handlers fc) offset (get node 6)]))))))
 
 ;; A call to a builtin of locked core: the arguments go to native.args and
 ;; a helper runs the builtin, skipping the call_other stub and dispatch. The
 ;; call keeps its caller's frame, so errors point at the call.
 (def (direct-builtin fc node offset)
-  (let ((name (get node 2)) (n (length (get node 4))))
-    (cond ((inline-test? node) (boolean fc (fn (otherwise) (inline-test fc node otherwise))))
-          ((or (and (memq name '(bitwise-and bitwise-ior bitwise-xor bitwise-arithmetic-shift)) (= n 2))
-               (and (eq? name 'bitwise-not) (= n 1)))
-           (bitwise fc node offset))
-          ((= n (or (get bytevector-arities name) -1)) (bytevector-access fc node offset))
-          ((and (eq? name 'push!) (= n 2)) (array-push fc node offset))
-          ((eq? name 'array) (array-literal fc node offset))
-          ((and (memq name '(max min)) (= n 2)) (fixnum-extremum fc node offset))
-          (else
-           (let ((ops (map (fn (op) (in-vreg-or-imm fc op)) (arguments fc (get node 4)))) (r (vreg! fc)))
-             (if (and (memq name '(set-car! set-cdr!)) (= (length ops) 2))
-                 (pair-store fc name ops r offset)
-                 (builtin-ccall! fc name ops r offset))
-             r)))))
+  (let ((name (get node 2))
+        (n (length (get node 4))))
+    (cond
+      ((inline-test? node) (boolean fc (fn (otherwise) (inline-test fc node otherwise))))
+      ((or (and (memq name '(bitwise-and bitwise-ior bitwise-xor bitwise-arithmetic-shift)) (= n 2))
+           (and (eq? name 'bitwise-not) (= n 1)))
+       (bitwise fc node offset))
+      ((= n (or (get bytevector-arities name) -1)) (bytevector-access fc node offset))
+      ((and (eq? name 'push!) (= n 2)) (array-push fc node offset))
+      ((eq? name 'array) (array-literal fc node offset))
+      ((and (memq name '(max min)) (= n 2)) (fixnum-extremum fc node offset))
+      (else (let ((ops (map (fn (op) (in-vreg-or-imm fc op)) (arguments fc (get node 4))))
+                  (r (vreg! fc)))
+              (if (and (memq name '(set-car! set-cdr!)) (= (length ops) 2))
+                  (pair-store fc name ops r offset)
+                  (builtin-ccall! fc name ops r offset))
+              r)))))
 
 ;; Type predicates of locked core, tested inline: the kind of object each
 ;; is true for, or a keyword for one that tests the word itself.
 (def- inline-tests
-  {'nil? :nil 'int? :int 'char? :char 'number? :number 'string? 5 'symbol? 6 'keyword? 7
-   'array? kind-array 'table? 13 'bytevector? kind-bytevector 'float? kind-float 'record? kind-record})
+  {'nil? :nil
+   'int? :int
+   'char? :char
+   'number? :number
+   'string? 5
+   'symbol? 6
+   'keyword? 7
+   'array? kind-array
+   'table? 13
+   'bytevector? kind-bytevector
+   'float? kind-float
+   'record? kind-record})
 
 (def (inline-test? node)
   (and (eq? (get node 0) :known) (get inline-tests (get node 2)) (= (length (get node 4)) 1)))
 
 ;; Jump to otherwise unless the predicate of a :known node holds.
 (def (inline-test fc node otherwise)
-  (let ((x (in-vreg fc (value fc (get (get node 4) 0)))) (test (get inline-tests (get node 2))))
+  (let ((x (in-vreg fc (value fc (get (get node 4) 0))))
+        (test (get inline-tests (get node 2))))
     (case test
       ((:nil) (emit! fc [:cmpj :ne x [:imm word-nil] otherwise]))
-      ((:int)
-       (emit! fc [:op2u :and :zero x [:imm 1]])
-       (emit! fc [:jcond :zero otherwise]))
+      ((:int) (emit! fc [:op2u :and :zero x [:imm 1]]) (emit! fc [:jcond :zero otherwise]))
       ((:char)
        (let ((t (raw! fc)))
          (emit! fc [:op2 :and 0 t x [:imm 255]])
@@ -899,19 +1044,24 @@
          (emit! fc [:jcond :nonzero yes])
          (float-check fc x otherwise)
          (emit! fc [:label yes])))
-      (else
-       (let ((k (raw! fc)))
-         (emit! fc [:op2u :and :zero x [:imm 7]])
-         (emit! fc [:jcond :nonzero otherwise])
-         (emit! fc [:load8 k [:mem x offset-kind]])
-         (emit! fc [:cmpj :ne k [:imm test] otherwise]))))))
+      (else (let ((k (raw! fc)))
+              (emit! fc [:op2u :and :zero x [:imm 7]])
+              (emit! fc [:jcond :nonzero otherwise])
+              (emit! fc [:load8 k [:mem x offset-kind]])
+              (emit! fc [:cmpj :ne k [:imm test] otherwise]))))))
 
 ;; push! of one value onto an array with room for it, inline: a store and the
 ;; length. The builtin grows a full array.
 (def (array-push fc node offset)
   (let ((ops (map (fn (op) (in-vreg fc op)) (arguments fc (get node 4))))
-        (r (vreg! fc)) (join (label! fc)) (slow (label! fc)))
-    (let ((a (get ops 0)) (v (get ops 1)) (k (raw! fc)) (n (raw! fc)) (at (raw! fc)))
+        (r (vreg! fc))
+        (join (label! fc))
+        (slow (label! fc)))
+    (let ((a (get ops 0))
+          (v (get ops 1))
+          (k (raw! fc))
+          (n (raw! fc))
+          (at (raw! fc)))
       (emit! fc [:op2u :and :zero a [:imm 7]])
       (emit! fc [:jcond :nonzero slow])
       (emit! fc [:load8 k [:mem a offset-kind]])
@@ -925,10 +1075,11 @@
       (emit! fc [:mov [:mem a offset-array-length] n])
       (emit! fc [:mov r a]))
     (emit! fc [:label join])
-    (in-cold fc (fn ()
-                  (emit! fc [:label slow])
-                  (builtin-ccall! fc 'push! ops r offset)
-                  (emit! fc [:jump join])))
+    (in-cold fc
+             (fn ()
+               (emit! fc [:label slow])
+               (builtin-ccall! fc 'push! ops r offset)
+               (emit! fc [:jump join])))
     r))
 
 ;; An array of the values, [a b c], allocated inline: the items' storage,
@@ -936,7 +1087,9 @@
 (def (array-literal fc node offset)
   (let ((ops (map (fn (op) (in-vreg-or-imm fc op)) (arguments fc (get node 4)))))
     (let ((n (length ops)))
-      (let ((data (if (= n 0) [:imm word-nil] (allocate fc kind-array-data n 0 offset))))
+      (let ((data (if (= n 0)
+                      [:imm word-nil]
+                      (allocate fc kind-array-data n 0 offset))))
         (for ((op :in ops) (i :range n))
           (emit! fc [:mov [:mem data (+ offset-array-items (* 8 i))] op]))
         (let ((a (allocate fc kind-array 1 16 offset)))
@@ -950,17 +1103,27 @@
 (def (fixnum-extremum fc node offset)
   (let ((name (get node 2))
         (ops (map (fn (op) (in-vreg fc op)) (arguments fc (get node 4))))
-        (r (vreg! fc)) (join (label! fc)) (slow (label! fc)))
-    (let ((a (get ops 0)) (b (get ops 1)))
+        (r (vreg! fc))
+        (join (label! fc))
+        (slow (label! fc)))
+    (let ((a (get ops 0))
+          (b (get ops 1)))
       (both-fixnums fc a b slow)
       (emit! fc [:mov r a])
-      (emit! fc [:cmpj (if (eq? name 'max) :sge :sle) a b join])
+      (emit! fc
+             [:cmpj (if (eq? name 'max)
+                        :sge
+                        :sle)
+              a
+              b
+              join])
       (emit! fc [:mov r b]))
     (emit! fc [:label join])
-    (in-cold fc (fn ()
-                  (emit! fc [:label slow])
-                  (builtin-ccall! fc name ops r offset)
-                  (emit! fc [:jump join])))
+    (in-cold fc
+             (fn ()
+               (emit! fc [:label slow])
+               (builtin-ccall! fc name ops r offset)
+               (emit! fc [:jump join])))
     r))
 
 ;; bytevector-length, -u8-ref and -u8-set! on a bytevector, inline, with the
@@ -970,8 +1133,11 @@
 (def (bytevector-access fc node offset)
   (let ((name (get node 2))
         (ops (map (fn (op) (in-vreg fc op)) (arguments fc (get node 4))))
-        (r (vreg! fc)) (join (label! fc)) (slow (label! fc)))
-    (let ((x (get ops 0)) (k (raw! fc)))
+        (r (vreg! fc))
+        (join (label! fc))
+        (slow (label! fc)))
+    (let ((x (get ops 0))
+          (k (raw! fc)))
       (emit! fc [:op2u :and :zero x [:imm 7]])
       (emit! fc [:jcond :nonzero slow])
       (emit! fc [:load8 k [:mem x offset-kind]])
@@ -981,7 +1147,9 @@
             (emit! fc [:mov n [:mem x offset-bytes-length]])
             (emit! fc [:op2 :shl 0 n n [:imm 1]])
             (emit! fc [:op2 :or 0 r n [:imm 1]]))
-          (let ((i (get ops 1)) (index (raw! fc)) (at (raw! fc)))
+          (let ((i (get ops 1))
+                (index (raw! fc))
+                (at (raw! fc)))
             (emit! fc [:op2u :and :zero i [:imm 1]])
             (emit! fc [:jcond :zero slow])
             (emit! fc [:op2 :ashr 0 index i [:imm 1]])
@@ -993,7 +1161,8 @@
                   (emit! fc [:load8 b [:mem at offset-bytes-data]])
                   (emit! fc [:op2 :shl 0 b b [:imm 1]])
                   (emit! fc [:op2 :or 0 r b [:imm 1]]))
-                (let ((v (get ops 2)) (b (raw! fc)))
+                (let ((v (get ops 2))
+                      (b (raw! fc)))
                   (emit! fc [:op2u :and :zero v [:imm 1]])
                   (emit! fc [:jcond :zero slow])
                   (emit! fc [:op2 :ashr 0 b v [:imm 1]])
@@ -1001,10 +1170,11 @@
                   (emit! fc [:store8 [:mem at offset-bytes-data] b])
                   (emit! fc [:mov r [:imm word-nil]]))))))
     (emit! fc [:label join])
-    (in-cold fc (fn ()
-                  (emit! fc [:label slow])
-                  (builtin-ccall! fc name ops r offset)
-                  (emit! fc [:jump join])))
+    (in-cold fc
+             (fn ()
+               (emit! fc [:label slow])
+               (builtin-ccall! fc name ops r offset)
+               (emit! fc [:jump join])))
     r))
 
 ;; bitwise-and, -ior, -xor, -not and -arithmetic-shift of fixnums, inline. A
@@ -1014,8 +1184,13 @@
 (def (bitwise fc node offset)
   (let ((name (get node 2))
         (ops (map (fn (op) (in-vreg fc op)) (arguments fc (get node 4))))
-        (r (vreg! fc)) (join (label! fc)) (slow (label! fc)))
-    (let ((a (get ops 0)) (b (if (= (length ops) 2) (get ops 1) nil)))
+        (r (vreg! fc))
+        (join (label! fc))
+        (slow (label! fc)))
+    (let ((a (get ops 0))
+          (b (if (= (length ops) 2)
+                 (get ops 1)
+                 nil)))
       (if b
           (both-fixnums fc a b slow)
           (begin
@@ -1024,50 +1199,60 @@
       (case name
         ((bitwise-and) (emit! fc [:op2 :and 0 r a b]))
         ((bitwise-ior) (emit! fc [:op2 :or 0 r a b]))
-        ((bitwise-xor)
-         (emit! fc [:op2 :xor 0 r a b])
-         (emit! fc [:op2 :or 0 r r [:imm 1]]))
+        ((bitwise-xor) (emit! fc [:op2 :xor 0 r a b]) (emit! fc [:op2 :or 0 r r [:imm 1]]))
         ((bitwise-not) (emit! fc [:op2 :xor 0 r a [:imm -2]]))
-        (else
-         (let ((k (raw! fc)) (t (raw! fc)) (u (raw! fc)) (right (label! fc)))
-           (emit! fc [:op2 :ashr 0 k b [:imm 1]])
-           (emit! fc [:cmpj :slt k [:imm 0] right])
-           ;; Left: shift 2n, and back again to see that nothing was lost.
-           (emit! fc [:cmpj :sge k [:imm 62] slow])
-           (emit! fc [:op2 :sub 0 t a [:imm 1]])
-           (emit! fc [:op2 :shl 0 u t k])
-           (emit! fc [:op2 :ashr 0 k u k])
-           (emit! fc [:cmpj :ne k t slow])
-           (emit! fc [:op2 :or 0 r u [:imm 1]])
-           (emit! fc [:jump join])
-           (emit! fc [:label right])
-           (emit! fc [:cmpj :sle k [:imm -62] slow])
-           (emit! fc [:op2 :sub 0 k [:imm 0] k])
-           (emit! fc [:op2 :ashr 0 t a k])
-           (emit! fc [:op2 :or 0 r t [:imm 1]])))))
+        (else (let ((k (raw! fc))
+                    (t (raw! fc))
+                    (u (raw! fc))
+                    (right (label! fc)))
+                (emit! fc [:op2 :ashr 0 k b [:imm 1]])
+                (emit! fc [:cmpj :slt k [:imm 0] right])
+                ;; Left: shift 2n, and back again to see that nothing was lost.
+                (emit! fc [:cmpj :sge k [:imm 62] slow])
+                (emit! fc [:op2 :sub 0 t a [:imm 1]])
+                (emit! fc [:op2 :shl 0 u t k])
+                (emit! fc [:op2 :ashr 0 k u k])
+                (emit! fc [:cmpj :ne k t slow])
+                (emit! fc [:op2 :or 0 r u [:imm 1]])
+                (emit! fc [:jump join])
+                (emit! fc [:label right])
+                (emit! fc [:cmpj :sle k [:imm -62] slow])
+                (emit! fc [:op2 :sub 0 k [:imm 0] k])
+                (emit! fc [:op2 :ashr 0 t a k])
+                (emit! fc [:op2 :or 0 r t [:imm 1]])))))
     (emit! fc [:label join])
-    (in-cold fc (fn ()
-                  (emit! fc [:label slow])
-                  (builtin-ccall! fc name ops r offset)
-                  (emit! fc [:jump join])))
+    (in-cold fc
+             (fn ()
+               (emit! fc [:label slow])
+               (builtin-ccall! fc name ops r offset)
+               (emit! fc [:jump join])))
     r))
 
 ;; set-car! and set-cdr! of a pair, inline: one store, and the pair back.
 (def (pair-store fc name ops r offset)
-  (let ((x (in-vreg fc (get ops 0))) (v (get ops 1)) (slow (label! fc)) (join (label! fc)))
+  (let ((x (in-vreg fc (get ops 0)))
+        (v (get ops 1))
+        (slow (label! fc))
+        (join (label! fc)))
     (pair-check fc x slow)
     ;; A frozen pair, a table's key, has the top bit of its kind word set.
     (let ((k (raw! fc)))
       (emit! fc [:load8 k [:mem x (+ offset-kind 3)]])
       (emit! fc [:op2u :and :zero k [:imm 128]])
       (emit! fc [:jcond :nonzero slow]))
-    (emit! fc [:mov [:mem x (if (eq? name 'set-car!) offset-car offset-cdr)] v])
+    (emit! fc
+           [:mov [:mem x
+                  (if (eq? name 'set-car!)
+                      offset-car
+                      offset-cdr)]
+            v])
     (emit! fc [:mov r x])
     (emit! fc [:label join])
-    (in-cold fc (fn ()
-                  (emit! fc [:label slow])
-                  (builtin-ccall! fc name [x v] r offset)
-                  (emit! fc [:jump join])))))
+    (in-cold fc
+             (fn ()
+               (emit! fc [:label slow])
+               (builtin-ccall! fc name [x v] r offset)
+               (emit! fc [:jump join])))))
 
 (def (builtin-ccall! fc name ops r offset)
   (let ((u (fc-u fc)))
@@ -1087,18 +1272,22 @@
 
 (def (arguments fc nodes)
   (let ((ops []))
-    (for ((n :in nodes)) (push! ops (value fc n)))
+    (for ((n :in nodes))
+      (push! ops (value fc n)))
     ops))
 
 ;; --- Loops -----------------------------------------------------------------------
 
 (def (inline-loop fc node target)
-  (let ((loop (get node 2)) (inits (get node 3)) (head (label! fc)))
+  (let ((loop (get node 2))
+        (inits (get node 3))
+        (head (label! fc)))
     (let ((vals (map (fn (init) (fresh-copy fc (value fc init))) (array-to-list inits))))
       (put! (fc-loops fc) (loop :index) [head vals])
       (emit! fc [:label head])
       (poll fc)
-      (let bind ((vars (array-to-list (loop :vars))) (vs vals))
+      (let bind ((vars (array-to-list (loop :vars)))
+                 (vs vals))
         (unless (null? vars)
           (let ((var (car vars)))
             (if (boxed? var)
@@ -1110,14 +1299,17 @@
 (def (recur fc node)
   (let ((entry (get (fc-loops fc) ((get node 2) :index))))
     (let ((temps (map (fn (a) (fresh-copy fc (value fc a))) (array-to-list (get node 3)))))
-      (let move ((ts temps) (vs (get entry 1)))
+      (let move ((ts temps)
+                 (vs (get entry 1)))
         (unless (null? ts)
           (emit! fc [:mov (car vs) (car ts)])
           (move (cdr ts) (cdr vs))))
       (emit! fc [:jump (get entry 0)]))))
 
 (def (while-loop fc node)
-  (let ((body (label! fc)) (check (label! fc)) (exit (label! fc)))
+  (let ((body (label! fc))
+        (check (label! fc))
+        (exit (label! fc)))
     (emit! fc [:jump check])
     (emit! fc [:label body])
     (effect fc (get node 3))
@@ -1130,7 +1322,8 @@
 ;; The poll at function entries and loop heads: one compare of the stack
 ;; pointer with the limit, which an interrupt request also trips.
 (def (poll fc)
-  (let ((slow (label! fc)) (back (label! fc)))
+  (let ((slow (label! fc))
+        (back (label! fc)))
     (emit! fc [:poll slow])
     (emit! fc [:label back])
     (cold! fc [:label slow])
@@ -1147,8 +1340,12 @@
       result)))
 
 (def (try-form fc node)
-  (let ((offset (node-offset node)) (handler (label! fc)) (done (label! fc))
-        (out (vreg! fc)) (pc (raw! fc)) (sp (raw! fc)))
+  (let ((offset (node-offset node))
+        (handler (label! fc))
+        (done (label! fc))
+        (out (vreg! fc))
+        (pc (raw! fc))
+        (sp (raw! fc)))
     (emit! fc [:addr pc handler])
     (emit! fc [:spbase sp])
     (ccall! fc h-try [pc sp] (vreg! fc) offset)
@@ -1163,7 +1360,8 @@
       (for ((clause :in (get node 4)))
         (let ((next (label! fc)))
           (when (get clause 0)
-            (let ((f (in-vreg fc (value fc (get clause 0)))) (r (vreg! fc)))
+            (let ((f (in-vreg fc (value fc (get clause 0))))
+                  (r (vreg! fc)))
               (emit! fc [:call :value f [condition] r #f (fc-handlers fc) offset])
               (falsy-jump fc r next)))
           (bind-var fc (get clause 1) condition offset)
@@ -1175,15 +1373,32 @@
     out))
 
 (def (cleanup-form fc node)
-  (let ((offset (node-offset node)) (outcome (get node 3)))
+  (let ((offset (node-offset node))
+        (outcome (get node 3)))
     (let ((f (in-vreg fc (value fc (get node 2)))))
-      (ccall! fc h-cleanup [f [:imm (if outcome word-true word-false)]] (vreg! fc) offset)
-      (let ((r (fresh-copy fc (value fc (get node 4)))) (cleanup (vreg! fc)))
+      (ccall! fc
+              h-cleanup
+              [f
+               [:imm (if outcome
+                         word-true
+                         word-false)]]
+              (vreg! fc)
+              offset)
+      (let ((r (fresh-copy fc (value fc (get node 4))))
+            (cleanup (vreg! fc)))
         ;; Leaving normally: take the cleanup back and call it here, an
         ;; ordinary call, with a nil outcome when it takes one.
         (ccall! fc h-pop-cleanup [] cleanup offset)
-        (emit! fc [:call :value cleanup (if outcome [(in-vreg fc [:imm word-nil])] []) (vreg! fc) #f
-                   (fc-handlers fc) offset])
+        (emit! fc
+               [:call
+                :value cleanup
+                (if outcome
+                    [(in-vreg fc [:imm word-nil])]
+                    [])
+                (vreg! fc)
+                #f
+                (fc-handlers fc)
+                offset])
         r))))
 
 ;; Store values into native.args for a helper that takes them there.
@@ -1194,7 +1409,8 @@
       (emit! fc [:mov [:mem a (* 8 i)] (get values i)]))))
 
 (def (handlers-form fc node)
-  (let ((offset (node-offset node)) (values []))
+  (let ((offset (node-offset node))
+        (values []))
     (for ((pair :in (get node 2)))
       (push! values (in-vreg fc (value fc (get pair 0))))
       (push! values (in-vreg fc (value fc (get pair 1)))))
@@ -1209,17 +1425,22 @@
   (let ((offset (node-offset node)))
     (for ((pair :in (get node 2)))
       (let ((p (in-vreg fc (value fc (get pair 0)))))
-        (let ((v (in-vreg fc (value fc (get pair 1)))))
-          (ccall! fc h-bind-param [p v] (vreg! fc) offset))))
+        (let ((v (in-vreg fc (value fc (get pair 1))))) (ccall! fc h-bind-param [p v] (vreg! fc) offset))))
     (let ((r (fresh-copy fc (value fc (get node 3)))))
       (ccall! fc h-unbind-params [[:imm (length (get node 2))]] (vreg! fc) offset)
       r)))
 
 (def (restarts-form fc node)
-  (let ((offset (node-offset node)) (values []) (target (label! fc)) (done (label! fc))
-        (out (vreg! fc)) (pc (raw! fc)) (sp (raw! fc)))
+  (let ((offset (node-offset node))
+        (values [])
+        (target (label! fc))
+        (done (label! fc))
+        (out (vreg! fc))
+        (pc (raw! fc))
+        (sp (raw! fc)))
     (for ((clause :in (get node 2)))
-      (for ((part :in clause)) (push! values (in-vreg fc (value fc part)))))
+      (for ((part :in clause))
+        (push! values (in-vreg fc (value fc part)))))
     (store-args fc values)
     (emit! fc [:addr pc target])
     (emit! fc [:spbase sp])
@@ -1243,9 +1464,8 @@
 (def (lower-function u info)
   (let ((fc (make-context u info)))
     (set-fc-closure! fc (vreg! fc))
-    (set-fc-params! fc (list-to-array (map (fn (v) (vreg! fc)) (array-to-list (cv/fn-params info)))))
-    (set-fc-optional-regs! fc
-          (list-to-array (map (fn (o) (vreg! fc)) (array-to-list (cv/fn-optionals info)))))
+    (set-fc-params! fc (list-to-array (map (fn (_) (vreg! fc)) (array-to-list (cv/fn-params info)))))
+    (set-fc-optional-regs! fc (list-to-array (map (fn (_) (vreg! fc)) (array-to-list (cv/fn-optionals info)))))
     (set-fc-rest-reg! fc (and (cv/fn-rest info) (vreg! fc)))
     (emit! fc [:entry])
     (poll fc)
@@ -1254,7 +1474,9 @@
       (for ((i :range (length (cv/fn-params info))))
         (bind-param fc (get (cv/fn-params info) i) (get (fc-params fc) i) offset))
       (for ((i :range (length (cv/fn-optionals info))))
-        (let ((pair (get (cv/fn-optionals info) i)) (v (get (fc-optional-regs fc) i)) (skip (label! fc)))
+        (let ((pair (get (cv/fn-optionals info) i))
+              (v (get (fc-optional-regs fc) i))
+              (skip (label! fc)))
           (emit! fc [:cmpj :ne v [:imm word-unbound] skip])
           (emit! fc [:mov v (value fc (get pair 1))])
           (emit! fc [:label skip])
@@ -1271,7 +1493,8 @@
 ;; Lower a converted top-level form and every function inside it. Returns
 ;; the unit and the function contexts in index order.
 (def (lower-top info)
-  (let ((u (new-unit)) (contexts []))
+  (let ((u (new-unit))
+        (contexts []))
     (function! u info)
     (let loop ()
       (unless (= (length (unit-pending u)) 0)

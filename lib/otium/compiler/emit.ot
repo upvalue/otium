@@ -12,53 +12,104 @@
 
 (ns otium.compiler.emit
   (:require (otium.compiler.convert :as cv)
-            (otium.compiler.lower :refer (fc-closure fc-code fc-info fc-live fc-location
-                                          fc-optional-regs fc-params fc-raw fc-rest-reg fc-save-base
-                                          fc-slots fc-spills fc-stage fc-swap fc-target
-                                          set-fc-save-base! set-fc-slots! set-fc-stage! set-fc-swap!
-                                          set-fc-target! set-unit-descriptors! set-unit-labels!
-                                          set-unit-max-args! unit-cells unit-descriptors
-                                          unit-functions unit-labels unit-literals unit-max-args
-                                          unit-statics))))
+            (otium.compiler.lower :refer (fc-closure fc-code
+                                                     fc-info
+                                                     fc-live
+                                                     fc-location
+                                                     fc-optional-regs
+                                                     fc-params
+                                                     fc-raw
+                                                     fc-rest-reg
+                                                     fc-save-base
+                                                     fc-slots
+                                                     fc-spills
+                                                     fc-stage
+                                                     fc-swap
+                                                     fc-target
+                                                     set-fc-save-base!
+                                                     set-fc-slots!
+                                                     set-fc-stage!
+                                                     set-fc-swap!
+                                                     set-fc-target!
+                                                     set-unit-descriptors!
+                                                     set-unit-labels!
+                                                     set-unit-max-args!
+                                                     unit-cells
+                                                     unit-descriptors
+                                                     unit-functions
+                                                     unit-labels
+                                                     unit-literals
+                                                     unit-max-args
+                                                     unit-statics))))
 
 ;; Stream opcodes and operand kinds, as in native.c.
 (def- ns-end 0)
+
 (def- ns-func 1)
+
 (def- ns-enter 2)
+
 (def- ns-label 3)
+
 (def- ns-mov 4)
+
 (def- ns-op2 5)
+
 (def- ns-op2u 6)
+
 (def- ns-cmpj 7)
+
 (def- ns-jump 8)
+
 (def- ns-jcond 9)
+
 (def- ns-flags 10)
+
 (def- ns-call 11)
+
 (def- ns-ccall 12)
+
 (def- ns-ret 13)
+
 (def- ns-addr 14)
+
 (def- ns-spbase 15)
+
 (def- ns-poll 16)
+
 (def- ns-fmov 17)
+
 (def- ns-fop2 18)
+
 (def- ns-fcmpj 19)
+
 (def- fop-codes {:add 0 :sub 1 :mul 2 :div 3})
+
 ;; Float comparisons that jump when false, NaN included.
 (def- float-conditions {:fune 25 :funge 27 :fule 29 :fult 32 :fungt 34})
 
 (def- op-codes {:add 0 :sub 1 :mul 2 :and 3 :or 4 :xor 5 :shl 6 :lshr 7 :ashr 8})
-(def- conditions {:eq 0 :ne 1 :lt 2 :ge 3 :gt 4 :le 5 :slt 6 :sge 7 :sgt 8 :sle 9
-                  :zero 0 :nonzero 1})
+
+(def- conditions {:eq 0 :ne 1 :lt 2 :ge 3 :gt 4 :le 5 :slt 6 :sge 7 :sgt 8 :sle 9 :zero 0 :nonzero 1})
 
 (def- scratch 6)
+
 (def- pool [0 1 2 3 4 5 7 8 9 10])
+
 (def- kind-closure 3)
+
 (def- word-unbound 18)
+
 (def- h-arity 3)
+
 (def- h-rest 9)
+
 (def- sf-args 3)
+
 (def- sf-call-other 4)
+
 (def- sf-callee 6)
+
 (def- sf-argc 7)
 
 ;; --- Bytes -------------------------------------------------------------------
@@ -70,10 +121,12 @@
 ;; label its wrong argument counts go to, and the condition codes.
 (defrecord Emitter (unit buf conditions fc arity-label))
 
-(def (make-buffer) (make-byte-buffer :bytes (make-bytevector 1024 0) :n 0))
+(def (make-buffer)
+  (make-byte-buffer :bytes (make-bytevector 1024 0) :n 0))
 
 (def (byte! buf b)
-  (let ((bytes (byte-buffer-bytes buf)) (n (byte-buffer-n buf)))
+  (let ((bytes (byte-buffer-bytes buf))
+        (n (byte-buffer-n buf)))
     (when (= n (bytevector-length bytes))
       (let ((bigger (make-bytevector (* 2 n) 0)))
         (bytevector-copy! bigger 0 bytes)
@@ -91,24 +144,26 @@
 
 ;; Signed LEB128, by arithmetic shifts so large values never overflow.
 (def (signed! buf n)
-  (let ((low (bitwise-and n 127)) (rest (bitwise-arithmetic-shift n -7)))
-    (if (or (and (= rest 0) (= 0 (bitwise-and low 64)))
-            (and (= rest -1) (not (= 0 (bitwise-and low 64)))))
+  (let ((low (bitwise-and n 127))
+        (rest (bitwise-arithmetic-shift n -7)))
+    (if (or (and (= rest 0) (= 0 (bitwise-and low 64))) (and (= rest -1) (not (= 0 (bitwise-and low 64)))))
         (byte! buf low)
         (begin
           (byte! buf (+ 128 low))
           (signed! buf rest)))))
 
-(def (buffer-bytes buf) (bytevector-copy (byte-buffer-bytes buf) 0 (byte-buffer-n buf)))
+(def (buffer-bytes buf)
+  (bytevector-copy (byte-buffer-bytes buf) 0 (byte-buffer-n buf)))
 
 ;; --- Operands ----------------------------------------------------------------
 
 ;; Physical operands: [:reg r], [:slot i], and the virtual code's own kinds
 ;; with registers in place of virtual registers.
 (def (base-code base)
-  (cond ((eq? base :rt) 11)
-        ((eq? base :alloc) 12)
-        (else base)))
+  (cond
+    ((eq? base :rt) 11)
+    ((eq? base :alloc) 12)
+    (else base)))
 
 (def (operand! buf op)
   (case (get op 0)
@@ -129,22 +184,29 @@
 ;; --- Functions ---------------------------------------------------------------
 
 (def (frame-layout fc)
-  (let ((spills (fc-spills fc)) (info (fc-info fc)))
+  (let ((spills (fc-spills fc))
+        (info (fc-info fc)))
     (let ((save spills))
       (set-fc-save-base! fc save)
       (set-fc-swap! fc (+ save (length pool)))
       (set-fc-target! fc (+ save (length pool) 1))
       (set-fc-stage! fc (+ save (length pool) 2))
-      (set-fc-slots! fc (+ save (length pool) 2
-                          (if (simple-entry? info) 0 (+ 2 (length (cv/fn-params info))
-                                                          (length (cv/fn-optionals info)))))))))
+      (set-fc-slots! fc
+                     (+ save
+                        (length pool)
+                        2
+                        (if (simple-entry? info)
+                            0
+                            (+ 2 (length (cv/fn-params info)) (length (cv/fn-optionals info)))))))))
 
 (def (simple-entry? info)
   (and (<= (length (cv/fn-params info)) 5) (= 0 (length (cv/fn-optionals info))) (nil? (cv/fn-rest info))))
 
 (def (save-slot fc r)
   (let find-it ((i 0))
-    (if (= (get pool i) r) (+ (fc-save-base fc) i) (find-it (+ i 1)))))
+    (if (= (get pool i) r)
+        (+ (fc-save-base fc) i)
+        (find-it (+ i 1)))))
 
 (def (location fc v)
   (or (get (fc-location fc) v)
@@ -155,15 +217,16 @@
 ;; register loads the base into the scratch register first.
 (def (physical e op)
   (let ((fc (emitter-fc e)))
-    (cond ((int? op) (location fc op))
-          ((and (array? op) (eq? (get op 0) :mem) (int? (get op 1)))
-           (let ((loc (location fc (get op 1))))
-             (if (eq? (get loc 0) :reg)
-                 [:mem (get loc 1) (get op 2)]
-                 (begin
-                   (mov! e [:reg scratch] loc)
-                   [:mem scratch (get op 2)]))))
-          (else op))))
+    (cond
+      ((int? op) (location fc op))
+      ((and (array? op) (eq? (get op 0) :mem) (int? (get op 1)))
+       (let ((loc (location fc (get op 1))))
+         (if (eq? (get loc 0) :reg)
+             [:mem (get loc 1) (get op 2)]
+             (begin
+               (mov! e [:reg scratch] loc)
+               [:mem scratch (get op 2)]))))
+      (else op))))
 
 (def (same? a b)
   (and (eq? (get a 0) (get b 0)) (equal? a b)))
@@ -176,19 +239,32 @@
       (operand! buf dst)
       (operand! buf src))))
 
-(def (op! e code . operands)
+;; An instruction: its opcode and up to five operands.
+(def (op! e code &optional (a nil) (b nil) (c nil) (d nil) (f nil))
   (let ((buf (emitter-buf e)))
     (unsigned! buf code)
-    (for ((o :in operands))
-      (if (int? o) (unsigned! buf o) (operand! buf o)))))
+    (when a (item! buf a))
+    (when b (item! buf b))
+    (when c (item! buf c))
+    (when d (item! buf d))
+    (when f (item! buf f))))
 
-(def (label-op! e label) (op! e ns-label label))
+(def (item! buf o)
+  (if (int? o)
+      (unsigned! buf o)
+      (operand! buf o)))
+
+(def (label-op! e label)
+  (op! e ns-label label))
 
 ;; Registers a source operand reads.
 (def (reads op)
   (case (get op 0)
     ((:reg) [(get op 1)])
-    ((:mem) (if (int? (get op 1)) [(get op 1)] []))
+    ((:mem)
+     (if (int? (get op 1))
+         [(get op 1)]
+         []))
     (else [])))
 
 ;; Moves that happen at once: each destination gets its source's old value.
@@ -208,7 +284,8 @@
               (begin
                 (mov! e (get ready 0) (get ready 1))
                 (set! pending (filter (fn (m) (not (eq? m ready))) pending)))
-              (let ((m (car pending)) (swap [:slot (fc-swap (emitter-fc e))]))
+              (let ((m (car pending))
+                    (swap [:slot (fc-swap (emitter-fc e))]))
                 (mov! e swap (get m 1))
                 (set! pending (cons [(get m 0) swap] (cdr pending))))))
         (loop)))))
@@ -217,27 +294,29 @@
 
 ;; A descriptor for the call at instruction i: where every value live across it
 ;; is kept during the call.
-(def (descriptor! e i offset . flags)
-  (let ((fc (emitter-fc e)) (slots []))
+(def (descriptor! e i offset &optional (tail-position nil))
+  (let ((fc (emitter-fc e))
+        (slots []))
     (for ((v :in (or (get (fc-live fc) i) [])))
       (when (get (fc-raw fc) v) (error "native compiler: raw value live across a call" v))
       (let ((loc (location fc v)))
-        (push! slots (if (eq? (get loc 0) :reg) (save-slot fc (get loc 1)) (get loc 1)))))
+        (push! slots
+               (if (eq? (get loc 0) :reg)
+                   (save-slot fc (get loc 1))
+                   (get loc 1)))))
     (let ((descriptors (unit-descriptors (emitter-unit e))))
-      (push! descriptors [(cv/fn-index (fc-info fc)) slots offset (and (pair? flags) (car flags))])
+      (push! descriptors [(cv/fn-index (fc-info fc)) slots offset tail-position])
       (- (length descriptors) 1))))
 
 (def (save-live! e i)
   (let ((fc (emitter-fc e)))
     (for ((v :in (or (get (fc-live fc) i) [])))
-      (let ((loc (location fc v)))
-        (when (eq? (get loc 0) :reg) (mov! e [:slot (save-slot fc (get loc 1))] loc))))))
+      (let ((loc (location fc v))) (when (eq? (get loc 0) :reg) (mov! e [:slot (save-slot fc (get loc 1))] loc))))))
 
 (def (restore-live! e i)
   (let ((fc (emitter-fc e)))
     (for ((v :in (or (get (fc-live fc) i) [])))
-      (let ((loc (location fc v)))
-        (when (eq? (get loc 0) :reg) (mov! e loc [:slot (save-slot fc (get loc 1))]))))))
+      (let ((loc (location fc v))) (when (eq? (get loc 0) :reg) (mov! e loc [:slot (save-slot fc (get loc 1))]))))))
 
 ;; --- Entries ------------------------------------------------------------------
 
@@ -248,16 +327,19 @@
     (+ highest 1)))
 
 (def (entry! e)
-  (let ((fc (emitter-fc e)) (info (fc-info (emitter-fc e))) (u (emitter-unit e)))
-    (let ((required (length (cv/fn-params info))) (optional (length (cv/fn-optionals info)))
+  (let ((fc (emitter-fc e))
+        (info (fc-info (emitter-fc e)))
+        (u (emitter-unit e)))
+    (let ((required (length (cv/fn-params info)))
+          (optional (length (cv/fn-optionals info)))
           (arity (emitter-arity-label e)))
       (if (simple-entry? info)
           (begin
             (op! e ns-cmpj (get (emitter-conditions e) :ne) [:reg 0] [:imm required] arity)
-            (parallel-move! e (cons [(location fc (fc-closure fc)) [:reg 1]]
-                                    (array-to-list
-                                     (map (fn (i) [(location fc (get (fc-params fc) i)) [:reg (+ 2 i)]])
-                                          (range required))))))
+            (parallel-move! e
+                            (cons [(location fc (fc-closure fc)) [:reg 1]]
+                                  (array-to-list (map (fn (i) [(location fc (get (fc-params fc) i)) [:reg (+ 2 i)]])
+                                                      (range required))))))
           (let ((stage (fc-stage fc)))
             (op! e ns-cmpj (get (emitter-conditions e) :lt) [:reg 0] [:imm required] arity)
             (unless (cv/fn-rest info)
@@ -265,7 +347,8 @@
             (mov! e [:state sf-argc] [:reg 0])
             (mov! e [:state sf-callee] [:reg 1])
             (mov! e [:reg 0] [:state sf-args])
-            (dotimes (i 5) (mov! e [:mem 0 (* 8 i)] [:reg (+ 2 i)]))
+            (dotimes (i 5)
+              (mov! e [:mem 0 (* 8 i)] [:reg (+ 2 i)]))
             (when (cv/fn-rest info)
               (mov! e [:reg 1] [:imm (+ required optional)])
               (let ((d (let ((descriptors (unit-descriptors u)))
@@ -275,9 +358,11 @@
               (mov! e [:slot stage] [:reg 0]))
             (mov! e [:reg 0] [:state sf-args])
             (mov! e [:slot (+ stage 1)] [:state sf-callee])
-            (dotimes (i required) (mov! e [:slot (+ stage 2 i)] [:mem 0 (* 8 i)]))
+            (dotimes (i required)
+              (mov! e [:slot (+ stage 2 i)] [:mem 0 (* 8 i)]))
             (dotimes (i optional)
-              (let ((k (+ required i)) (slot [:slot (+ stage 2 required i)]))
+              (let ((k (+ required i))
+                    (slot [:slot (+ stage 2 required i)]))
                 (mov! e slot [:imm word-unbound])
                 (let ((l (fresh-label! e)))
                   (op! e ns-cmpj (get (emitter-conditions e) :le) [:state sf-argc] [:imm k] l)
@@ -299,13 +384,19 @@
 ;; --- Instructions -----------------------------------------------------------------
 
 (def (call! e i ins)
-  (let ((fc (emitter-fc e)) (kind (get ins 1)) (callee (get ins 2)) (args (get ins 3))
-        (dst (get ins 4)) (tail (get ins 5)) (offset (get ins 7)))
+  (let ((fc (emitter-fc e))
+        (kind (get ins 1))
+        (callee (get ins 2))
+        (args (get ins 3))
+        (dst (get ins 4))
+        (tail (get ins 5))
+        (offset (get ins 7)))
     (unless tail (save-live! e i))
     ;; An unknown callee's entry: its code word if it is a closure, else the
     ;; stub for everything else.
     (when (eq? kind :value)
-      (let ((other (fresh-label! e)) (target [:slot (fc-target fc)]))
+      (let ((other (fresh-label! e))
+            (target [:slot (fc-target fc)]))
         (mov! e [:reg scratch] (location fc callee))
         (mov! e target [:state sf-call-other])
         (op! e ns-op2u (get op-codes :and) 1 [:reg scratch] [:imm 7])
@@ -318,18 +409,19 @@
         (label-op! e other)))
     ;; Arguments past the fifth go to native.args, which install makes big
     ;; enough for the unit's largest call.
-    (let ((u (emitter-unit e)))
-      (when (> (length args) (or (unit-max-args u) 0)) (set-unit-max-args! u (length args))))
+    (let ((u (emitter-unit e))) (when (> (length args) (or (unit-max-args u) 0)) (set-unit-max-args! u (length args))))
     (when (> (length args) 5)
       (mov! e [:reg scratch] [:state sf-args])
       (for ((k :range 5 (length args)))
         (mov! e [:mem scratch (* 8 k)] (physical e (get args k)))))
     (let ((moves '()))
-      (set! moves (list [[:reg 0] [:imm (length args)]]
-                        [[:reg 1] (case kind
-                                    ((:value) (location fc callee))
-                                    ((:cell) [:cell callee 0])
-                                    (else [:imm callee]))]))
+      (set! moves
+            (list [[:reg 0] [:imm (length args)]]
+                  [[:reg 1]
+                   (case kind
+                     ((:value) (location fc callee))
+                     ((:cell) [:cell callee 0])
+                     (else [:imm callee]))]))
       (dotimes (k (min 5 (length args)))
         (set! moves (cons [[:reg (+ 2 k)] (physical e (get args k))] moves)))
       (parallel-move! e moves))
@@ -345,7 +437,11 @@
             (restore-live! e i))))))
 
 (def (ccall! e i ins)
-  (let ((fc (emitter-fc e)) (helper (get ins 1)) (args (get ins 2)) (dst (get ins 3)) (offset (get ins 5)))
+  (let ((fc (emitter-fc e))
+        (helper (get ins 1))
+        (args (get ins 2))
+        (dst (get ins 3))
+        (offset (get ins 5)))
     (save-live! e i)
     (let ((moves '()))
       (dotimes (k (length args))
@@ -363,39 +459,41 @@
       ((:load8)
        ;; A byte load into memory would write only a byte, so a spilled
        ;; destination is filled through the scratch register.
-       (let ((src (physical e (get ins 2))) (dst (physical e (get ins 1))))
+       (let ((src (physical e (get ins 2)))
+             (dst (physical e (get ins 1))))
          (if (eq? (get dst 0) :reg)
              (op! e ns-mov 1 dst src)
              (begin
                (op! e ns-mov 1 [:reg scratch] src)
                (mov! e dst [:reg scratch])))))
       ((:op2)
-       (let ((a (physical e (get ins 4))) (b (physical e (get ins 5))))
+       (let ((a (physical e (get ins 4)))
+             (b (physical e (get ins 5))))
          (op! e ns-op2 (get op-codes (get ins 1)) (flags (get ins 2)) (physical e (get ins 3)) a b)))
       ((:op2u)
-       (let ((a (physical e (get ins 3))) (b (physical e (get ins 4))))
+       (let ((a (physical e (get ins 3)))
+             (b (physical e (get ins 4))))
          (op! e ns-op2u (get op-codes (get ins 1)) (flags (get ins 2)) a b)))
       ((:cmpj)
-       (let ((a (physical e (get ins 2))) (b (physical e (get ins 3))))
+       (let ((a (physical e (get ins 2)))
+             (b (physical e (get ins 3))))
          (op! e ns-cmpj (get conditions (get ins 1)) a b (get ins 4))))
       ((:jcond) (op! e ns-jcond (get conditions (get ins 1)) (get ins 2)))
       ((:jump) (op! e ns-jump (get ins 1)))
       ((:label) (label-op! e (get ins 1)))
       ((:poll) (op! e ns-poll (get ins 1)))
       ((:addr) (op! e ns-addr (location fc (get ins 1)) (get ins 2)))
-      ((:spbase)
-       (op! e ns-spbase (location fc (get ins 1)))
-       (signed! (emitter-buf e) 0))
-      ((:landing)
-       (mov! e (location fc (get ins 1)) [:reg 0])
-       (restore-live! e i))
+      ((:spbase) (op! e ns-spbase (location fc (get ins 1))) (signed! (emitter-buf e) 0))
+      ((:landing) (mov! e (location fc (get ins 1)) [:reg 0]) (restore-live! e i))
       ((:ret) (op! e ns-ret (physical e (get ins 1))))
       ((:fmov) (let ((src (physical e (get ins 2)))) (op! e ns-fmov (physical e (get ins 1)) src)))
       ((:fop2)
-       (let ((a (physical e (get ins 3))) (b (physical e (get ins 4))))
+       (let ((a (physical e (get ins 3)))
+             (b (physical e (get ins 4))))
          (op! e ns-fop2 (get fop-codes (get ins 1)) (physical e (get ins 2)) a b)))
       ((:fcmpj)
-       (let ((a (physical e (get ins 2))) (b (physical e (get ins 3))))
+       (let ((a (physical e (get ins 2)))
+             (b (physical e (get ins 3))))
          (op! e ns-fcmpj (get float-conditions (get ins 1)) a b (get ins 4))))
       ((:entry) (entry! e))
       ((:call) (call! e i ins))
@@ -403,12 +501,13 @@
       (else (error "native compiler: unknown instruction" ins)))))
 
 (def (flags f)
-  (cond ((eq? f :zero) 1)
-        ((or (nil? f) (eq? f 0)) 0)
-        (else f)))
+  (cond
+    ((eq? f :zero) 1)
+    ((or (nil? f) (eq? f 0)) 0)
+    (else f)))
 
 (def (function! e fc)
-  (let ((info (fc-info fc)) (buf (emitter-buf e)))
+  (let ((info (fc-info fc)))
     (frame-layout fc)
     (set-emitter-fc! e fc)
     (set-emitter-arity-label! e (fresh-label! e))
@@ -416,7 +515,8 @@
     (label-op! e (cv/fn-xep info))
     (op! e ns-enter (scratch-count fc) (fc-slots fc))
     (let ((code (fc-code fc)))
-      (dotimes (i (length code)) (instruction! e i (get code i))))
+      (dotimes (i (length code))
+        (instruction! e i (get code i))))
     ;; Wrong argument counts: (arity-error closure argc).
     (label-op! e (emitter-arity-label e))
     (mov! e [:reg 2] [:reg 0])
@@ -428,20 +528,26 @@
 (def (emit-unit u contexts)
   (set-unit-descriptors! u [])
   (let ((e (make-emitter :unit u :buf (make-buffer) :conditions conditions)))
-    (for ((fc :in contexts)) (function! e fc))
+    (for ((fc :in contexts))
+      (function! e fc))
     (op! e ns-end)
-    (let ((body (buffer-bytes (emitter-buf e))) (head (make-buffer)))
+    (let ((body (buffer-bytes (emitter-buf e)))
+          (head (make-buffer)))
       ;; The label count goes first.
       (unsigned! head (unit-labels u))
       (let ((stream (bytevector-append (buffer-bytes head) body)))
         [stream
          (unit-literals u)
          (unit-cells u)
-         (list-to-array
-          (map (fn (info)
-                 [(cv/fn-name info) (length (cv/fn-params info)) (length (cv/fn-optionals info))
-                  (if (cv/fn-rest info) #t #f) (cv/fn-offset info)])
-               (array-to-list (unit-functions u))))
+         (list-to-array (map (fn (info)
+                               [(cv/fn-name info)
+                                (length (cv/fn-params info))
+                                (length (cv/fn-optionals info))
+                                (if (cv/fn-rest info)
+                                    #t
+                                    #f)
+                                (cv/fn-offset info)])
+                             (array-to-list (unit-functions u))))
          (unit-descriptors u)
          (unit-statics u)
          (or (unit-max-args u) 0)]))))

@@ -23,9 +23,7 @@
 ;; initialized. Names are resolved here as compiler.c resolves them, and
 ;; error messages match it.
 
-(ns otium.compiler.convert
-  (:require (otium.compiler.known :as known)
-            (otium.compiler.options :as options)))
+(ns otium.compiler.convert (:require (otium.compiler.known :as known) (otium.compiler.options :as options)))
 
 ;; --- Variables and functions ----------------------------------------------
 
@@ -40,7 +38,9 @@
 
 (def- *var-count* 0)
 
-(defrecord Var (name id owner captured assigned early initialized self loop forms) :prefix var)
+(defrecord Var
+  (name id owner captured assigned early initialized self loop forms)
+  :prefix var)
 
 (def (new-var name owner initialized)
   (set! *var-count* (+ *var-count* 1))
@@ -55,7 +55,9 @@
 
 (def (offset-of form fallback)
   (let ((o (%source-offset form)))
-    (if (nil? o) fallback o)))
+    (if (nil? o)
+        fallback
+        o)))
 
 (def (fail message form off)
   (%compile-error message (offset-of form off)))
@@ -76,11 +78,13 @@
 
 ;; An environment is a list of (symbol . var), innermost first.
 (def (lookup env sym)
-  (cond ((null? env) nil)
-        ((eq? (car (car env)) sym) (cdr (car env)))
-        (else (lookup (cdr env) sym))))
+  (cond
+    ((null? env) nil)
+    ((eq? (car (car env)) sym) (cdr (car env)))
+    (else (lookup (cdr env) sym))))
 
-(def (bind env sym var) (cons (cons sym var) env))
+(def (bind env sym var)
+  (cons (cons sym var) env))
 
 ;; Capture var in fn and every function between fn and the variable's owner.
 (def (capture! func var)
@@ -88,14 +92,13 @@
   (unless (var-initialized var) (set-var-early! var #t))
   (let walk ((f func))
     (when (and f (not (eq? f (var-owner var))))
-      (let ((captures (fn-captures f)))
-        (unless (find (fn (v) (eq? v var)) captures)
-          (push! captures var)))
+      (let ((captures (fn-captures f))) (unless (find (fn (v) (eq? v var)) captures) (push! captures var)))
       (walk (fn-parent f)))))
 
 ;; --- Constants ------------------------------------------------------------
 
-(def (literal form off) [:const off form])
+(def (literal form off)
+  [:const off form])
 
 ;; --- The converter -------------------------------------------------------
 
@@ -105,7 +108,9 @@
 ;; may appear, top, whether this is the top level of the form, where
 ;; definitions are global, and ctx, the conversion's context. with-site
 ;; copies one with fields changed, given as keywords and values.
-(defrecord Site (fn env tail loops definitions top ctx))
+(defrecord Site (env fn tail loops definitions top ctx))
+
+;; lint: allow(rest-arguments) keywords and values, a few at a time
 (def (with-site site . changes)
   (let ((copied (copy site)))
     (let loop ((c changes))
@@ -115,7 +120,7 @@
     copied))
 
 (def (new-site func env tail definitions top ctx)
-  (make-site :fn func :env env :tail tail :loops '() :definitions definitions :top top :ctx ctx))
+  (make-site :env env :fn func :tail tail :loops '() :definitions definitions :top top :ctx ctx))
 
 (def (non-tail site)
   (let ((copied (copy site)))
@@ -132,32 +137,35 @@
 
 (def (expression form site off)
   (let ((off (offset-of form off)))
-    (cond ((symbol? form) (variable form site off))
-          ((not (pair? form))
-           (if (null? form) (literal '() off) (literal form off)))
-          (else (compound form site off)))))
+    (cond
+      ((symbol? form) (variable form site off))
+      ((not (pair? form))
+       (if (null? form)
+           (literal '() off)
+           (literal form off)))
+      (else (compound form site off)))))
 
 (def (improper? lst)
-  (cond ((null? lst) #f)
-        ((pair? lst) (improper? (cdr lst)))
-        (else #t)))
+  (cond
+    ((null? lst) #f)
+    ((pair? lst) (improper? (cdr lst)))
+    (else #t)))
 
 ;; A reference to a variable or global.
 (def (variable sym site off)
   (let ((var (lookup (site-env site) sym)))
     (if var
         (local-ref var site off)
-        (global-ref sym site off))))
+        (global-ref sym off))))
 
 (def (local-ref var site off)
   (let ((func (site-fn site)))
-    (cond ((var-loop var)
-           ;; A loop's name used as a value means the loop needs a function.
-           (escape! (var-loop var) site)
-           [:lref off var #f])
-          (else
-           (unless (eq? (var-owner var) func) (capture! func var))
-           [:lref off var (not (var-initialized var))]))))
+    (cond
+      ((var-loop var)
+       ;; A loop's name used as a value means the loop needs a function.
+       (escape! (var-loop var) site)
+       [:lref off var #f])
+      (else (unless (eq? (var-owner var) func) (capture! func var)) [:lref off var (not (var-initialized var))]))))
 
 (def (escape! loop site)
   (unless (loop :escaped)
@@ -165,7 +173,7 @@
     (put! (site-ctx site) :retry #t)
     (put! ((site-ctx site) :escaped) (loop :index) #t)))
 
-(def (global-ref sym site off)
+(def (global-ref sym off)
   (let ((cell (%native-cell sym)))
     (if (eq? (%native-cell-builtin cell) 'eval)
         [:evaluator off]
@@ -174,8 +182,7 @@
 ;; Builtins compiled inline, by the name of the builtin a cell holds. Each
 ;; needs exactly this many arguments, as compiler.c's table.
 (def- primitive-arities
-  {'+ 2 '- 2 '* 2 '< 2 '<= 2 '> 2 '>= 2 '= 2 'eq? 2 'cons 2 'car 1 'cdr 1 'not 1 'null? 1
-   'pair? 1})
+  {'+ 2 '- 2 '* 2 '< 2 '<= 2 '> 2 '>= 2 '= 2 'eq? 2 'cons 2 'car 1 'cdr 1 'not 1 'null? 1 'pair? 1})
 
 ;; The primitive a call's head names, or nil.
 (def (primitive-of form site)
@@ -185,29 +192,52 @@
         (let ((builtin (%native-cell-builtin cell)))
           (when builtin
             (let ((arity (get primitive-arities builtin)))
-              (when (and arity (= arity (length (cdr form))))
-                builtin))))))))
+              (when (and arity (= arity (length (cdr form)))) builtin))))))))
 
 ;; Special forms are recognized by name even where a local shadows it, as in
 ;; compiler.c; primitives only where nothing does.
 (def- special-forms
   (let ((t {}))
-    (for ((name :in '(quote quasiquote unquote unquote-splicing if cond begin fn let set!
-                      def def- while and or try unwind-protect defer %call-with-cleanup
-                      restart-case handler-bind with-params defparam defonce syntax-quote defmacro
-                      ns require)))
+    (for ((name :in '(quote quasiquote
+                            unquote
+                            unquote-splicing
+                            if
+                            cond
+                            begin
+                            fn
+                            let
+                            set!
+                            def
+                            def-
+                            while
+                            and
+                            or
+                            try
+                            unwind-protect
+                            defer
+                            %call-with-cleanup
+                            restart-case
+                            handler-bind
+                            with-params
+                            defparam
+                            defonce
+                            syntax-quote
+                            defmacro
+                            ns
+                            require)))
       (put! t name #t))
     t))
 
 (def (compound form site off)
-  (let ((head (car form)) (args (cdr form)))
-    (cond ((improper? form) (fail "cannot call an improper list" form off))
-          ((and (symbol? head) (get special-forms head)) (special form head args site off))
-          (else
-           (let ((prim (primitive-of form site)))
-             (if prim
-                 (primitive prim args site off)
-                 (call form site off)))))))
+  (let ((head (car form))
+        (args (cdr form)))
+    (cond
+      ((improper? form) (fail "cannot call an improper list" form off))
+      ((and (symbol? head) (get special-forms head)) (special form head args site off))
+      (else (let ((prim (primitive-of form site)))
+              (if prim
+                  (primitive prim args site off)
+                  (call form site off)))))))
 
 (def (special form head args site off)
   (case head
@@ -221,7 +251,7 @@
          (fail "quasiquote needs one datum" form off)))
     ((unquote unquote-splicing) (fail "unquote outside quasiquote" form off))
     ((if) (if-form form args site off))
-    ((cond) (cond-form form args site off))
+    ((cond) (cond-form args site off))
     ((begin) (body-forms args (with-site site :definitions (site-definitions site)) off))
     ((fn)
      (if (null? args)
@@ -229,11 +259,12 @@
          [:fn off (lambda-form (car args) (cdr args) site off nil nil)]))
     ((let) (let-form form args site off))
     ((set!) (set-form form args site off))
-    ((def def-) (def-form form head args site off))
+    ((def def-) (def-form form args site off))
     ((while) (while-form form args site off))
     ((and or) (logic-form head args site off))
-    ((try) (try-form form args site off))
-    ((unwind-protect defer)
+    ((try) (try-form args site off))
+    ((unwind-protect
+       defer)
      (if (null? args)
          (fail "unwind-protect needs an expression" form off)
          (let ((cleanup (lambda-form '() (cdr args) site off nil nil)))
@@ -254,56 +285,61 @@
 ;; --- Conditionals -----------------------------------------------------------
 
 (def (if-form form args site off)
-  (if (or (null? args) (null? (cdr args))
-          (and (pair? (cdr (cdr args))) (pair? (cdr (cdr (cdr args))))))
+  (if (or (null? args) (null? (cdr args)) (and (pair? (cdr (cdr args))) (pair? (cdr (cdr (cdr args))))))
       (fail "if needs two or three operands" form off)
       (let ((test (expression (car args) (non-tail site) off))
             (then (expression (car (cdr args)) (with-site site :definitions #f) off))
             (alt (if (pair? (cdr (cdr args)))
-                      (expression (car (cdr (cdr args))) (with-site site :definitions #f) off)
-                      (literal nil off))))
+                     (expression (car (cdr (cdr args))) (with-site site :definitions #f) off)
+                     (literal nil off))))
         [:if off test then alt])))
 
 ;; Clauses become nested ifs. A clause of only a test yields the test's value
 ;; when it is true, through a temporary.
-(def (cond-form form clauses site off)
+(def (cond-form clauses site off)
   (let walk ((cs clauses))
-    (cond ((null? cs) (literal nil off))
-          ((or (not (pair? (car cs))) (improper? (car cs)))
-           (fail "cond needs proper nonempty clauses" (car cs) off))
-          (else
-           (let ((clause (car cs)))
-             (cond ((eq? (car clause) 'else)
-                    (if (pair? (cdr cs))
-                        (fail "cond else must be last" clause off)
-                        (body-forms (cdr clause) (with-site site :definitions #f) off)))
-                   ((null? (cdr clause))
-                    (let ((var (new-var 'cond-value (site-fn site) #t)))
-                      [:let off [var] [(expression (car clause) (non-tail site) off)]
-                       [:if off [:lref off var #f] [:lref off var #f] (walk (cdr cs))]]))
-                   (else
-                    [:if off (expression (car clause) (non-tail site) off)
-                     (body-forms (cdr clause) (with-site site :definitions #f) off)
-                     (walk (cdr cs))])))))))
+    (cond
+      ((null? cs) (literal nil off))
+      ((or (not (pair? (car cs))) (improper? (car cs))) (fail "cond needs proper nonempty clauses" (car cs) off))
+      (else (let ((clause (car cs)))
+              (cond
+                ((eq? (car clause) 'else)
+                 (if (pair? (cdr cs))
+                     (fail "cond else must be last" clause off)
+                     (body-forms (cdr clause) (with-site site :definitions #f) off)))
+                ((null? (cdr clause))
+                 (let ((var (new-var 'cond-value (site-fn site) #t)))
+                   [:let off
+                    [var]
+                    [(expression (car clause) (non-tail site) off)]
+                    [:if off [:lref off var #f] [:lref off var #f] (walk (cdr cs))]]))
+                (else [:if off
+                       (expression (car clause) (non-tail site) off)
+                       (body-forms (cdr clause) (with-site site :definitions #f) off)
+                       (walk (cdr cs))])))))))
 
 (def (logic-form head args site off)
-  (cond ((null? args) (literal (eq? head 'and) off))
-        ((null? (cdr args)) (expression (car args) (with-site site :definitions #f) off))
-        (else
-         (let ((first (expression (car args) (non-tail site) off))
-               (rest (logic-form head (cdr args) site off))
-               (var (new-var 'logic (site-fn site) #t)))
-           [:let off [var] [first]
-            (if (eq? head 'and)
-                [:if off [:lref off var #f] rest [:lref off var #f]]
-                [:if off [:lref off var #f] [:lref off var #f] rest])]))))
+  (cond
+    ((null? args) (literal (eq? head 'and) off))
+    ((null? (cdr args)) (expression (car args) (with-site site :definitions #f) off))
+    (else (let ((first (expression (car args) (non-tail site) off))
+                (rest (logic-form head (cdr args) site off))
+                (var (new-var 'logic (site-fn site) #t)))
+            [:let off
+             [var]
+             [first]
+             (if (eq? head 'and)
+                 [:if off [:lref off var #f] rest [:lref off var #f]]
+                 [:if off [:lref off var #f] [:lref off var #f] rest])]))))
 
 ;; --- Bodies and definitions ---------------------------------------------------
 
 (def (definition-name form)
   (when (and (pair? form) (memq (car form) '(def def-)) (pair? (cdr form)))
     (let ((name (car (cdr form))))
-      (if (pair? name) (car name) name))))
+      (if (pair? name)
+          (car name)
+          name))))
 
 ;; A body: definitions bind uninitialized variables first, as compiler.c does,
 ;; when site allows definitions inside a function.
@@ -313,22 +349,22 @@
       (sequence forms site off)))
 
 (def (sequence forms site off)
-  (cond ((null? forms) (literal nil off))
-        ((null? (cdr forms)) (expression (car forms) site off))
-        (else
-         (let ((nodes []))
-           (let loop ((fs forms))
-             (if (null? (cdr fs))
-                 (push! nodes (expression (car fs) site off))
-                 (begin
-                   (push! nodes (expression (car fs) (with-site (non-tail site)
-                                                                :definitions (site-definitions site))
-                                            off))
-                   (loop (cdr fs)))))
-           [:seq off nodes]))))
+  (cond
+    ((null? forms) (literal nil off))
+    ((null? (cdr forms)) (expression (car forms) site off))
+    (else (let ((nodes []))
+            (let loop ((fs forms))
+              (if (null? (cdr fs))
+                  (push! nodes (expression (car fs) site off))
+                  (begin
+                    (push! nodes
+                           (expression (car fs) (with-site (non-tail site) :definitions (site-definitions site)) off))
+                    (loop (cdr fs)))))
+            [:seq off nodes]))))
 
 (def (body-with-definitions forms site off)
-  (let ((vars []) (env (site-env site)))
+  (let ((vars [])
+        (env (site-env site)))
     (for ((f :in forms))
       (let ((name (definition-name f)))
         (when (symbol? name)
@@ -338,20 +374,21 @@
             (set! env (bind env name var))))))
     (if (= (length vars) 0)
         (sequence forms site off)
-        [:let off vars (list-to-array (map (fn (v) [:unbound off]) (array-to-list vars)))
+        [:let off
+         vars
+         (list-to-array (map (fn (_) [:unbound off]) (array-to-list vars)))
          (sequence forms (with-site site :env env) off)])))
 
-(def (def-form form head args site off)
-  (cond ((not (site-definitions site))
-         (fail "definition is only allowed at top level or in a body" form off))
-        (else
-         (let ((name (definition-name form)))
-           (if (or (not (symbol? name)) (null? (cdr args)))
-               (fail "invalid definition" form off)
-               (let ((value-form (definition-value form args off)))
-                 (if (site-top site)
-                     (top-definition form name args value-form site off)
-                     (local-definition form name args value-form site off))))))))
+(def (def-form form args site off)
+  (cond
+    ((not (site-definitions site)) (fail "definition is only allowed at top level or in a body" form off))
+    (else (let ((name (definition-name form)))
+            (if (or (not (symbol? name)) (null? (cdr args)))
+                (fail "invalid definition" form off)
+                (let ((value-form (definition-value form args off)))
+                  (if (site-top site)
+                      (top-definition form name args value-form site off)
+                      (local-definition name args value-form site off))))))))
 
 ;; The value of (def name [doc] value), or nil for (def (name . params) ...).
 (def (definition-value form args off)
@@ -365,68 +402,66 @@
 
 (def (top-definition form name args value-form site off)
   (let ((cell (%native-cell-define name (offset-of form off))))
-    [:gdef off cell
+    [:gdef off
+     cell
      (if (nil? value-form)
          [:fn off (lambda-form (cdr (car args)) (cdr args) site off name nil)]
          (named-value value-form name site off))]))
 
 ;; (def f (fn ...)) names the function f.
 (def (named-value value-form name site off)
-  (if (and (pair? value-form) (eq? (car value-form) 'fn) (not (lookup (site-env site) 'fn))
-           (pair? (cdr value-form)))
-      [:fn (offset-of value-form off)
-       (lambda-form (car (cdr value-form)) (cdr (cdr value-form)) site off name nil)]
+  (if (and (pair? value-form) (eq? (car value-form) 'fn) (not (lookup (site-env site) 'fn)) (pair? (cdr value-form)))
+      [:fn (offset-of value-form off) (lambda-form (car (cdr value-form)) (cdr (cdr value-form)) site off name nil)]
       (expression value-form (non-tail site) off)))
 
-(def (local-definition form name args value-form site off)
+(def (local-definition name args value-form site off)
   (let ((var (lookup (site-env site) name)))
-    (cond ((or (not var) (not (eq? (var-owner var) (site-fn site))) (var-loop var))
-           ;; Not in this body's binding list: assign what it resolves to.
-           (let ((value (if (nil? value-form)
-                            [:fn off (lambda-form (cdr (car args)) (cdr args) site off name nil)]
-                            (expression value-form (non-tail site) off))))
-             (assignment name value site off)))
-          (else
-           (let ((value (if (nil? value-form)
-                            [:fn off (lambda-form (cdr (car args)) (cdr args) site off name
-                                                  (unless (assigned-in? name (var-forms var))
-                                                    var))]
-                            (expression value-form (non-tail site) off))))
-             (when (var-initialized var) (set-var-assigned! var #t))
-             (set-var-initialized! var #t)
-             [:lset off var value])))))
+    (cond
+      ((or (not var) (not (eq? (var-owner var) (site-fn site))) (var-loop var))
+       ;; Not in this body's binding list: assign what it resolves to.
+       (let ((value (if (nil? value-form)
+                        [:fn off (lambda-form (cdr (car args)) (cdr args) site off name nil)]
+                        (expression value-form (non-tail site) off))))
+         (assignment name value site off)))
+      (else (let ((value (if (nil? value-form)
+                             [:fn off
+                              (lambda-form (cdr (car args))
+                                           (cdr args)
+                                           site
+                                           off
+                                           name
+                                           (unless (assigned-in? name (var-forms var)) var))]
+                             (expression value-form (non-tail site) off))))
+              (when (var-initialized var) (set-var-assigned! var #t))
+              (set-var-initialized! var #t)
+              [:lset off var value])))))
 
 ;; Whether forms set! sym anywhere, ignoring shadowing.
 (def (assigned-in? sym forms)
-  (cond ((pair? forms)
-         (or (and (eq? (car forms) 'set!) (pair? (cdr forms)) (eq? (car (cdr forms)) sym))
-             (and (pair? (car forms)) (assigned-in? sym (car forms)))
-             (assigned-in? sym (cdr forms))))
-        (else #f)))
+  (cond
+    ((pair? forms)
+     (or (and (eq? (car forms) 'set!) (pair? (cdr forms)) (eq? (car (cdr forms)) sym))
+         (and (pair? (car forms)) (assigned-in? sym (car forms)))
+         (assigned-in? sym (cdr forms))))
+    (else #f)))
 
 ;; --- set! --------------------------------------------------------------------
 
 (def (set-form form args site off)
-  (if (not (and (pair? args) (pair? (cdr args)) (null? (cdr (cdr args)))))
-      (fail "set! needs a name and value" form off)
-      (if (not (symbol? (car args)))
-          (fail "expected a symbol" (car args) off)
-          (let ((value (expression (car (cdr args)) (non-tail site) off)))
-            (assignment (car args) value site off)))))
+  (cond
+    ((not (and (pair? args) (pair? (cdr args)) (null? (cdr (cdr args))))) (fail "set! needs a name and value" form off))
+    ((not (symbol? (car args))) (fail "expected a symbol" (car args) off))
+    (else (let ((value (expression (car (cdr args)) (non-tail site) off))) (assignment (car args) value site off)))))
 
 ;; set! yields the value assigned, read back from the variable.
 (def (assignment sym value site off)
   (let ((var (lookup (site-env site) sym)))
-    (cond ((nil? var)
-           (let ((cell (%native-cell sym)))
-             [:seq off [[:gset off cell value] [:gref off cell]]]))
-          ((var-loop var)
-           (escape! (var-loop var) site)
-           [:seq off [value (literal nil off)]])
-          (else
-           (set-var-assigned! var #t)
-           (unless (eq? (var-owner var) (site-fn site)) (capture! (site-fn site) var))
-           [:seq off [[:lset off var value] [:lref off var #f]]]))))
+    (cond
+      ((nil? var) (let ((cell (%native-cell sym))) [:seq off [[:gset off cell value] [:gref off cell]]]))
+      ((var-loop var) (escape! (var-loop var) site) [:seq off [value (literal nil off)]])
+      (else (set-var-assigned! var #t)
+            (unless (eq? (var-owner var) (site-fn site)) (capture! (site-fn site) var))
+            [:seq off [[:lset off var value] [:lref off var #f]]]))))
 
 ;; --- Functions -----------------------------------------------------------
 
@@ -440,46 +475,45 @@
         (set-var-self! own #t)
         (set-fn-self! info own)
         (set! env (bind env (var-name self) own))))
-    (cond ((symbol? params)
-           (let ((v (new-var params info #t)))
-             (set-fn-rest! info v)
-             (set! env (bind env params v))))
-          ((not (or (pair? params) (null? params)))
-           (fail "expected a parameter list or rest symbol" params off))
-          (else
-           (let walk ((p params) (seen '()))
-             (cond ((null? p) nil)
-                   ((symbol? p)
-                    (if (memq p seen)
-                        (fail "duplicate parameter" p off)
-                        (let ((v (new-var p info #t)))
-                          (set-fn-rest! info v)
-                          (set! env (bind env p v)))))
-                   ((eq? (car p) '&optional)
-                    (when (null? (cdr p))
-                      (fail "optional parameters need defaults and cannot combine with rest" p off))
-                    (let opt ((q (cdr p)) (seen seen))
-                      (unless (null? q)
-                        (let ((spec (car q)))
-                          (unless (and (pair? spec) (symbol? (car spec)) (pair? (cdr spec))
-                                       (null? (cdr (cdr spec))))
-                            (fail "expected (name default) after &optional" spec off))
-                          (when (memq (car spec) seen) (fail "duplicate parameter" (car spec) off))
-                          (let ((v (new-var (car spec) info #t)))
-                            (push! (fn-optionals info)
-                                   [v (expression (car (cdr spec))
-                                                  (new-site info env #f #f #f (site-ctx site))
-                                                  off)])
-                            (set! env (bind env (car spec) v))
-                            (opt (cdr q) (cons (car spec) seen)))))))
-                   ((not (symbol? (car p))) (fail "expected a symbol parameter" (car p) off))
-                   ((memq (car p) seen) (fail "duplicate parameter" (car p) off))
-                   (else
-                    (let ((v (new-var (car p) info #t)))
-                      (push! (fn-params info) v)
-                      (set! env (bind env (car p) v))
-                      (walk (cdr p) (cons (car p) seen))))))))
-    (let ((forms (if (and (pair? body) (string? (car body)) (pair? (cdr body))) (cdr body) body)))
+    (cond
+      ((symbol? params)
+       (let ((v (new-var params info #t)))
+         (set-fn-rest! info v)
+         (set! env (bind env params v))))
+      ((not (or (pair? params) (null? params))) (fail "expected a parameter list or rest symbol" params off))
+      (else (let walk ((p params)
+                       (seen '()))
+              (cond
+                ((null? p) nil)
+                ((symbol? p)
+                 (if (memq p seen)
+                     (fail "duplicate parameter" p off)
+                     (let ((v (new-var p info #t)))
+                       (set-fn-rest! info v)
+                       (set! env (bind env p v)))))
+                ((eq? (car p) '&optional)
+                 (when (null? (cdr p)) (fail "optional parameters need defaults and cannot combine with rest" p off))
+                 (let opt ((q (cdr p))
+                           (seen seen))
+                   (unless (null? q)
+                     (let ((spec (car q)))
+                       (unless (and (pair? spec) (symbol? (car spec)) (pair? (cdr spec)) (null? (cdr (cdr spec))))
+                         (fail "expected (name default) after &optional" spec off))
+                       (when (memq (car spec) seen) (fail "duplicate parameter" (car spec) off))
+                       (let ((v (new-var (car spec) info #t)))
+                         (push! (fn-optionals info)
+                                [v (expression (car (cdr spec)) (new-site info env #f #f #f (site-ctx site)) off)])
+                         (set! env (bind env (car spec) v))
+                         (opt (cdr q) (cons (car spec) seen)))))))
+                ((not (symbol? (car p))) (fail "expected a symbol parameter" (car p) off))
+                ((memq (car p) seen) (fail "duplicate parameter" (car p) off))
+                (else (let ((v (new-var (car p) info #t)))
+                        (push! (fn-params info) v)
+                        (set! env (bind env (car p) v))
+                        (walk (cdr p) (cons (car p) seen))))))))
+    (let ((forms (if (and (pair? body) (string? (car body)) (pair? (cdr body)))
+                     (cdr body)
+                     body)))
       (set-fn-body! info (body-forms forms (new-site info env #t #t #f (site-ctx site)) off)))
     info))
 
@@ -487,23 +521,26 @@
 
 (def (let-form form args site off)
   (let ((name (and (pair? args) (symbol? (car args)) (car args))))
-    (let ((bindings (if name (and (pair? (cdr args)) (car (cdr args))) (and (pair? args) (car args))))
-          (body (if name (and (pair? (cdr args)) (cdr (cdr args))) (and (pair? args) (cdr args)))))
-      (cond ((not (and (or (pair? bindings) (null? bindings)) (not (improper? bindings))))
-             (fail "let needs a binding list" form off))
-            ((find (fn (b) (not (and (pair? b) (symbol? (car b)) (pair? (cdr b))
-                                     (null? (cdr (cdr b))))))
-                   bindings)
-             (fail "let binding needs a name and initializer"
-                   (find (fn (b) (not (and (pair? b) (symbol? (car b)) (pair? (cdr b))
-                                           (null? (cdr (cdr b))))))
-                         bindings)
-                   off))
-            (name (named-let name bindings body site off))
-            (else (plain-let bindings body site off))))))
+    (let ((bindings (if name
+                        (and (pair? (cdr args)) (car (cdr args)))
+                        (and (pair? args) (car args))))
+          (body (if name
+                    (and (pair? (cdr args)) (cdr (cdr args)))
+                    (and (pair? args) (cdr args)))))
+      (cond
+        ((not (and (or (pair? bindings) (null? bindings)) (not (improper? bindings))))
+         (fail "let needs a binding list" form off))
+        ((find (fn (b) (not (and (pair? b) (symbol? (car b)) (pair? (cdr b)) (null? (cdr (cdr b)))))) bindings)
+         (fail "let binding needs a name and initializer"
+               (find (fn (b) (not (and (pair? b) (symbol? (car b)) (pair? (cdr b)) (null? (cdr (cdr b)))))) bindings)
+               off))
+        (name (named-let name bindings body site off))
+        (else (plain-let bindings body site off))))))
 
 (def (plain-let bindings body site off)
-  (let ((vars []) (inits []) (env (site-env site)))
+  (let ((vars [])
+        (inits [])
+        (env (site-env site)))
     (for ((b :in bindings))
       (push! inits (expression (car (cdr b)) (with-site (non-tail site) :env env) off))
       (let ((v (new-var (car b) (site-fn site) #t)))
@@ -515,7 +552,7 @@
   (let ((ctx (site-ctx site)))
     (let ((index (next-loop-index ctx)))
       (if (or (get (ctx :escaped) index) (assigned-in? name body))
-          (loop-function name bindings body site off index)
+          (loop-function name bindings body site off)
           (inline-loop name bindings body site off index)))))
 
 ;; A loop in the enclosing function. Initializers see the outer scope.
@@ -534,15 +571,25 @@
       (set-var-loop! lv loop)
       (put! loop :var lv)
       (set! env (bind env name lv)))
-    (let ((forms (if (and (pair? body) (string? (car body)) (pair? (cdr body))) (cdr body) body)))
-      [:loop off loop (list-to-array inits)
-       (body-forms forms (with-site (scope site) :env env :definitions #t
-                                    :loops (cons loop (if (site-tail site) (site-loops site) '())))
+    (let ((forms (if (and (pair? body) (string? (car body)) (pair? (cdr body)))
+                     (cdr body)
+                     body)))
+      [:loop off
+       loop
+       (list-to-array inits)
+       (body-forms forms
+                   (with-site (scope site)
+                              :env env
+                              :definitions #t
+                              :loops (cons loop
+                                           (if (site-tail site)
+                                               (site-loops site)
+                                               '())))
                    off)])))
 
 ;; A named let whose name escapes is a function called at once. Its name
 ;; refers to the function itself unless the name is assigned.
-(def (loop-function name bindings body site off index)
+(def (loop-function name bindings body site off)
   (let ((params (map car bindings))
         (inits (map (fn (b) (expression (car (cdr b)) (non-tail site) off)) bindings)))
     (if (assigned-in? name body)
@@ -552,10 +599,16 @@
             (let ((info (lambda-form params body inner off name nil)))
               (set-var-initialized! var #t)
               (let ((temps (map (fn (p) (new-var p (site-fn site) #t)) params)))
-                [:let off (list-to-array temps) (list-to-array inits)
-                 [:let off [var] [[:fn off info]]
-                  [:call off [:lref off var #f]
-                   (list-to-array (map (fn (t) [:lref off t #f]) temps)) (site-tail site)]]]))))
+                [:let off
+                 (list-to-array temps)
+                 (list-to-array inits)
+                 [:let off
+                  [var]
+                  [[:fn off info]]
+                  [:call off
+                   [:lref off var #f]
+                   (list-to-array (map (fn (t) [:lref off t #f]) temps))
+                   (site-tail site)]]]))))
         (let ((self (new-var name (site-fn site) #t)))
           (let ((info (lambda-form params body site off name self)))
             [:call off [:fn off info] (list-to-array inits) (site-tail site)])))))
@@ -563,71 +616,83 @@
 (def (while-form form args site off)
   (if (null? args)
       (fail "while needs a condition" form off)
-      [:while off (expression (car args) (non-tail site) off)
+      [:while off
+       (expression (car args) (non-tail site) off)
        (body-forms (cdr args) (with-site (scope (non-tail site)) :definitions #t) off)]))
 
 ;; --- Calls ----------------------------------------------------------------
 
 (def (call form site off)
-  (let ((head (car form)) (args (cdr form)))
+  (let ((head (car form))
+        (args (cdr form)))
     (let ((var (and (symbol? head) (lookup (site-env site) head))))
-      (cond ((and var (var-loop var) (memq (var-loop var) (site-loops site))
-                  (= (length args) (length ((var-loop var) :vars))))
-             [:recur off (var-loop var) (list-to-array (map (fn (a) (expression a (non-tail site) off))
-                                                         args))])
-            ((and (symbol? head) (not var) (record-construction (%native-cell head) args)
-                  (options/rewrite? "records:make" off))
-             (expression (record-construction (%native-cell head) args) site off))
-            ((and (symbol? head) (not var))
-             (let ((cell (%native-cell head)))
-               (let ((builtin (%native-cell-builtin cell))
-                     (nodes (list-to-array (map (fn (a) (expression a (non-tail site) off)) args))))
-                 (cond ((eq? builtin 'eval)
-                        [:call off [:evaluator off] nodes (site-tail site)])
-                       ((transform? "list" (eq? builtin 'list) cell (<= 1 (length nodes) 6) off)
-                        (fold-right (fn (n tail) [:prim off 'cons [n tail]]) (literal '() off)
-                                    (array-to-list nodes)))
-                       ((transform? "equal" (eq? builtin 'equal?) cell
-                                    (and (= (length nodes) 2) (or (eq-constant? (get nodes 0)) (eq-constant? (get nodes 1))))
-                                    off)
-                        [:prim off 'eq? nodes])
-                       ((transform? "append" (= cell (%native-cell 'otium.core/append)) cell
-                                    (= (length nodes) 2) off)
-                        [:gcall off (%native-cell 'otium.core/%append2) nodes (site-tail site) #f])
-                       ;; A field of a record, read or written in place.
-                       ((and (record-access cell (length nodes)) (options/rewrite? "records" off))
-                        [:gprim off (record-access cell (length nodes)) cell nodes])
-                       ;; Collection access, inline on arrays while the global
-                       ;; still holds the builtin.
-                       ((and builtin (= (or (get guarded-arities builtin) -1) (length nodes)))
-                        [:gprim off builtin cell nodes])
-                       ((and builtin (direct-builtin? builtin cell off))
-                        [:known off builtin cell nodes (site-tail site)])
-                       ;; A builtin of core in tail position runs in its caller's frame, as in
-                       ;; the VM, so errors point at the call. apply stays a tail call.
-                       ((and builtin (site-tail site) (not (eq? builtin 'apply)) (%native-core-cell? cell))
-                        [:gcall off cell nodes #f #f #t])
-                       ;; A callee unbound now is checked before the arguments
-                       ;; run, so a misspelt function is reported before
-                       ;; anything in its arguments is.
-                       (else [:gcall off cell nodes (site-tail site) (not (%native-cell-bound? cell))])))))
-            (else
-             (let ((f (expression head (non-tail site) off)))
-               [:call off f (list-to-array (map (fn (a) (expression a (non-tail site) off)) args))
-                (site-tail site)]))))))
+      (cond
+        ((and var
+              (var-loop var)
+              (memq (var-loop var) (site-loops site))
+              (= (length args) (length ((var-loop var) :vars))))
+         [:recur off (var-loop var) (list-to-array (map (fn (a) (expression a (non-tail site) off)) args))])
+        ((and (symbol? head)
+              (not var)
+              (record-construction (%native-cell head) args)
+              (options/rewrite? "records:make" off))
+         (expression (record-construction (%native-cell head) args) site off))
+        ((and (symbol? head) (not var))
+         (let ((cell (%native-cell head)))
+           (let ((builtin (%native-cell-builtin cell))
+                 (nodes (list-to-array (map (fn (a) (expression a (non-tail site) off)) args))))
+             (cond
+               ((eq? builtin 'eval) [:call off [:evaluator off] nodes (site-tail site)])
+               ((transform? "list" (eq? builtin 'list) cell (<= 1 (length nodes) 6) off)
+                (fold-right (fn (n tail) [:prim off 'cons [n tail]]) (literal '() off) (array-to-list nodes)))
+               ((transform? "equal"
+                            (eq? builtin 'equal?)
+                            cell
+                            (and (= (length nodes) 2) (or (eq-constant? (get nodes 0)) (eq-constant? (get nodes 1))))
+                            off)
+                [:prim off 'eq? nodes])
+               ((transform? "append" (= cell (%native-cell 'otium.core/append)) cell (= (length nodes) 2) off)
+                [:gcall off (%native-cell 'otium.core/%append2) nodes (site-tail site) #f])
+               ;; A field of a record, read or written in place.
+               ((and (record-access cell (length nodes)) (options/rewrite? "records" off))
+                [:gprim off (record-access cell (length nodes)) cell nodes])
+               ;; Collection access, inline on arrays while the global
+               ;; still holds the builtin.
+               ((and builtin (= (or (get guarded-arities builtin) -1) (length nodes))) [:gprim off builtin cell nodes])
+               ((and builtin (direct-builtin? builtin cell off)) [:known off builtin cell nodes (site-tail site)])
+               ;; A builtin of core in tail position runs in its caller's frame, as in
+               ;; the VM, so errors point at the call. apply stays a tail call.
+               ((and builtin (site-tail site) (not (eq? builtin 'apply)) (%native-core-cell? cell))
+                [:gcall off cell nodes #f #f #t])
+               ;; A callee unbound now is checked before the arguments
+               ;; run, so a misspelt function is reported before
+               ;; anything in its arguments is.
+               (else [:gcall off cell nodes (site-tail site) (not (%native-cell-bound? cell))])))))
+        (else (let ((f (expression head (non-tail site) off)))
+                [:call off
+                 f
+                 (list-to-array (map (fn (a) (expression a (non-tail site) off)) args))
+                 (site-tail site)]))))))
 
 ;; A call to a core builtin that compiled code may call without going
 ;; through its cell, since locked core can't change.
 (def (direct-builtin? builtin cell off)
-  (and (known/direct? builtin) (%native-core-cell? cell) (%core-locked?) (options/enabled? "direct")
+  (and (known/direct? builtin)
+       (%native-core-cell? cell)
+       (%core-locked?)
+       (options/enabled? "direct")
        (options/rewrite? (str "direct " builtin) off)))
 
 ;; Whether a transform from the known-function table applies: it's switched
 ;; on, the call is to the cell of locked core it names, and its arguments
 ;; suit.
 (def (transform? name names-it cell suits off)
-  (and names-it suits (%native-core-cell? cell) (%core-locked?)
-       (options/enabled? (str "transform:" name)) (options/rewrite? (str "transform:" name) off)))
+  (and names-it
+       suits
+       (%native-core-cell? cell)
+       (%core-locked?)
+       (options/enabled? (str "transform:" name))
+       (options/rewrite? (str "transform:" name) off)))
 
 ;; (make-x :field value ...) of a constructor defrecord defined, with field
 ;; keywords in the order the record declares them, as (record-new X value
@@ -636,8 +701,10 @@
 (def (record-construction cell args)
   (let ((entry (get otium.core/%record-constructors cell)))
     (when (and entry (%core-locked?) (options/enabled? "records") (even? (length args)))
-      (let ((keys (get entry 1)) (values []))
-        (let loop ((rest args) (i 0))
+      (let ((keys (get entry 1))
+            (values []))
+        (let loop ((rest args)
+                   (i 0))
           (cond
             ((null? rest)
              (while (< (length values) (length keys)) (push! values nil))
@@ -648,34 +715,39 @@
             ((eq? (keyword-form (car rest)) (get keys i))
              (push! values (car (cdr rest)))
              (loop (cdr (cdr rest)) (+ i 1)))
-            ((keyword-form (car rest))
-             (push! values nil)
-             (loop rest (+ i 1)))
+            ((keyword-form (car rest)) (push! values nil) (loop rest (+ i 1)))
             (else nil)))))))
 
 ;; The keyword a form stands for, :k or (quote :k) as the expander leaves it,
 ;; or nil.
 (def (keyword-form form)
-  (cond ((keyword? form) form)
-        ((and (pair? form) (eq? (car form) 'quote) (pair? (cdr form)) (keyword? (car (cdr form))))
-         (car (cdr form)))
-        (else nil)))
+  (cond
+    ((keyword? form) form)
+    ((and (pair? form) (eq? (car form) 'quote) (pair? (cdr form)) (keyword? (car (cdr form)))) (car (cdr form)))
+    (else nil)))
 
 ;; record-get or record-set! for a call of a reader or writer defrecord
 ;; defined, with its number of arguments, or nil. Only defrecord can change
 ;; those, unless core is unlocked.
 (def (record-access cell argc)
   (let ((entry (get otium.core/%record-accessors cell)))
-    (when (and entry (%core-locked?) (= argc (if (get entry 2) 2 1)) (options/enabled? "records"))
-      (if (get entry 2) 'record-set! 'record-get))))
+    (when (and entry
+               (%core-locked?)
+               (= argc
+                  (if (get entry 2)
+                      2
+                      1))
+               (options/enabled? "records"))
+      (if (get entry 2)
+          'record-set!
+          'record-get))))
 
 ;; A constant that equal? compares as eq? does: a keyword, which is always
 ;; interned, or an immediate. A symbol isn't, since a gensym can have the
 ;; same name.
 (def (eq-constant? node)
   (and (eq? (get node 0) :const)
-       (let ((v (get node 2)))
-         (or (keyword? v) (int? v) (char? v) (boolean? v) (nil? v) (null? v)))))
+       (let ((v (get node 2))) (or (keyword? v) (int? v) (char? v) (boolean? v) (nil? v) (null? v)))))
 
 ;; Builtins whose globals can be redefined, inlined behind a check that the
 ;; global still holds them.
@@ -696,48 +768,63 @@
 ;; list with cons and the compiler's own append.
 (def (quasi template site off)
   (let ((node (quasi-node template 1 site off)))
-    (if (eq? (get node 0) :const) node (quasi-build node off))))
+    (if (eq? (get node 0) :const)
+        node
+        (quasi-build node off))))
 
 (def (qq-marker x)
-  (cond ((eq? x 'quasiquote) 1)
-        ((eq? x 'unquote) 2)
-        ((eq? x 'unquote-splicing) 3)
-        (else 0)))
+  (cond
+    ((eq? x 'quasiquote) 1)
+    ((eq? x 'unquote) 2)
+    ((eq? x 'unquote-splicing) 3)
+    (else 0)))
 
 ;; Intermediate forms: [:const off value], [:expr node], [:cons a b], [:append a b].
 (def (qq-join left right splice)
-  (cond ((and splice (eq? (get right 0) :const) (null? (get right 2))) left)
-        ((and (not splice) (eq? (get left 0) :const) (eq? (get right 0) :const))
-         [:const (get left 1) (cons (get left 2) (get right 2))])
-        (else [(if splice :append :cons) left right])))
+  (cond
+    ((and splice (eq? (get right 0) :const) (null? (get right 2))) left)
+    ((and (not splice) (eq? (get left 0) :const) (eq? (get right 0) :const))
+     [:const (get left 1) (cons (get left 2) (get right 2))])
+    (else [(if splice
+               :append
+               :cons)
+           left
+           right])))
 
 (def (quasi-special lst depth site off)
   ;; lst starts with a quasiquote marker.
   (let ((marker (qq-marker (car lst))))
-    (cond ((not (pair? (cdr lst))) (fail "quasiquote marker needs an operand" lst off))
-          ((and (not (= marker 1)) (= depth 0)) (fail "unquote outside quasiquote" lst off))
-          ((and (= marker 2) (= depth 1)) [:expr (expression (car (cdr lst)) (non-tail site) off)])
-          (else
-           (let ((value (quasi-node (car (cdr lst)) (if (= marker 1) (+ depth 1) (- depth 1)) site off)))
-             (qq-join [:const off (car lst)] (qq-join value [:const off '()] #f) #f))))))
+    (cond
+      ((not (pair? (cdr lst))) (fail "quasiquote marker needs an operand" lst off))
+      ((and (not (= marker 1)) (= depth 0)) (fail "unquote outside quasiquote" lst off))
+      ((and (= marker 2) (= depth 1)) [:expr (expression (car (cdr lst)) (non-tail site) off)])
+      (else (let ((value (quasi-node (car (cdr lst))
+                                     (if (= marker 1)
+                                         (+ depth 1)
+                                         (- depth 1))
+                                     site
+                                     off)))
+              (qq-join [:const off (car lst)] (qq-join value [:const off '()] #f) #f))))))
 
 (def (quasi-node x depth site off)
   (if (not (pair? x))
       [:const off x]
-      (let ((pieces []) (rest nil))
+      (let ((pieces [])
+            (rest nil))
         (let walk ((p x))
-          (cond ((null? p) (set! rest [:const off '()]))
-                ((not (pair? p)) (set! rest (quasi-node p depth site off)))
-                ((> (qq-marker (car p)) 0) (set! rest (quasi-special p depth site off)))
-                (else
-                 (let ((item (car p)))
-                   (if (and (= depth 1) (pair? item) (eq? (car item) 'unquote-splicing))
-                       (if (pair? (cdr item))
-                           (push! pieces [[:expr (expression (car (cdr item)) (non-tail site) off)] #t])
-                           (fail "splice needs an operand" item off))
-                       (push! pieces [(quasi-node item depth site off) #f])))
-                 (walk (cdr p)))))
-        (let loop ((i (- (length pieces) 1)) (acc rest))
+          (cond
+            ((null? p) (set! rest [:const off '()]))
+            ((not (pair? p)) (set! rest (quasi-node p depth site off)))
+            ((> (qq-marker (car p)) 0) (set! rest (quasi-special p depth site off)))
+            (else (let ((item (car p)))
+                    (if (and (= depth 1) (pair? item) (eq? (car item) 'unquote-splicing))
+                        (if (pair? (cdr item))
+                            (push! pieces [[:expr (expression (car (cdr item)) (non-tail site) off)] #t])
+                            (fail "splice needs an operand" item off))
+                        (push! pieces [(quasi-node item depth site off) #f])))
+                  (walk (cdr p)))))
+        (let loop ((i (- (length pieces) 1))
+                   (acc rest))
           (if (< i 0)
               acc
               (loop (- i 1) (qq-join (get (get pieces i) 0) acc (get (get pieces i) 1))))))))
@@ -747,16 +834,15 @@
     ((:const) node)
     ((:expr) (get node 1))
     ((:cons) [:prim off 'cons [(quasi-build (get node 1) off) (quasi-build (get node 2) off)]])
-    (else (builtin-call "qq-append" [(quasi-build (get node 1) off) (quasi-build (get node 2) off)]
-                        off #f))))
+    (else (builtin-call "qq-append" [(quasi-build (get node 1) off) (quasi-build (get node 2) off)] off #f))))
 
 ;; --- try and control forms -------------------------------------------------
 
-(def (try-form form args site off)
-  (let ((protected '()) (clauses args))
+(def (try-form args site off)
+  (let ((protected '())
+        (clauses args))
     (let split ()
-      (when (and (pair? clauses)
-                 (not (and (pair? (car clauses)) (eq? (car (car clauses)) 'catch))))
+      (when (and (pair? clauses) (not (and (pair? (car clauses)) (eq? (car (car clauses)) 'catch))))
         (set! protected (cons (car clauses) protected))
         (set! clauses (cdr clauses))
         (split)))
@@ -767,13 +853,16 @@
               (var (new-var 'condition (site-fn site) #t))
               (converted []))
           (for ((clause :in clauses))
-            (let ((guard (and (pair? clause) (eq? (car clause) 'catch) (not (improper? clause))
-                              (pair? (cdr clause)) (car (cdr clause)))))
+            (let ((guard (and (pair? clause)
+                              (eq? (car clause) 'catch)
+                              (not (improper? clause))
+                              (pair? (cdr clause))
+                              (car (cdr clause)))))
               (unless guard (fail "invalid catch clause" clause off))
-              (let ((name guard) (predicate nil))
+              (let ((name guard)
+                    (predicate nil))
                 (when (pair? guard)
-                  (unless (and (pair? (cdr guard)) (null? (cdr (cdr guard))))
-                    (fail "invalid catch guard" guard off))
+                  (unless (and (pair? (cdr guard)) (null? (cdr (cdr guard)))) (fail "invalid catch guard" guard off))
                   (set! predicate (car guard))
                   (set! name (car (cdr guard))))
                 (unless (symbol? name) (fail "catch needs a variable" guard off))
@@ -782,8 +871,7 @@
                          [(and predicate (expression predicate (non-tail site) off))
                           bound
                           (body-forms (cdr (cdr clause))
-                                      (with-site (scope site) :env (bind (site-env site) name bound)
-                                                 :definitions #t)
+                                      (with-site (scope site) :env (bind (site-env site) name bound) :definitions #t)
                                       off)])))))
           [:try off body var converted]))))
 
@@ -794,12 +882,15 @@
         (for ((clause :in (cdr args)))
           (unless (and (pair? clause) (symbol? (car clause)) (not (improper? clause)) (pair? (cdr clause)))
             (fail "invalid restart clause" clause off))
-          (let ((params (cdr clause)) (description nil))
+          (let ((params (cdr clause))
+                (description nil))
             (when (and (string? (car params)) (pair? (cdr params)))
               (set! description (car params))
               (set! params (cdr params)))
-            (push! clauses [(literal (car clause) off) (literal description off)
-                            [:fn off (lambda-form (car params) (cdr params) site off nil nil)]])))
+            (push! clauses
+                   [(literal (car clause) off)
+                    (literal description off)
+                    [:fn off (lambda-form (car params) (cdr params) site off nil nil)]])))
         [:restarts off clauses (expression (car args) (non-tail site) off)])))
 
 (def (handler-form form args site off)
@@ -807,11 +898,10 @@
       (fail "handler-bind needs a binding list" form off)
       (let ((pairs []))
         (for ((binding :in (car args)))
-          (unless (and (pair? binding) (not (improper? binding)) (pair? (cdr binding))
-                       (null? (cdr (cdr binding))))
+          (unless (and (pair? binding) (not (improper? binding)) (pair? (cdr binding)) (null? (cdr (cdr binding))))
             (fail "handler binding needs a predicate and handler" binding off))
-          (push! pairs [(expression (car binding) (non-tail site) off)
-                        (expression (car (cdr binding)) (non-tail site) off)]))
+          (push! pairs
+                 [(expression (car binding) (non-tail site) off) (expression (car (cdr binding)) (non-tail site) off)]))
         [:handlers off pairs (body-forms (cdr args) (with-site (non-tail site) :definitions #f) off)])))
 
 (def (params-form form args site off)
@@ -819,26 +909,27 @@
       (fail "with-params needs a binding list" form off)
       (let ((pairs []))
         (for ((binding :in (car args)))
-          (unless (and (pair? binding) (not (improper? binding)) (pair? (cdr binding))
-                       (null? (cdr (cdr binding))))
+          (unless (and (pair? binding) (not (improper? binding)) (pair? (cdr binding)) (null? (cdr (cdr binding))))
             (fail "parameter binding needs a param and value" binding off))
-          (push! pairs [(expression (car binding) (non-tail site) off)
-                        (expression (car (cdr binding)) (non-tail site) off)]))
+          (push! pairs
+                 [(expression (car binding) (non-tail site) off) (expression (car (cdr binding)) (non-tail site) off)]))
         [:params off pairs (body-forms (cdr args) (with-site (non-tail site) :definitions #f) off)])))
 
 (def (defparam-form form args site off)
-  (cond ((or (not (site-top site)) (not (site-definitions site))) (fail "defparam requires top level" form off))
-        ((not (and (pair? args) (symbol? (car args)) (pair? (cdr args))))
-         (fail "defparam needs a name and default" form off))
-        (else
-         (let ((value (cdr args)))
-           (when (and (string? (car value)) (pair? (cdr value))) (set! value (cdr value)))
-           (if (pair? (cdr value))
-               (fail "defparam needs one default" form off)
-               (let ((cell (%native-cell-define (car args) (offset-of form off))))
-                 [:seq off [[:gdef off cell [:make-param off (literal (car args) off)
-                                             (expression (car value) (non-tail site) off)]]
-                            (literal nil off)]]))))))
+  (cond
+    ((or (not (site-top site)) (not (site-definitions site))) (fail "defparam requires top level" form off))
+    ((not (and (pair? args) (symbol? (car args)) (pair? (cdr args))))
+     (fail "defparam needs a name and default" form off))
+    (else (let ((value (cdr args)))
+            (when (and (string? (car value)) (pair? (cdr value))) (set! value (cdr value)))
+            (if (pair? (cdr value))
+                (fail "defparam needs one default" form off)
+                (let ((cell (%native-cell-define (car args) (offset-of form off))))
+                  [:seq off
+                   [[:gdef off
+                     cell
+                     [:make-param off (literal (car args) off) (expression (car value) (non-tail site) off)]]
+                    (literal nil off)]]))))))
 
 ;; --- Top level ---------------------------------------------------------------
 
@@ -850,6 +941,7 @@
       (put! ctx :loops 0)
       (let ((info (new-fn nil nil (offset-of form 0))))
         (set-fn-body! info (expression form (new-site info '() #t #t #t ctx) (offset-of form 0)))
-        (cond ((not (ctx :retry)) info)
-              ((>= n 8) (%compile-error "compiler binding analysis did not settle" (offset-of form 0)))
-              (else (attempt (+ n 1))))))))
+        (cond
+          ((not (ctx :retry)) info)
+          ((>= n 8) (%compile-error "compiler binding analysis did not settle" (offset-of form 0)))
+          (else (attempt (+ n 1))))))))

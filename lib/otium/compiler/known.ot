@@ -46,10 +46,10 @@
 ;; form, for the inline pass. This stands in for (declare inline) in their
 ;; definitions until declarations exist. Each is kept only if inlining it
 ;; measures well.
-(def inline-candidates
-  '(identity inc dec zero? positive? negative? true? false? even? odd? first second third rest))
+(def inline-candidates '(identity inc dec zero? positive? negative? true? false? even? odd? first second third rest))
 
-(def (inline-candidate? name) (and (memq name inline-candidates) #t))
+(def (inline-candidate? name)
+  (and (memq name inline-candidates) #t))
 
 ;; --- Pairs and lists ---------------------------------------------------------
 

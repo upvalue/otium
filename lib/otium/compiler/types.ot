@@ -213,13 +213,14 @@
 
 ;; A type, for a note.
 (def (type-text t)
-  (cond ((= t t-any) "not known")
-        ((= t t-fixnum) "a fixnum")
-        ((= t t-float) "a float")
-        ((= t t-number) "a number, fixnum or float")
-        ((within? t t-number) "a number")
-        ((= (meet t t-number) 0) "never a number")
-        (else "not known to be a fixnum")))
+  (cond
+    ((= t t-any) "not known")
+    ((= t t-fixnum) "a fixnum")
+    ((= t t-float) "a float")
+    ((= t t-number) "a number, fixnum or float")
+    ((within? t t-number) "a number")
+    ((= (meet t t-number) 0) "never a number")
+    (else "not known to be a fixnum")))
 
 (def (rewrite? st what node)
   (and (state-rewrite st) (options/rewrite? what (get node 1))))
@@ -304,16 +305,25 @@
 ;; its argument, which still runs.
 (def (declared-check st node types env)
   (let ((args (get node 3)))
-    (when (and (= (length args) 3) (%native-core-cell? (get node 2)) (%core-locked?)
+    (when (and (= (length args) 3)
+               (%native-core-cell? (get node 2))
+               (%core-locked?)
                (= (get node 2) (%native-cell 'otium.core/%declared))
-               (eq? (get (get args 1) 0) :const) (get named (get (get args 1) 2)))
-      (let ((u (type-named (get (get args 1) 2))) (t (get types 0)) (arg (get args 0)))
+               (eq? (get (get args 1) 0) :const)
+               (get named (get (get args 1) 2)))
+      (let ((u (type-named (get (get args 1) 2)))
+            (t (get types 0))
+            (arg (get args 0)))
         (if (and (within? t u) (rewrite? st "types:declared" node))
             (typed st t arg)
             (let ((m (meet t u)))
               (when (and (eq? (get arg 0) :lref) (tracked? (get arg 2)) (not (= m 0)))
                 (set-var! env (get arg 2) (meet (var-type env (get arg 2)) u)))
-              (typed st (if (= m 0) u m) node)))))))
+              (typed st
+                     (if (= m 0)
+                         u
+                         m)
+                     node)))))))
 
 ;; The builtin a call of a global names, when it's a cell of locked core.
 (def (core-builtin cell)
@@ -389,8 +399,12 @@
                        '%cdr))
              (when (and options/notes? (memq name '(car cdr)) (state-rewrite st) (> (state-depth st) 0))
                (options/note! (get node 1)
-                              (str "`" name "` checks for a pair each time round this loop: its argument "
-                                   (if (= (get types 0) t-any) "isn't known" "may not be a pair")))))
+                              (str "`"
+                                   name
+                                   "` checks for a pair each time round this loop: its argument "
+                                   (if (= (get types 0) t-any)
+                                       "isn't known"
+                                       "may not be a pair")))))
          (narrow-arguments! 'car args env)
          (typed st t-any node))
         ((cons) (typed st t-pair node))
@@ -400,7 +414,9 @@
              (put! node 2 (get fixnum-ops name)))
            (when (and (not fixnums) (state-rewrite st) options/notes?)
              (options/note! (get node 1)
-                            (str "`" name "` stays generic: "
+                            (str "`"
+                                 name
+                                 "` stays generic: "
                                  (if (within? (get types 0) t-fixnum)
                                      (str "the second operand is " (type-text (get types 1)))
                                      (str "the first operand is " (type-text (get types 0)))))))
@@ -457,7 +473,7 @@
         (let ((args (get node 3)))
           (put! args 0 (walk-test st (get args 0) env))
           (let ((t (state-type st)))
-            (walk-prim-type st node t)
+            (walk-prim-type st t)
             (tested st node (state-false st) (state-true st)))))
        ((eq?) (eq-test st node env))
        (else (test-by-type st (walk st node env) env))))
@@ -474,7 +490,7 @@
            (test-by-type st (walk st node env) env))))
     (else (test-by-type st (walk st node env) env))))
 
-(def (walk-prim-type st node t)
+(def (walk-prim-type st t)
   (set-state-type! st
                    (cond
                      ((within? t t-falsy) t-true)

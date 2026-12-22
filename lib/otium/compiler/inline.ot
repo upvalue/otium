@@ -119,7 +119,9 @@
 ;; An lref that can stand for its variable anywhere in the variable's scope:
 ;; no initialization check, never assigned, not a loop's name.
 (def (copyable? node)
-  (and (eq? (get node 0) :lref) (not (get node 3)) (let ((var (get node 2))) (not (or (cv/var-assigned var) (cv/var-loop var))))))
+  (and (eq? (get node 0) :lref)
+       (not (get node 3))
+       (let ((var (get node 2))) (not (or (cv/var-assigned var) (cv/var-loop var))))))
 
 ;; The table entry for a :prim or :known node.
 (def (entry-of node)
@@ -222,10 +224,11 @@
 
 (def (fact s var)
   (let ((b (and (not (cv/var-assigned var)) (binding s var))))
-    (cond ((cv/var-assigned var) types/t-any)
-          ;; A copy of another variable has its facts.
-          ((and b (eq? (binding-kind b) :copy)) (fact s (get (binding-value b) 2)))
-          (else (get (state-facts s) (cv/var-id var) types/t-any)))))
+    (cond
+      ((cv/var-assigned var) types/t-any)
+      ;; A copy of another variable has its facts.
+      ((and b (eq? (binding-kind b) :copy)) (fact s (get (binding-value b) 2)))
+      (else (get (state-facts s) (cv/var-id var) types/t-any)))))
 
 ;; Narrow var's fact to t.
 (def (learn! s var t)
@@ -234,28 +237,28 @@
 
 ;; The type a value made in place has, as cons and array literals do.
 (def (made-type node)
-  (cond ((and (eq? (get node 0) :prim) (eq? (get node 2) 'cons)) types/t-pair)
-        ((and (eq? (get node 0) :known) (eq? (get node 2) 'array)) types/t-array)
-        (else types/t-any)))
+  (cond
+    ((and (eq? (get node 0) :prim) (eq? (get node 2) 'cons)) types/t-pair)
+    ((and (eq? (get node 0) :known) (eq? (get node 2) 'array)) types/t-array)
+    (else types/t-any)))
 
 ;; The variable a test is about and the types it proves when true and when
 ;; false, or nil: a predicate that narrows, the variable itself, or not of
 ;; either.
 (def (test-facts test)
   (case (get test 0)
-    ((:lref)
-     (and (not (get test 3))
-          [(get test 2) (types/without types/t-any types/t-falsy) types/t-falsy]))
+    ((:lref) (and (not (get test 3)) [(get test 2) (types/without types/t-any types/t-falsy) types/t-falsy]))
     ((:prim :known)
-     (let ((name (get test 2)) (args (get test (if (eq? (get test 0) :prim) 3 4))))
+     (let ((name (get test 2))
+           (args (get test
+                      (if (eq? (get test 0) :prim)
+                          3
+                          4))))
        (cond
          ((and (eq? name 'not) (= (length args) 1))
-          (let ((inner (test-facts (get args 0))))
-            (and inner [(get inner 0) (get inner 2) (get inner 1)])))
-         ((and (= (length args) 1) (eq? (get (get args 0) 0) :lref) (not (get (get args 0) 3))
-               (types/narrows name))
-          (let ((n (types/narrows name)))
-            [(get (get args 0) 2) n (types/without types/t-any n)]))
+          (let ((inner (test-facts (get args 0)))) (and inner [(get inner 0) (get inner 2) (get inner 1)])))
+         ((and (= (length args) 1) (eq? (get (get args 0) 0) :lref) (not (get (get args 0) 3)) (types/narrows name))
+          (let ((n (types/narrows name))) [(get (get args 0) 2) n (types/without types/t-any n)]))
          (else nil))))
     (else nil)))
 
@@ -265,9 +268,17 @@
   (let ((tf (test-facts test)))
     (if (or (nil? tf) (cv/var-assigned (get tf 0)))
         (thunk)
-        (let ((var (get tf 0)) (facts (state-facts s)))
-          (let ((id (cv/var-id var)) (old (get facts (cv/var-id var))))
-            (put! facts id (types/meet (fact s var) (get tf (if true? 1 2))))
+        (let ((var (get tf 0))
+              (facts (state-facts s)))
+          (let ((id (cv/var-id var))
+                (old (get facts (cv/var-id var))))
+            (put! facts
+                  id
+                  (types/meet (fact s var)
+                              (get tf
+                                   (if true?
+                                       1
+                                       2))))
             (let ((out (thunk)))
               (put! facts id old)
               out))))))
@@ -277,8 +288,7 @@
 (def (core-predicate-by-fact s node)
   (let ((cell (get node 2)))
     (when (and (%native-core-cell? cell) (%core-locked?))
-      (let ((name (%native-cell-builtin cell)))
-        (and name (fold-by-fact s (get node 1) name (get node 3)))))))
+      (let ((name (%native-cell-builtin cell))) (and name (fold-by-fact s (get node 1) name (get node 3)))))))
 
 ;; A predicate that narrows, on a variable whose facts settle it: #t or #f.
 (def (fold-by-fact s off name args)
@@ -286,9 +296,10 @@
     (let ((n (types/narrows name)))
       (when n
         (let ((r (types/predicate-result n (fact s (get (get args 0) 2)))))
-          (cond ((= r types/t-true) [:const off #t])
-                ((= r types/t-false) [:const off #f])
-                (else nil)))))))
+          (cond
+            ((= r types/t-true) [:const off #t])
+            ((= r types/t-false) [:const off #f])
+            (else nil)))))))
 
 ;; --- The walk ----------------------------------------------------------------
 
@@ -328,11 +339,13 @@
       ((:call) (simplify-call s node ctx))
       ((:prim)
        (let ((args (simplify-all s (get node 3))))
-         (or (fold off (get node 2) args) (fold-by-fact s off (get node 2) args)
+         (or (fold off (get node 2) args)
+             (fold-by-fact s off (get node 2) args)
              (result [:prim off (get node 2) args] ctx))))
       ((:known)
        (let ((args (simplify-all s (get node 4))))
-         (or (fold off (get node 2) args) (fold-by-fact s off (get node 2) args)
+         (or (fold off (get node 2) args)
+             (fold-by-fact s off (get node 2) args)
              (result [:known off (get node 2) (get node 3) args (get node 5)] ctx))))
       ((:gprim) [:gprim off (get node 2) (get node 3) (simplify-all s (get node 4))])
       ((:gcall :bcall)
@@ -476,13 +489,17 @@
            (put! values i init)
            (bind! s
                   var
-                  (make-binding :kind (if (cv/var-assigned var) :opaque (kind-of init)) :value init)))
+                  (make-binding :kind (if (cv/var-assigned var)
+                                          :opaque (kind-of init))
+                                :value init)))
           ((eq? (get init 0) :unbound)
            (set! defs #t)
            (put! values i init)
            (bind! s
                   var
-                  (make-binding :kind (if (cv/var-assigned var) :opaque :pending))))
+                  (make-binding :kind (if (cv/var-assigned var)
+                                          :opaque
+                                          :pending))))
           ((cv/var-assigned var) (put! values i (simplify s init :value)) (bind! s var (make-binding :kind :opaque)))
           ((eq? (get init 0) :fn) (bind! s var (make-binding :kind :fn :value init :calls (call-count body var))))
           ((copyable? init) (put! values i init) (bind! s var (make-binding :kind :copy :value init)))
@@ -568,7 +585,8 @@
   (let ((n (if (and (eq? (get node 0) :call) (eq? (get (get node 2) 0) :lref) (eq? (get (get node 2) 2) var))
                1
                0)))
-    (for ((c :in (children node))) (set! n (+ n (call-count c var))))
+    (for ((c :in (children node)))
+      (set! n (+ n (call-count c var))))
     n))
 
 ;; The [:fn] node a callee stands for, or nil.
@@ -580,7 +598,9 @@
        (let ((b (and (not (cv/var-assigned var)) (not (get node 3)) (binding s var))))
          (when b
            (case (binding-kind b)
-             ((:fn) (when (or (<= (or (binding-calls b) 1) 1) (<= (node-size (binding-value b)) shared-fn-size)) (binding-value b)))
+             ((:fn)
+              (when (or (<= (or (binding-calls b) 1) 1) (<= (node-size (binding-value b)) shared-fn-size))
+                (binding-value b)))
              ((:copy) (callee-fn s (binding-value b)))
              (else nil))))))
     (else nil)))
@@ -639,20 +659,21 @@
 (def (core-function node)
   (when (and inline-core? (eq? (get node 0) :gcall) (%native-core-cell? (get node 2)) (%core-locked?))
     (let ((name (string->symbol (cdr (%native-cell-name (get node 2))))))
-      (let ((text (get otium.core/%inline-bodies name)) (parsed (get core-functions name)))
-        (cond ((nil? text) nil)
-              ((and parsed (eq? (get parsed 0) text)) (get parsed 1))
-              (else
-               (let ((info (ir/text->tree text (get node 1))))
-                 (put! core-functions name [text info])
-                 info)))))))
+      (let ((text (get otium.core/%inline-bodies name))
+            (parsed (get core-functions name)))
+        (cond
+          ((nil? text) nil)
+          ((and parsed (eq? (get parsed 0) text)) (get parsed 1))
+          (else (let ((info (ir/text->tree text (get node 1))))
+                  (put! core-functions name [text info])
+                  info)))))))
 
 ;; A call of a core function inlined, or nil, as simplify-call does for local
 ;; functions.
 (def (inline-core s node ctx)
-  (let ((info (core-function node)) (args (get node 3)))
-    (when (and info options/notes? (not (inlinable? s info args)))
-      (not-inlined s node info (why-not s info args)))
+  (let ((info (core-function node))
+        (args (get node 3)))
+    (when (and info options/notes? (not (inlinable? s info args))) (not-inlined s node info (why-not s info args)))
     (when (and info (inlinable? s info args))
       (let ((ready (list-to-array (map (fn (a) (not (or (eq? (get a 0) :fn) (copyable? a)))) (array-to-list args)))))
         (let ((prepared (map (fn (i)
@@ -663,11 +684,13 @@
           (or (try-inline s node info prepared ready ctx)
               (let ((new (copy node)))
                 (not-inlined s node info "it would grow past the size limit")
-                (put! new 3 (map (fn (i)
-                                   (if (get ready i)
-                                       (get prepared i)
-                                       (simplify s (get args i) :value)))
-                                 (range (length args))))
+                (put! new
+                      3
+                      (map (fn (i)
+                             (if (get ready i)
+                                 (get prepared i)
+                                 (simplify s (get args i) :value)))
+                           (range (length args))))
                 new)))))))
 
 ;; A note that a call of a core function wasn't inlined, unless this is
@@ -678,18 +701,18 @@
 
 ;; Why inlinable? said no.
 (def (why-not s info args)
-  (cond ((<= (state-effort s) 0) "this unit's inlining effort ran out")
-        ((or (> (length (cv/fn-optionals info)) 0) (cv/fn-rest info)) "it takes optional or rest arguments")
-        ((not (= (length (cv/fn-params info)) (length args))) "it's called with the wrong number of arguments")
-        ((memq info (state-inlining s)) "it's being inlined here already")
-        (else "it calls itself")))
+  (cond
+    ((<= (state-effort s) 0) "this unit's inlining effort ran out")
+    ((or (> (length (cv/fn-optionals info)) 0) (cv/fn-rest info)) "it takes optional or rest arguments")
+    ((not (= (length (cv/fn-params info)) (length args))) "it's called with the wrong number of arguments")
+    ((memq info (state-inlining s)) "it's being inlined here already")
+    (else "it calls itself")))
 
 ;; (f a ...) as (let ((x a) ...) body), simplified, with a copy of f's body
 ;; in the calling function. nil when it grows past the size limit, or the
 ;; fuel (OTIUM_OPT_FUEL) has run out.
 (def (try-inline s node info args ready ctx)
-  (when (options/rewrite? (str "inline " (cv/fn-name info)) (get node 1))
-    (try-inline-now s node info args ready ctx)))
+  (when (options/rewrite? (str "inline " (cv/fn-name info)) (get node 1)) (try-inline-now s node info args ready ctx)))
 
 (def (try-inline-now s node info args ready ctx)
   (let ((owner (state-fn s))

@@ -31,61 +31,27 @@ static oti_module_state* state(ot_state* rt) {
   return rt->modules;
 }
 
-bool ot_add_load_path(ot_state* rt, const char* path) {
-  if (!oti_host_entry(rt)) return false;
+static bool add_load_path(ot_state* rt, const char* path, size_t length) {
   oti_module_state* m = state(rt);
   if (!m || !oti_grow(rt, (void**)&m->paths, &m->path_capacity, m->path_count + 1, sizeof(char*)))
     return false;
-  char* copy = oti_strndup(rt, path, strlen(path));
+  char* copy = oti_strndup(rt, path, length);
   if (!copy) return false;
   m->paths[m->path_count++] = copy;
   return true;
 }
 
-bool ot_add_project_paths(ot_state* rt, const char* project_file) {
-  if (!oti_host_entry(rt)) return false;
+bool ot_add_load_path(ot_state* rt, const char* path) {
+  return oti_host_entry(rt) && add_load_path(rt, path, strlen(path));
+}
+
+BUILTIN(modules_add_path) {
+  ot_value path = rt->stack[first];
+  if (!oti_kind(path, K_STRING) || memchr(oti_bytes_data(path), 0, oti_bytes_length(path)))
+    return oti_fail_type(rt, self->name, "a string without NUL", path);
   size_t length;
-  int error;
-  char* source =
-      oti_read_source_file(rt, project_file, OTI_SOURCE_LIMIT, "project file", &length, &error);
-  if (error) return oti_error(rt, "cannot open project file");
-  if (!source) return false;
-  const char* slash = strrchr(project_file, '/');
-  size_t prefix = slash ? (size_t)(slash - project_file + 1) : 0;
-  oti_reader reader;
-  oti_reader_init(&reader, source, length, OTI_SOURCE_LIMIT);
-  bool ok = true;
-  oti_ast* form;
-  while (ok && (form = oti_reader_next(&reader))) {
-    if (form->kind != AST_LIST || !oti_ast_symbol(form->as.list.first, "paths")) continue;
-    if (form->as.list.tail) {
-      ok = oti_error(rt, "project paths must be a proper list");
-      break;
-    }
-    for (oti_ast* entry = form->as.list.first->next; ok && entry; entry = entry->next) {
-      if (entry->kind != AST_STRING || memchr(entry->as.text.data, 0, entry->as.text.size)) {
-        ok = oti_error(rt, "project paths must be strings without NUL");
-        break;
-      }
-      const char* text = entry->as.text.data;
-      size_t size = entry->as.text.size;
-      size_t base = size && text[0] == '/' ? 0 : prefix;
-      char* directory = malloc(base + size + 1);
-      if (!directory) {
-        ok = oti_error(rt, "out of host memory");
-        break;
-      }
-      memcpy(directory, project_file, base);
-      memcpy(directory + base, text, size);
-      directory[base + size] = 0;
-      ok = ot_add_load_path(rt, directory);
-      free(directory);
-    }
-  }
-  if (reader.error) ok = oti_reader_error(rt, &reader);
-  oti_reader_destroy(&reader);
-  free(source);
-  return ok;
+  const char* text = oti_text_bytes(path, &length);
+  return add_load_path(rt, text, length) ? OT_NIL : 0;
 }
 
 void oti_modules_destroy(ot_state* rt) {
@@ -335,6 +301,7 @@ BUILTIN(modules_enter) {
 }
 
 const oti_builtin_def oti_module_builtins[] = {
+    {"%add-load-path!", 1, 1, modules_add_path},
     {"%load-module", 2, 2, modules_load},
     {"%refer!", 2, 2, modules_refer},
     {"%alias!", 2, 2, modules_alias},

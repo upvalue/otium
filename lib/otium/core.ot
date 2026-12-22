@@ -1490,6 +1490,41 @@ Includes runtime builtins, special forms, and the Otium prelude."
           (substring path (+ i 1) end)
           (loop (- i 1))))))
 
+;; The nearest project.ot in directory or one containing it, or nil.
+(def (%project-file directory)
+  (let ((candidate (string-append directory "/project.ot"))
+        (parent (path-parent directory)))
+    (cond
+      ((file-exists? candidate) candidate)
+      ((or (equal? parent directory) (equal? parent "")) nil)
+      (else (%project-file parent)))))
+
+;; Look for modules in the directories OTIUM_PATH and a project file name.
+;; project is the file, nil for the nearest one, or #f for none.
+(def (%add-project-paths! project)
+  (for-each (fn (path) (unless (equal? path "") (%add-load-path! path)))
+            (string-split (or (otium.process/getenv "OTIUM_PATH") "") ":"))
+  (let ((file (cond
+                ((nil? project) (%project-file (current-directory)))
+                ((not project) nil)
+                ((path-absolute? project) project)
+                (else (string-append (current-directory) "/" project)))))
+    (when file
+      (unless (file-exists? file) (error (string-append file ": no such project file")))
+      (with ((port (open-input-file file)))
+            (let loop ()
+              (let ((form (read port)))
+                (unless (eof-object? form)
+                  (when (and (pair? form) (eq? (car form) 'paths))
+                    (unless (and (list? form) (for-all string? (cdr form)))
+                      (error (string-append file ": paths must be a list of strings")))
+                    (for-each (fn (path)
+                                (%add-load-path! (if (path-absolute? path)
+                                                     path
+                                                     (string-append (path-parent file) "/" path))))
+                              (cdr form)))
+                  (loop))))))))
+
 (defonce record-declarations {})
 
 (def (declare-record! owner name fields immutable?)

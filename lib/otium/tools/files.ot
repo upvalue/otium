@@ -24,12 +24,6 @@
 
 (def (project-file path)
   "The nearest project.ot in a directory containing path, or nil."
-  (let search ((directory (path-parent (if (path-absolute? path)
-                                           path
-                                           (string-append (current-directory) "/" path)))))
-    (let ((candidate (string-append directory "/project.ot"))
-          (parent (path-parent directory)))
-      (cond
-        ((file-exists? candidate) candidate)
-        ((or (equal? parent directory) (equal? parent "")) nil)
-        (else (search parent))))))
+  (%project-file (path-parent (if (path-absolute? path)
+                                  path
+                                  (string-append (current-directory) "/" path)))))

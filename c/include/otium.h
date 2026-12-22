@@ -79,14 +79,13 @@ bool ot_load_core(ot_state* rt, const char* directory);
 void ot_unlock_core(ot_state* rt);
 /* Append a module search directory before the default . and lib directories. */
 bool ot_add_load_path(ot_state* rt, const char* path);
-/* Add the module directories listed by (paths ...) forms in a project file.
- * Relative entries resolve against the project file's directory. */
-bool ot_add_project_paths(ot_state* rt, const char* project_file);
 
 /* Evaluation. The result is retained until the next evaluation. Definitions
  * survive calls. Errors return false and leave the runtime ready for another
  * evaluation. */
 bool ot_eval(ot_state* rt, const char* source, size_t length, ot_value* result);
+/* Evaluate the forms in a file, which errors are reported as being in. */
+bool ot_eval_file(ot_state* rt, const char* path);
 /* Invoke an existing global in the current namespace, or a qualified name,
  * without parsing or compiling a wrapper. Arguments must be in caller-owned
  * storage; the runtime roots them before allocation. */

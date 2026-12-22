@@ -53,12 +53,14 @@ static bool signal_stack(void) {
 
 typedef struct {
   const char *script, *source, *project, *dev_path;
+  /* What --path and --load named, in order. */
+  const char **paths, **loads;
+  size_t path_count, load_count;
   size_t heap_init, heap_max, max_depth;
   unsigned watchdog;
-  bool heap_max_given, repl, no_project, preloads, serve, server, gc_stats, gc_stats_json, vm,
-      unlock_core;
-  /* Launcher options end at option_end; program arguments start at arguments. */
-  int option_end, arguments;
+  bool heap_max_given, repl, no_project, serve, server, gc_stats, gc_stats_json, vm, unlock_core;
+  /* Where the program's arguments start. */
+  int arguments;
 } options;
 
 __attribute__((format(printf, 1, 2))) static int usage_error(const char* format, ...) {
@@ -71,127 +73,25 @@ __attribute__((format(printf, 1, 2))) static int usage_error(const char* format,
   return 2;
 }
 
-/* The one place the launcher prints a runtime error. */
-static void report_error(ot_state* rt, const char* where) { ot_report_error(rt, where, stderr); }
-
-static bool evaluate(ot_state* rt, const char* source, size_t length, const char* path, bool echo) {
-  ot_value result;
-  ot_set_source_path(rt, path);
-  if (!ot_eval(rt, source, length, &result)) {
-    int status;
-    if (!ot_interrupted(rt) && !ot_exit_status(rt, &status)) report_error(rt, path);
-    return false;
-  }
-  if (echo) {
-    ot_print(rt, stdout, result);
-    fputc('\n', stdout);
-    fflush(stdout);
-  }
-  return true;
-}
-
-static char* read_source(const char* path, size_t* size) {
-  FILE* file = fopen(path, "rb");
-  if (!file) {
-    perror(path);
-    return NULL;
-  }
-  size_t capacity = 4096, length = 0;
-  char* buffer = malloc(capacity);
-  bool ok = buffer != NULL;
-  if (!ok) fputs("out of host memory\n", stderr);
-  while (ok) {
-    size_t got = fread(buffer + length, 1, capacity - length, file);
-    length += got;
-    if (ferror(file)) {
-      perror(path);
-      ok = false;
-      break;
-    }
-    if (feof(file)) break;
-    if (capacity == SOURCE_LIMIT) {
-      int next = fgetc(file);
-      if (next != EOF || ferror(file)) {
-        fprintf(stderr, "%s: source exceeds size limit or cannot be read\n", path);
-        ok = false;
-      }
-      break;
-    }
-    capacity *= 2;
-    char* grown = realloc(buffer, capacity);
-    if (!grown) {
-      fputs("out of host memory\n", stderr);
-      ok = false;
-      break;
-    }
-    buffer = grown;
-  }
-  fclose(file);
-  if (!ok) {
-    free(buffer);
-    return NULL;
-  }
-  *size = length;
-  return buffer;
+/* Print the runtime's error, unless what stopped it was an interrupt or exit,
+ * and return false. */
+static bool failed(ot_state* rt, const char* where) {
+  ot_report_error(rt, where, stderr);
+  return false;
 }
 
 static bool load(ot_state* rt, const char* path) {
-  size_t length;
-  char* buffer = read_source(path, &length);
-  if (!buffer) return false;
-  bool ok = evaluate(rt, buffer, length, path, false);
-  free(buffer);
-  return ok;
+  return ot_eval_file(rt, path) || failed(rt, path);
 }
 
-static bool discover_project(ot_state* rt) {
-  char* directory = getcwd(NULL, 0);
-  if (!directory) {
-    perror("cannot find current directory");
-    return false;
-  }
-  char* path = malloc(strlen(directory) + sizeof("/project.ot"));
-  bool ok = path != NULL;
-  if (!ok) fputs("out of host memory\n", stderr);
-  while (ok) {
-    sprintf(path, "%s/project.ot", directory);
-    if (access(path, F_OK) == 0) {
-      ok = ot_add_project_paths(rt, path);
-      break;
-    }
-    if (errno != ENOENT && errno != ENOTDIR) {
-      perror(path);
-      ok = false;
-      break;
-    }
-    char* slash = strrchr(directory, '/');
-    if (!slash || !strcmp(directory, "/")) break;
-    if (slash == directory) directory[1] = 0;
-    else *slash = 0;
-  }
-  free(path);
-  free(directory);
-  return ok;
-}
-
-static bool environment_paths(ot_state* rt) {
-  const char* value = getenv("OTIUM_PATH");
-  if (!value) return true;
-  char* paths = strdup(value);
-  if (!paths) {
-    fputs("out of host memory\n", stderr);
-    return false;
-  }
-  bool ok = true;
-  char* cursor = paths;
-  while (ok && cursor) {
-    char* next = strchr(cursor, ':');
-    if (next) *next++ = 0;
-    if (*cursor) ok = ot_add_load_path(rt, cursor);
-    cursor = next;
-  }
-  free(paths);
-  return ok;
+static bool evaluate(ot_state* rt, const char* source, size_t length, const char* path) {
+  ot_value result;
+  ot_set_source_path(rt, path);
+  if (!ot_eval(rt, source, length, &result)) return failed(rt, path);
+  ot_print(rt, stdout, result);
+  fputc('\n', stdout);
+  fflush(stdout);
+  return true;
 }
 
 /* Parse a positive decimal integer of at most limit. */
@@ -206,17 +106,19 @@ static bool integer_value(const char* text, unsigned long long limit, unsigned l
   return true;
 }
 
-/* Fill o from argv. Returns 0 to continue, or an exit status. */
+/* Fill o from argv. Returns 0 to continue, an exit status, or -1 to exit with
+ * success. */
 static int parse_options(int argc, char** argv, options* o) {
-  *o = (options){.heap_init = 1024 * 1024,
+  *o = (options){.paths = malloc((size_t)argc * sizeof(char*)),
+                 .loads = malloc((size_t)argc * sizeof(char*)),
+                 .heap_init = 1024 * 1024,
                  .heap_max = 1024 * 1024 * 1024,
                  .watchdog = 2000,
-                 .option_end = argc,
                  .arguments = argc};
+  if (!o->paths || !o->loads) return usage_error("out of host memory");
   for (int i = 1; i < argc; i++) {
     const char* token = argv[i];
     if (!strcmp(token, "--")) {
-      o->option_end = i;
       if (!o->script && !o->source) {
         if (i + 1 == argc) return usage_error("-- requires a script");
         o->script = argv[++i];
@@ -277,7 +179,8 @@ static int parse_options(int argc, char** argv, options* o) {
     } else if (!strcmp(name, "repl")) o->repl = true;
     else if (!strcmp(name, "project")) o->project = value;
     else if (!strcmp(name, "no-project")) o->no_project = true;
-    else if (!strcmp(name, "load")) o->preloads = true;
+    else if (!strcmp(name, "path")) o->paths[o->path_count++] = value;
+    else if (!strcmp(name, "load")) o->loads[o->load_count++] = value;
     else if (!strcmp(name, "dev")) o->dev_path = value;
     else if (!strcmp(name, "dev-watchdog")) o->watchdog = (unsigned)number;
     else if (!strcmp(name, "c.server")) o->server = true;
@@ -310,60 +213,33 @@ static int check_options(options* o) {
                                                                                  : "dev");
   if (!o->heap_max_given && o->heap_max < o->heap_init) o->heap_max = o->heap_init;
   if (o->heap_max < o->heap_init) return usage_error("--c.heap-max must be at least --c.heap-init");
-  if (!o->script && !o->source && !o->preloads && !o->serve && !o->server) o->repl = true;
+  if (!o->script && !o->source && !o->load_count && !o->serve && !o->server) o->repl = true;
   return 0;
 }
 
 /* Load paths: -L/--path first, then OTIUM_PATH, then the project's. */
-static bool add_paths(ot_state* rt, const options* o, char** argv) {
-  for (int i = 1; i < o->option_end; i++) {
-    const char* path = NULL;
-    if (!strcmp(argv[i], "-e") || !strcmp(argv[i], "--load") || !strcmp(argv[i], "--project")) i++;
-    else if (!strcmp(argv[i], "-L") || !strcmp(argv[i], "--path")) path = argv[++i];
-    else if (!strncmp(argv[i], "--path=", 7)) path = argv[i] + 7;
-    if (path && !ot_add_load_path(rt, path)) return false;
-  }
-  if (!environment_paths(rt)) return false;
-  if (o->no_project) return true;
-  return o->project ? ot_add_project_paths(rt, o->project) : discover_project(rt);
-}
-
-static bool preload(ot_state* rt, const options* o, char** argv) {
-  for (int i = 1; i < o->option_end; i++) {
-    if (!strcmp(argv[i], "-e") || !strcmp(argv[i], "-L") || !strcmp(argv[i], "--path") ||
-        !strcmp(argv[i], "--project"))
-      i++;
-    else if (!strcmp(argv[i], "--load") && !load(rt, argv[++i])) return false;
-    else if (!strncmp(argv[i], "--load=", 7) && !load(rt, argv[i] + 7)) return false;
-  }
-  return true;
+static bool add_paths(ot_state* rt, const options* o) {
+  for (size_t i = 0; i < o->path_count; i++)
+    if (!ot_add_load_path(rt, o->paths[i])) return false;
+  ot_value result, project = o->project      ? ot_make_string(rt, o->project, strlen(o->project))
+                             : o->no_project ? OT_FALSE
+                                             : OT_NIL;
+  return project && ot_call(rt, "otium.core/%add-project-paths!", &project, 1, &result);
 }
 
 /* Load the server's Otium side: lib/otium/dev.ot, then the C runtime's part. */
 static bool load_dev(ot_state* rt) {
   static const char require[] = "(require (otium.dev :as dev))";
   ot_value result;
-  if (!ot_eval(rt, require, sizeof(require) - 1, &result) || !load(rt, OTIUM_DEV_FILE))
-    return false;
-  return ot_eval(rt, "(ns user)", 9, &result);
+  return ot_eval(rt, require, sizeof(require) - 1, &result) && ot_eval_file(rt, OTIUM_DEV_FILE) &&
+         ot_eval(rt, "(ns user)", 9, &result);
 }
 
 static bool start_dev(ot_state* rt, const options* o) {
-  /* The path is passed as Otium source, so write it as a string literal. */
-  size_t length = strlen(o->dev_path);
-  char* source = malloc(length * 2 + 64);
-  if (!source) return false;
-  char* p = source + sprintf(source, "(otium.dev/%%start! \"");
-  for (const char* c = o->dev_path; *c; c++) {
-    if (*c == '"' || *c == '\\') *p++ = '\\';
-    *p++ = *c;
-  }
-  sprintf(p, "\" %u)", o->watchdog);
-  ot_value result;
-  bool ok = ot_eval(rt, source, strlen(source), &result);
-  free(source);
-  if (!ok) return false;
-  return ot_set_load_hook(rt, "otium.dev/record-load!");
+  ot_value result,
+      args[] = {ot_make_string(rt, o->dev_path, strlen(o->dev_path)), ot_int(o->watchdog)};
+  return args[0] && ot_call(rt, "otium.dev/%start!", args, 2, &result) &&
+         ot_set_load_hook(rt, "otium.dev/record-load!");
 }
 
 static void stop_dev(ot_state* rt) {
@@ -372,70 +248,80 @@ static void stop_dev(ot_state* rt) {
   ot_set_load_hook(rt, NULL);
 }
 
-/* Lines from the standard input port, which the REPL shares with programs.
- * Returns the length including a newline, -1 at EOF or -2 after reporting an
- * error. */
-static ssize_t port_line(ot_state* rt, char** line, size_t* capacity) {
-  ot_value port, value;
-  if (!ot_call(rt, "otium.core/%standard-input", NULL, 0, &port) ||
-      !ot_call(rt, "otium.core/read-line", &port, 1, &value)) {
-    if (!ot_interrupted(rt)) fprintf(stderr, "stdin: %s\n", ot_error(rt));
-    return -2;
-  }
-  if (value == OT_EOF) return -1;
+/* What the REPL has read and not yet evaluated. */
+typedef struct {
+  char* text;
+  size_t length, capacity;
+} input;
+
+typedef enum { LINE_READ, LINE_END, LINE_FAILED, LINE_DISCARDED } line_status;
+
+/* Add a line to in, from the line editor when editing, or else from the
+ * standard input port, which the REPL shares with programs. */
+static line_status read_line(ot_state* rt, input* in, bool editing) {
+  const char* text;
   size_t length;
-  const char* text = ot_string_data(value, &length);
-  if (!text) {
-    fputs("stdin: read-line must return a string or EOF\n", stderr);
-    return -2;
+  if (editing) {
+    text = ot_line_read(in->length ? "..> " : "> ");
+    if (!text) return LINE_END;
+    if (ot_line_interrupted()) return LINE_DISCARDED;
+    length = strlen(text);
+  } else {
+    ot_value port, value;
+    if (!ot_call(rt, "otium.core/%standard-input", NULL, 0, &port) ||
+        !ot_call(rt, "otium.core/read-line", &port, 1, &value)) {
+      if (!ot_interrupted(rt)) fprintf(stderr, "stdin: %s\n", ot_error(rt));
+      return LINE_FAILED;
+    }
+    if (value == OT_EOF) return LINE_END;
+    text = ot_string_data(value, &length);
   }
-  if (length >= SOURCE_LIMIT) {
-    fputs("stdin: source exceeds size limit\n", stderr);
-    return -2;
+  if (length >= SOURCE_LIMIT - in->length) {
+    fputs("<stdin>: source exceeds size limit\n", stderr);
+    return LINE_FAILED;
   }
-  if (*capacity < length + 1) {
-    char* grown = realloc(*line, length + 1);
+  if (in->capacity < in->length + length + 1) {
+    size_t capacity = 2 * (in->length + length + 1);
+    char* grown = realloc(in->text, capacity);
     if (!grown) {
       fputs("out of host memory\n", stderr);
-      return -2;
+      return LINE_FAILED;
     }
-    *line = grown;
-    *capacity = length + 1;
+    in->text = grown;
+    in->capacity = capacity;
   }
-  memcpy(*line, text, length);
-  (*line)[length] = '\n';
-  return (ssize_t)(length + 1);
+  memcpy(in->text + in->length, text, length);
+  in->text[in->length + length] = '\n';
+  in->length += length + 1;
+  return LINE_READ;
 }
 
-/* Lines from the line editor, or -3 when ^C discarded the input. */
-static ssize_t edited_line(const char* prompt, char** line, size_t* capacity) {
-  const char* text = ot_line_read(prompt);
-  if (!text) return -1;
-  if (ot_line_interrupted()) return -3;
-  size_t length = strlen(text);
-  if (length >= SOURCE_LIMIT) {
-    fputs("stdin: source exceeds size limit\n", stderr);
-    return -2;
+/* Evaluate the whole forms in in, and keep the rest. False to stop. */
+static bool run_input(ot_state* rt, input* in, bool editing) {
+  size_t at = 0, end, error_offset;
+  const char* error;
+  ot_form_status status;
+  while ((status = ot_scan_form(in->text, in->length, at, &end, &error, &error_offset)) ==
+         OT_FORM_COMPLETE) {
+    evaluate(rt, in->text + at, end - at, "<stdin>");
+    int exit_status;
+    if (ot_exit_status(rt, &exit_status) || (ot_interrupted(rt) && !editing)) return false;
+    if (ot_interrupted(rt)) fputs("interrupted\n", stderr);
+    at = end;
   }
-  if (*capacity < length + 1) {
-    char* grown = realloc(*line, length + 1);
-    if (!grown) {
-      fputs("out of host memory\n", stderr);
-      return -2;
-    }
-    *line = grown;
-    *capacity = length + 1;
-  }
-  memcpy(*line, text, length);
-  (*line)[length] = '\n';
-  return (ssize_t)(length + 1);
+  if (status == OT_FORM_ERROR) fprintf(stderr, "<stdin>:%zu: %s\n", error_offset, error);
+  if (status != OT_FORM_INCOMPLETE) at = in->length;
+  memmove(in->text, in->text + at, in->length - at);
+  in->length -= at;
+  fflush(stdout);
+  return true;
 }
 
 /* The line editor is used on a terminal. Otherwise lines come from the
  * standard input port, as they do with the development server: reading a port
  * lets its threads run. */
 static bool repl(ot_state* rt, bool dev, bool native) {
-  bool terminal = ot_line_interactive(), editing = terminal && !dev, ok = true;
+  bool terminal = ot_line_interactive(), editing = terminal && !dev;
 #if defined(__aarch64__)
   const char* machine = "native arm64";
 #elif defined(__x86_64__)
@@ -445,70 +331,23 @@ static bool repl(ot_state* rt, bool dev, bool native) {
 #endif
   if (terminal)
     printf("otium repl (%s) - ^C interrupts, ^D exits, ,help for help\n", native ? machine : "vm");
-  char *line = NULL, *pending = NULL;
-  size_t line_capacity = 0, length = 0;
-  for (;;) {
-    ssize_t bytes = editing ? edited_line(length ? "..> " : "> ", &line, &line_capacity)
-                            : port_line(rt, &line, &line_capacity);
-    if (bytes == -3) {
-      length = 0;
-      continue;
+  input in = {0};
+  line_status status;
+  while ((status = read_line(rt, &in, editing)) == LINE_READ || status == LINE_DISCARDED) {
+    if (status == LINE_DISCARDED) in.length = 0;
+    else if (!run_input(rt, &in, editing)) {
+      free(in.text);
+      return false;
     }
-    if (bytes < 0) {
-      if (bytes == -2) ok = false;
-      if (length) {
-        size_t end, error_offset;
-        const char* error;
-        ot_scan_form(pending, length, 0, &end, &error, &error_offset);
-        fprintf(stderr, "<stdin>:%zu: %s\n", error_offset, error ? error : "incomplete input");
-        ok = false;
-      }
-      break;
-    }
-    if ((size_t)bytes > SOURCE_LIMIT - length) {
-      fputs("<stdin>: source exceeds size limit\n", stderr);
-      ok = false;
-      break;
-    }
-    char* grown = realloc(pending, length + (size_t)bytes);
-    if (!grown) {
-      fputs("out of host memory\n", stderr);
-      ok = false;
-      break;
-    }
-    pending = grown;
-    memcpy(pending + length, line, (size_t)bytes);
-    length += (size_t)bytes;
-    size_t consumed = 0;
-    for (;;) {
-      size_t end, error_offset;
-      const char* error;
-      ot_form_status status = ot_scan_form(pending, length, consumed, &end, &error, &error_offset);
-      if (status == OT_FORM_COMPLETE) {
-        evaluate(rt, pending + consumed, end - consumed, "<stdin>", true);
-        int exit_status;
-        if (ot_exit_status(rt, &exit_status) || (ot_interrupted(rt) && !editing)) {
-          free(line);
-          free(pending);
-          return false;
-        }
-        if (ot_interrupted(rt)) fputs("interrupted\n", stderr);
-        consumed = end;
-        continue;
-      }
-      if (status == OT_FORM_END) consumed = length;
-      else if (status == OT_FORM_ERROR) {
-        fprintf(stderr, "<stdin>:%zu: %s\n", error_offset, error);
-        consumed = length;
-      }
-      break;
-    }
-    memmove(pending, pending + consumed, length - consumed);
-    length -= consumed;
-    fflush(stdout);
   }
-  free(line);
-  free(pending);
+  bool ok = status == LINE_END && !in.length;
+  if (in.length) {
+    size_t end, error_offset;
+    const char* error;
+    ot_scan_form(in.text, in.length, 0, &end, &error, &error_offset);
+    fprintf(stderr, "<stdin>:%zu: %s\n", error_offset, error ? error : "incomplete input");
+  }
+  free(in.text);
   if (editing) ot_line_close();
   return ok;
 }
@@ -527,46 +366,39 @@ static bool stdio_server(ot_state* rt) {
     fflush(stdout);
   }
   ot_set_interrupt_handler(rt, NULL);
-  if (!ok && !ot_interrupted(rt) && !ot_exit_status(rt, &status)) report_error(rt, "<server>");
-  return ok;
-}
-
-static void print_size(const char* name, size_t bytes) {
-  static const char* const units[] = {"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"};
-  double value = (double)bytes;
-  unsigned unit = 0;
-  while (value >= 1024 && unit < 6) {
-    value /= 1024;
-    unit++;
-  }
-  if (unit) fprintf(stderr, "  %s: %zu (%.2f %s)\n", name, bytes, value, units[unit]);
-  else fprintf(stderr, "  %s: %zu (%zu B)\n", name, bytes, bytes);
+  return ok || failed(rt, "<server>");
 }
 
 static void print_gc_stats(ot_state* rt, const options* o) {
-  ot_stats s = ot_get_stats(rt);
+  const ot_stats s = ot_get_stats(rt);
+
+  const struct {
+    const char *title, *key;
+    size_t bytes;
+  } sizes[] = {{"allocated bytes", "allocated_bytes", s.heap_allocated_bytes},
+               {"copied bytes", "copied_bytes", s.heap_copied_bytes},
+               {"reclaimed bytes", "reclaimed_bytes", s.heap_reclaimed_bytes},
+               {"heap used bytes", "used_bytes", s.heap_used},
+               {"peak heap used bytes", "peak_used_bytes", s.heap_peak_used},
+               {"heap capacity bytes", "capacity_bytes", s.heap_capacity},
+               {"heap limit bytes", "limit_bytes", s.heap_limit}};
+
+  const size_t count = sizeof(sizes) / sizeof(*sizes);
   if (o->gc_stats) {
     fprintf(stderr, "GC stats:\n  collections: %zu\n", s.collections);
-    print_size("allocated bytes", s.heap_allocated_bytes);
-    print_size("copied bytes", s.heap_copied_bytes);
-    print_size("reclaimed bytes", s.heap_reclaimed_bytes);
-    print_size("heap used bytes", s.heap_used);
-    print_size("peak heap used bytes", s.heap_peak_used);
-    print_size("heap capacity bytes", s.heap_capacity);
-    print_size("heap limit bytes", s.heap_limit);
+    for (size_t i = 0; i < count; i++)
+      fprintf(stderr, "  %s: %zu (%.2f MiB)\n", sizes[i].title, sizes[i].bytes,
+              (double)sizes[i].bytes / (1024 * 1024));
     fprintf(stderr, "  collection time: %zu.%03zu ms\n  longest collection: %zu.%03zu ms\n",
             s.gc_microseconds / 1000, s.gc_microseconds % 1000, s.gc_longest_microseconds / 1000,
             s.gc_longest_microseconds % 1000);
   }
-  if (o->gc_stats_json)
-    fprintf(stderr,
-            "OTIUM_GC_STATS {\"collections\":%zu,\"allocated_bytes\":%zu,"
-            "\"copied_bytes\":%zu,\"reclaimed_bytes\":%zu,\"used_bytes\":%zu,"
-            "\"peak_used_bytes\":%zu,\"capacity_bytes\":%zu,\"limit_bytes\":%zu,"
-            "\"gc_microseconds\":%zu,\"gc_longest_microseconds\":%zu}\n",
-            s.collections, s.heap_allocated_bytes, s.heap_copied_bytes, s.heap_reclaimed_bytes,
-            s.heap_used, s.heap_peak_used, s.heap_capacity, s.heap_limit, s.gc_microseconds,
-            s.gc_longest_microseconds);
+  if (o->gc_stats_json) {
+    fprintf(stderr, "OTIUM_GC_STATS {\"collections\":%zu", s.collections);
+    for (size_t i = 0; i < count; i++) fprintf(stderr, ",\"%s\":%zu", sizes[i].key, sizes[i].bytes);
+    fprintf(stderr, ",\"gc_microseconds\":%zu,\"gc_longest_microseconds\":%zu}\n",
+            s.gc_microseconds, s.gc_longest_microseconds);
+  }
 }
 
 int main(int argc, char** argv) {
@@ -616,26 +448,19 @@ int main(int argc, char** argv) {
                              (const char* const*)(argv + o.arguments));
   if (ok) ok = ot_load_expander(rt, OTIUM_LIBRARY_DIR);
   if (!ok) fprintf(stderr, "cannot load expander: %s\n", ot_error(rt));
-  if (ok && !(ok = add_paths(rt, &o, argv)) && ot_error(rt)[0])
-    fprintf(stderr, "%s\n", ot_error(rt));
   if (ok) {
     ok = ot_load_core(rt, OTIUM_LIBRARY_DIR);
     if (!ok) fprintf(stderr, "cannot load core: %s\n", ot_error(rt));
   }
-  if (ok && (dev || o.server) && !(ok = load_dev(rt))) report_error(rt, "<dev>");
-  if (ok && dev && !(ok = start_dev(rt, &o))) {
-    int exit_status;
-    if (!ot_interrupted(rt) && !ot_exit_status(rt, &exit_status)) report_error(rt, "<dev>");
-    dev = false;
-  }
-  if (ok) ok = preload(rt, &o, argv);
+  if (ok) ok = add_paths(rt, &o) || failed(rt, "<paths>");
+  if (ok && (dev || o.server)) ok = load_dev(rt) || failed(rt, "<dev>");
+  if (ok && dev && !(ok = start_dev(rt, &o))) dev = failed(rt, "<dev>");
+  for (size_t i = 0; ok && i < o.load_count; i++) ok = load(rt, o.loads[i]);
   if (ok && o.script) ok = load(rt, o.script);
-  if (ok && o.source) ok = evaluate(rt, o.source, strlen(o.source), "<expression>", true);
+  if (ok && o.source) ok = evaluate(rt, o.source, strlen(o.source), "<expression>");
   if (ok && o.serve) {
     ot_value result;
-    ok = ot_call(rt, "otium.dev/run", NULL, 0, &result);
-    int exit_status;
-    if (!ok && !ot_interrupted(rt) && !ot_exit_status(rt, &exit_status)) report_error(rt, "<dev>");
+    ok = ot_call(rt, "otium.dev/run", NULL, 0, &result) || failed(rt, "<dev>");
   }
   if (ok && o.server) ok = stdio_server(rt);
   if (ok && o.repl) ok = repl(rt, dev, native);

@@ -1187,6 +1187,18 @@ char* oti_read_source_file(ot_state* rt, const char* path, size_t limit, const c
   return buffer;
 }
 
+bool ot_eval_file(ot_state* rt, const char* path) {
+  if (!oti_host_entry(rt)) return false;
+  size_t length;
+  int error;
+  char* source = oti_read_source_file(rt, path, OTI_SOURCE_LIMIT, path, &length, &error);
+  if (error) return oti_errorf(rt, "%s: %s", path, strerror(error));
+  ot_value ignored;
+  bool ok = source && ot_set_source_path(rt, path) && ot_eval(rt, source, length, &ignored);
+  free(source);
+  return ok;
+}
+
 /* A process loads the compiled expander and core together, from the boot
  * file for its mode. */
 static bool load_boot(ot_state* rt) {

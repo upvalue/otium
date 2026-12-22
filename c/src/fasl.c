@@ -350,12 +350,7 @@ static bool run(oti_fasl* f, bool in_module) {
       }
       case F_FORM: {
         if (!fasl_datum(f, 0)) return f->bad ? fasl_error(f) : false;
-        oti_arena arena;
-        oti_arena_init(&arena, OTI_SOURCE_LIMIT);
-        oti_ast* form = oti_syntax_value(rt, rt->stack[rt->sp - 1], &arena);
-        ot_value result;
-        ok = form && oti_evaluate_form(rt, form, &result);
-        oti_arena_destroy(&arena);
+        ok = oti_evaluate_form(rt, rt->stack[rt->sp - 1]) != 0;
         break;
       }
       case F_MACRO: {

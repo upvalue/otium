@@ -14,9 +14,7 @@ typedef enum {
   AST_STRING,
   AST_SYMBOL,
   AST_KEYWORD,
-  AST_LIST,
-  /* Runtime syntax only: an index into the rooted constant table. */
-  AST_VALUE
+  AST_LIST
 } oti_ast_kind;
 typedef struct oti_ast oti_ast;
 

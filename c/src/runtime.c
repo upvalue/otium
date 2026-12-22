@@ -567,7 +567,7 @@ static size_t global_hash(uint32_t space, const char* name, size_t length) {
   return text_hash(0, space + 1, name, length);
 }
 
-static uint32_t find_global(ot_state* rt, uint32_t space, const char* name, size_t length) {
+uint32_t oti_own_global(ot_state* rt, uint32_t space, const char* name, size_t length) {
   if (!rt->global_slot_count) return UINT32_MAX;
   size_t mask = rt->global_slot_count - 1;
   for (size_t s = global_hash(space, name, length) & mask; rt->global_slots[s];
@@ -603,7 +603,7 @@ static bool global_index(ot_state* rt, uint32_t index) {
 }
 
 static uint32_t namespace_global(ot_state* rt, uint32_t space, const char* name, size_t length) {
-  uint32_t existing = find_global(rt, space, name, length);
+  uint32_t existing = oti_own_global(rt, space, name, length);
   if (existing != UINT32_MAX) return existing;
   if (rt->global_count >= UINT32_MAX || !oti_grow(rt, (void**)&rt->globals, &rt->global_capacity,
                                                   rt->global_count + 1, sizeof(oti_cell))) {
@@ -634,11 +634,11 @@ uint32_t oti_global(ot_state* rt, const char* name, size_t length) {
 
 uint32_t oti_binding_global(ot_state* rt, uint32_t space, const char* name, size_t length,
                             bool create) {
-  uint32_t index = find_global(rt, space, name, length);
+  uint32_t index = oti_own_global(rt, space, name, length);
   if (index != UINT32_MAX) return index;
   index = oti_import_global_in(rt, space, name, length);
   if (index != UINT32_MAX) return index;
-  index = find_global(rt, 0, name, length);
+  index = oti_own_global(rt, 0, name, length);
   if (index != UINT32_MAX && !oti_unbound(oti_global_value(rt, index))) return index;
   return create ? namespace_global(rt, space, name, length) : UINT32_MAX;
 }
@@ -650,7 +650,7 @@ static uint32_t qualified_global(ot_state* rt, uint32_t space, const char* name,
                                  bool create) {
   if (!strcmp(rt->namespaces[space], "otium.generic"))
     return oti_binding_global(rt, space, name, length, create);
-  uint32_t index = find_global(rt, space, name, length);
+  uint32_t index = oti_own_global(rt, space, name, length);
   if (index != UINT32_MAX) return index;
   index = oti_import_global_in(rt, space, name, length);
   if (index != UINT32_MAX) return index;
@@ -658,7 +658,7 @@ static uint32_t qualified_global(ot_state* rt, uint32_t space, const char* name,
 }
 
 static uint32_t resolve_global(ot_state* rt, const char* name, size_t length, bool create) {
-  uint32_t local = find_global(rt, rt->current_namespace, name, length);
+  uint32_t local = oti_own_global(rt, rt->current_namespace, name, length);
   if (local != UINT32_MAX) return local;
   uint32_t imported = oti_import_global(rt, name, length);
   if (imported != UINT32_MAX) return imported;
@@ -675,7 +675,7 @@ static uint32_t resolve_global(ot_state* rt, const char* name, size_t length, bo
   }
   /* Core's public vars, looked up live so core definitions added later are
    * seen; its private ones only qualified. */
-  uint32_t core = find_global(rt, 0, name, length);
+  uint32_t core = oti_own_global(rt, 0, name, length);
   if (core != UINT32_MAX && !oti_unbound(oti_global_value(rt, core)) &&
       !rt->global_info[core].is_private)
     return core;
@@ -932,18 +932,12 @@ static void reset_execution(ot_state* rt) {
   oti_return_to(rt, &(oti_try_frame){0});
 }
 
-static bool evaluate_top(ot_state* rt, const oti_ast* form, ot_value* result);
-
 bool oti_document(ot_state* rt, uint32_t cell, const char* text, size_t length) {
   char* copy = text ? oti_strndup(rt, text, length) : NULL;
   if (text && !copy) return false;
   free(rt->global_info[cell].doc.text);
   rt->global_info[cell].doc = (oti_documentation){copy, length};
   return true;
-}
-
-static bool document(ot_state* rt, uint32_t index, const oti_ast* doc) {
-  return oti_document(rt, index, doc ? doc->as.text.data : NULL, doc ? doc->as.text.size : 0);
 }
 
 static bool load_boot(ot_state* rt);
@@ -987,280 +981,120 @@ static bool booted(ot_state* rt) {
   return ok;
 }
 
-/* Compile a form with the compiler in the boot file, loading the boot file
- * and the compiler on first use, and run it: natively in a native process,
- * as bytecode in a VM. */
-static bool compiled_evaluate(ot_state* rt, const oti_ast* form, ot_value* result, bool prepare) {
-  /* The compiler lives in the boot file, which a host that never loaded the
-   * core library hasn't loaded either. */
-  if (!booted(rt)) return false;
-  const char* module = rt->native_mode ? "otium.compiler" : "otium.compiler.bytecode";
+/* The function name of a module in the boot file, loading the module on
+ * first use, or 0. */
+static ot_value boot_function(ot_state* rt, const char* module, const char* name) {
+  /* A host that never loaded the core library hasn't loaded the boot file. */
+  if (!booted(rt)) return 0;
   uint32_t space = oti_namespace(rt, module, strlen(module));
-  if (space == UINT32_MAX) return false;
-  uint32_t cell = oti_binding_global(rt, space, "install-top", 11, false);
+  if (space == UINT32_MAX) return 0;
+  uint32_t cell = oti_binding_global(rt, space, name, strlen(name), false);
   if (cell == UINT32_MAX || oti_unbound(oti_global_value(rt, cell))) {
-    if (!oti_load_module(rt, space)) return false;
-    cell = oti_binding_global(rt, space, "install-top", 11, false);
+    if (!oti_load_module(rt, space, false)) return 0;
+    cell = oti_binding_global(rt, space, name, strlen(name), false);
     if (cell == UINT32_MAX || oti_unbound(oti_global_value(rt, cell)))
-      return oti_error(rt, "the compiler is not available");
+      return oti_fail(rt, "the compiler is not available");
   }
-  ot_value datum = oti_ast_datum(rt, form, true);
-  if (!datum) return false;
+  return oti_global_value(rt, cell);
+}
+
+/* Call a compiler function with form, outside the program's limits. */
+static ot_value call_compiler(ot_state* rt, ot_value function, ot_value form) {
+  if (!function) return 0;
+  size_t base = rt->sp;
+  oti_push(rt, function);
+  ot_value args = oti_cons(rt, form, OT_EMPTY);
+  rt->sp = base;
+  if (!args) return 0;
+  oti_program_limits saved = compiler_limits(rt);
+  ot_value result = oti_call_list(rt, rt->stack[base], args);
+  program_limits(rt, saved);
+  return result;
+}
+
+ot_value oti_compile_form(ot_state* rt, ot_value form) {
+  size_t base = rt->sp;
+  if (!oti_push(rt, form)) return 0;
+  ot_value install = boot_function(
+      rt, rt->native_mode ? "otium.compiler" : "otium.compiler.bytecode", "install-top");
   bool compiling = rt->compiling;
   rt->compiling = true;
-  ot_value thunk;
-#ifdef OTIUM_NATIVE
-  if (rt->native_mode) {
-    if (!oti_native_args(rt, 1)) return false;
-    rt->native.args[0] = datum;
-    thunk = oti_native_invoke(rt, oti_global_value(rt, cell), 1);
-  } else
-#endif
-  {
-    oti_program_limits saved = compiler_limits(rt);
-    ot_value args = oti_cons(rt, datum, OT_EMPTY);
-    thunk = args ? oti_call_list(rt, oti_global_value(rt, cell), args) : 0;
-    program_limits(rt, saved);
-  }
+  ot_value thunk = call_compiler(rt, install, rt->stack[base]);
   rt->compiling = compiling;
-  if (!thunk || oti_failed(rt)) return false;
-  if (prepare) *result = thunk;
-#ifdef OTIUM_NATIVE
-  else if (rt->native_mode) *result = oti_native_invoke(rt, thunk, 0);
-#endif
-  else *result = oti_call_list(rt, thunk, OT_EMPTY);
-  return *result != 0;
+  rt->sp = base;
+  return thunk;
 }
 
-/* Top-level begin forms are evaluated in order, so declarations from earlier
- * forms are visible before later forms are compiled. */
-static bool evaluate_raw_mode(ot_state* rt, const oti_ast* form, ot_value* result, int* prepared);
-
-static bool evaluate_raw(ot_state* rt, const oti_ast* form, ot_value* result) {
-  return evaluate_raw_mode(rt, form, result, NULL);
-}
-
-static bool evaluate_raw_mode(ot_state* rt, const oti_ast* form, ot_value* result, int* prepared) {
-  if (form->kind == AST_LIST && !form->as.list.tail &&
-      oti_ast_symbol(form->as.list.first, "begin") && form->as.list.first->next) {
-    if (prepared) {
-      *result = oti_ast_datum(rt, form, false);
-      *prepared = 2;
-      return *result != 0;
-    }
+ot_value oti_expand_form(ot_state* rt, ot_value form) {
+  uint32_t expander = oti_binding_global(rt, 0, "*expander*", 10, false);
+  if (expander == UINT32_MAX) return oti_fail(rt, "the expander is not available");
+  bool expanding = rt->expanding;
+  if (!expanding) rt->expansion_calls = 0;
+  rt->expanding = true;
+  ot_value expanded = call_compiler(rt, oti_global_value(rt, expander), form);
+  rt->expanding = expanding;
+  size_t offset;
+  /* Forms made by macros keep the place of the call. */
+  if (expanded && oti_kind(expanded, K_PAIR) && !oti_pair_offset(expanded, &offset)) {
     size_t base = rt->sp;
-    for (const oti_ast* child = form->as.list.first->next; child; child = child->next) {
-      rt->sp = base;
-      if (!evaluate_top(rt, child, result)) return false;
-    }
-    return true;
+    if (!oti_push(rt, expanded)) return 0;
+    ot_value located = oti_alloc(rt, K_PAIR, 2, OTI_LOCATED_PAIR_BYTES);
+    rt->sp = base;
+    if (!located) return 0;
+    oti_as_pair(located)->car = oti_car(rt->stack[base]);
+    oti_as_pair(located)->cdr = oti_cdr(rt->stack[base]);
+    oti_pair_set_offset(located, rt->form_offset);
+    return located;
   }
-  if (form->kind == AST_LIST && oti_ast_symbol(form->as.list.first, "defmacro")) {
-    const oti_ast* name = form->as.list.first->next;
-    if (form->as.list.tail || !name || name->kind != AST_SYMBOL || !name->next)
-      return oti_error(rt, "defmacro needs a name and parameters");
-    oti_ast definition = *form, head = *form->as.list.first, binding = *name;
-    oti_ast lambda = {.kind = AST_LIST, .offset = form->offset};
-    oti_ast fn = {.kind = AST_SYMBOL, .as.text = {"fn", 2}, .next = name->next};
-    head.as.text.data = "def";
-    head.as.text.size = 3;
-    head.next = &binding;
-    binding.next = &lambda;
-    lambda.as.list.first = &fn;
-    definition.as.list.first = &head;
-    if (!evaluate_raw(rt, &definition, result)) return false;
-    uint32_t global = oti_global(rt, name->as.text.data, name->as.text.size);
-    if (global == UINT32_MAX) return false;
-    ot_value macro = oti_alloc(rt, K_MACRO, 1, 0);
-    if (!macro) return false;
-    oti_as_macro(macro)->expander = oti_global_value(rt, global);
-    oti_set_global(rt, global, macro);
-    rt->global_info[global].macro = 1;
-    const oti_ast* doc = name->next->next;
-    if (!document(rt, global, doc && doc->kind == AST_STRING && doc->next ? doc : NULL))
-      return false;
-    *result = OT_NIL;
-    return true;
-  }
-  if (form->kind == AST_LIST && oti_ast_symbol(form->as.list.first, "require")) {
-    if (form->as.list.tail) return oti_error(rt, "require needs a proper specification list");
-    if (!oti_require(rt, form->as.list.first->next)) return false;
-    *result = OT_NIL;
-    return true;
-  }
-  if (form->kind == AST_LIST && oti_ast_symbol(form->as.list.first, "ns")) {
-    const oti_ast* name = form->as.list.first->next;
-    if (form->as.list.tail || !name || name->kind != AST_SYMBOL) {
-      rt->error.offset = form->offset;
-      return oti_coded_error(rt, "E0110", "ns needs a namespace symbol");
-    }
-    if (rt->required_namespace != UINT32_MAX &&
-        (strlen(rt->namespaces[rt->required_namespace]) != name->as.text.size ||
-         memcmp(rt->namespaces[rt->required_namespace], name->as.text.data, name->as.text.size)))
-      return oti_coded_error(rt, "E0206", "module namespace does not match required name");
-    uint32_t space = oti_namespace(rt, name->as.text.data, name->as.text.size);
-    if (space == UINT32_MAX) return false;
-    rt->current_namespace = space;
-    for (const oti_ast* clause = name->next; clause; clause = clause->next) {
-      const oti_ast* head = clause->kind == AST_LIST ? clause->as.list.first : NULL;
-      if (!head || clause->as.list.tail || head->kind != AST_KEYWORD || head->as.text.size != 8 ||
-          memcmp(head->as.text.data, ":require", 8))
-        return oti_coded_error(rt, "E0110", "ns only accepts require clauses");
-      if (!oti_require(rt, head->next)) return false;
-    }
-    *result = OT_NIL;
-    return true;
-  }
-  oti_ast replacement, head;
-  bool once = form->kind == AST_LIST && oti_ast_symbol(form->as.list.first, "defonce");
-  if (once) {
-    const oti_ast* name = form->as.list.first->next;
-    const oti_ast* value = name ? name->next : NULL;
-    if (form->as.list.tail || !name || name->kind != AST_SYMBOL || !value ||
-        (value->next && value->next->next)) {
-      rt->error.offset = form->offset;
-      return oti_error(rt, "defonce needs a name, optional docstring and value");
-    }
-    uint32_t global = oti_global(rt, name->as.text.data, name->as.text.size);
-    if (global == UINT32_MAX) return false;
-    /* Already defined: keep the value and return it. */
-    if (rt->global_info[global].defined) {
-      *result = oti_global_value(rt, global);
-      return true;
-    }
-    replacement = *form;
-    head = *form->as.list.first;
-    head.as.text.data = "def";
-    head.as.text.size = 3;
-    replacement.as.list.first = &head;
-    form = &replacement;
-  }
-  if (!compiled_evaluate(rt, form, result, prepared != NULL)) return false;
-  if (prepared) *prepared = 1;
-  if (form->kind == AST_LIST) {
-    const oti_ast* definition = form->as.list.first;
-    if (oti_ast_symbol(definition, "def") || oti_ast_symbol(definition, "def-") ||
-        oti_ast_symbol(definition, "defparam")) {
-      const oti_ast* name = definition->next;
-      if (name->kind == AST_LIST) name = name->as.list.first;
-      uint32_t index =
-          find_global(rt, rt->current_namespace, name->as.text.data, name->as.text.size);
-      if (index != UINT32_MAX) {
-        rt->global_info[index].is_private = oti_ast_symbol(definition, "def-");
-        const oti_ast* doc = definition->next->next;
-        if (!document(rt, index, doc && doc->kind == AST_STRING && doc->next ? doc : NULL))
-          return false;
-      }
-    }
-  }
-  return true;
+  return expanded;
 }
 
-bool oti_evaluate_form(ot_state* rt, const oti_ast* form, ot_value* result) {
-  return evaluate_raw(rt, form, result);
-}
-
-/* A form expanded by the shared expander, as syntax in arena. */
-oti_ast* oti_expand_form(ot_state* rt, const oti_ast* form, oti_arena* arena) {
-  ot_value values[2] = {OT_NIL, OT_EMPTY};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, values, 2);
-  values[0] = oti_ast_datum(rt, form, true);
-  if (values[0]) values[1] = oti_cons(rt, values[0], OT_EMPTY);
-  oti_ast* result = NULL;
-  uint32_t global = oti_binding_global(rt, 0, "*expander*", 10, false);
-  if (values[0] && values[1] && global != UINT32_MAX) {
-    bool expanding = rt->expanding;
-    rt->expanding = true;
-    if (!expanding) rt->expansion_calls = 0;
-    /* Expanding is compiling, which doesn't count against the program's
-     * limits. */
-    oti_program_limits saved = compiler_limits(rt);
-    ot_value expanded = oti_call_list(rt, oti_global_value(rt, global), values[1]);
-    program_limits(rt, saved);
-    rt->expanding = expanding;
-    if (expanded) result = oti_syntax_value_at(rt, expanded, arena, form->offset);
-  }
-  oti_roots_pop(&rt->heap, &roots);
+/* Evaluate a form with otium.compiler.toplevel. */
+ot_value oti_evaluate_form(ot_state* rt, ot_value form) {
+  size_t base = rt->sp;
+  if (!oti_push(rt, form)) return 0;
+  ot_value evaluate = boot_function(rt, "otium.compiler.toplevel", "evaluate");
+  ot_value args = evaluate ? oti_cons(rt, rt->stack[base], OT_EMPTY) : 0;
+  ot_value result =
+      args ? oti_call_list(rt, boot_function(rt, "otium.compiler.toplevel", "evaluate"), args) : 0;
+  rt->sp = base;
   return result;
 }
 
-static bool evaluate_expanded_mode(ot_state* rt, const oti_ast* form, ot_value* result,
-                                   int* prepared) {
-  if (!booted(rt)) return false;
-  const oti_ast* head = form->kind == AST_LIST ? form->as.list.first : NULL;
-  if (oti_ast_symbol(head, "begin") || oti_ast_symbol(head, "require") ||
-      oti_ast_symbol(head, "ns"))
-    return evaluate_raw_mode(rt, form, result, prepared);
-  if (oti_ast_symbol(head, "defonce") && head->next && head->next->kind == AST_SYMBOL) {
-    const oti_ast* name = head->next;
-    uint32_t global =
-        find_global(rt, rt->current_namespace, name->as.text.data, name->as.text.size);
-    if (global != UINT32_MAX && rt->global_info[global].defined)
-      return evaluate_raw_mode(rt, form, result, prepared);
-  }
-  oti_arena arena;
-  oti_arena_init(&arena, OTI_SOURCE_LIMIT);
-  oti_ast* expanded = oti_expand_form(rt, form, &arena);
-  bool ok = expanded && evaluate_raw_mode(rt, expanded, result, prepared);
-  oti_arena_destroy(&arena);
-  return ok;
-}
-
-static bool evaluate_top(ot_state* rt, const oti_ast* form, ot_value* result) {
-  size_t base = rt->frame_count || rt->compiling || rt->evaluating || rt->eval_depth ? rt->sp : 0;
+/* Evaluate the form at offset in the current source, as data or, from a
+ * reader, as syntax. */
+static bool evaluate_top(ot_state* rt, ot_value form, const oti_ast* syntax, size_t offset,
+                         ot_value* result) {
+  bool nested = rt->frame_count || rt->compiling || rt->evaluating || rt->eval_depth;
+  size_t base = nested ? rt->sp : 0, outer = rt->form_offset;
   rt->sp = base;
-  if (!rt->frame_count && !rt->compiling && !rt->evaluating && !rt->eval_depth && !oti_reclaim(rt))
-    return false;
+  if (!nested && !oti_reclaim(rt)) return false;
   bool evaluating = rt->evaluating;
   rt->evaluating = true;
-  bool ok = evaluate_expanded_mode(rt, form, result, NULL);
-  if (!ok) oti_locate_error(rt, form->offset);
+  rt->form_offset = offset;
+  if (syntax) form = oti_ast_datum(rt, syntax, true);
+  *result = form ? oti_evaluate_form(rt, form) : 0;
+  if (!*result) oti_locate_error(rt, rt->form_offset);
+  rt->form_offset = outer;
   rt->evaluating = evaluating;
   rt->sp = base;
-  if (!ok || !oti_stack(rt, base + 1)) return false;
-  rt->stack[base] = *result;
-  rt->sp = base + 1;
-  return true;
-}
-
-ot_value oti_prepare_value(ot_state* rt, ot_value value, int* prepared) {
-  *prepared = 0;
-  if (rt->eval_depth >= 128) return oti_fail(rt, "eval nesting limit exceeded");
-  rt->eval_depth++;
-  oti_arena arena;
-  oti_arena_init(&arena, OTI_SOURCE_LIMIT);
-  oti_ast* form = oti_syntax_value(rt, value, &arena);
-  uint32_t source = rt->source;
-  size_t base = rt->sp;
-  rt->source = OTI_NO_SOURCE;
-  ot_value result = 0;
-  if (form && !evaluate_expanded_mode(rt, form, &result, prepared)) result = 0;
-  rt->sp = base;
-  rt->source = source;
-  rt->eval_depth--;
-  oti_arena_destroy(&arena);
-  return result;
+  return *result && oti_push(rt, *result);
 }
 
 ot_value oti_eval_value(ot_state* rt, ot_value value) {
   if (rt->eval_depth >= 128) return oti_fail(rt, "eval nesting limit exceeded");
   rt->eval_depth++;
-  oti_arena arena;
-  oti_arena_init(&arena, OTI_SOURCE_LIMIT);
-  oti_ast* form = oti_syntax_value(rt, value, &arena);
   uint32_t source_id = rt->source;
   rt->source = OTI_NO_SOURCE;
   size_t base = rt->sp, frames = rt->frame_count, tries = rt->try_count;
   size_t restarts = rt->restart_scope_count, cleanups = rt->cleanup_count;
   ot_value result = 0;
-  if (form && !evaluate_top(rt, form, &result)) result = 0;
+  if (!evaluate_top(rt, value, NULL, 0, &result)) result = 0;
   rt->sp = base;
   rt->frame_count = frames;
   rt->try_count = tries;
   oti_restore_restarts(rt, restarts);
   oti_restore_cleanups(rt, cleanups);
-  oti_arena_destroy(&arena);
   rt->source = source_id;
   rt->eval_depth--;
   return result;
@@ -1367,7 +1201,7 @@ static bool load_boot(ot_state* rt) {
    * boot file. */
   if (ok && !rt->native_mode) {
     uint32_t space = oti_namespace(rt, "otium.compiler.bytecode", 23);
-    ok = space != UINT32_MAX && oti_load_module(rt, space);
+    ok = space != UINT32_MAX && oti_load_module(rt, space, false);
   }
   rt->required_namespace = required;
   if (!ok) return false;
@@ -1425,7 +1259,7 @@ bool ot_eval(ot_state* rt, const char* source, size_t length, ot_value* result) 
   oti_ast* form;
   while ((form = oti_reader_next(&reader))) {
     rt->sp = base;
-    if (!(ok = evaluate_top(rt, form, result))) break;
+    if (!(ok = evaluate_top(rt, 0, form, form->offset, result))) break;
   }
   if (reader.error) oti_reader_error(rt, &reader);
   oti_reader_destroy(&reader);

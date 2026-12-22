@@ -593,17 +593,8 @@
 (def (run)
   (thread/join %server))
 
-;; Shared local evaluation; returns the actual value without printing or a socket.
+;; Shared local evaluation; returns the actual value without printing or a
+;; socket. Nothing here goes through C, so the evaluation can wait.
 (def (evaluate-form space form)
-  (cond
-    ((and (pair? form) (eq? (car form) 'begin))
-     (let ((result nil))
-       (for ((child :in (cdr form)))
-         (set! result (evaluate-form space child))
-         (set! space (current-ns)))
-       result))
-    (else (let ((prepared (%prepare-in space form)))
-            (cond
-              ((= (get prepared 0) 1) ((get prepared 1)))
-              ((= (get prepared 0) 2) (evaluate-form space (get prepared 1)))
-              (else (get prepared 1)))))))
+  (%set-namespace space)
+  (otium.compiler.toplevel/evaluate form))

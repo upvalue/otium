@@ -534,7 +534,6 @@ oti_ast* oti_reader_one(oti_reader* r) {
  * macros and the compiler see them. */
 static ot_value syntax_datum(ot_state* rt, const oti_ast* a, bool locate) {
   switch (a->kind) {
-    case AST_VALUE: return rt->constants[a->as.integer];
     case AST_NIL: return OT_NIL;
     case AST_BOOL: return a->as.integer ? OT_TRUE : OT_FALSE;
     case AST_CHAR: return ((ot_value)a->as.integer << 8) | TAG_CHAR;
@@ -590,79 +589,6 @@ static ot_value syntax_datum(ot_state* rt, const oti_ast* a, bool locate) {
 
 ot_value oti_ast_datum(ot_state* rt, const oti_ast* form, bool locate) {
   return syntax_datum(rt, form, locate);
-}
-
-static oti_ast* syntax_failed(ot_state* rt, const char* message) {
-  oti_error(rt, message);
-  return NULL;
-}
-
-/* A value as syntax, copied into a host arena so it never holds heap
- * pointers. Lists without offsets take their enclosing list's. */
-static oti_ast* value_syntax(ot_state* rt, oti_arena* arena, ot_value v, size_t offset,
-                             unsigned depth) {
-  if (depth > 256) return syntax_failed(rt, "macro syntax nesting limit exceeded");
-  oti_ast* a = oti_arena_alloc(arena, sizeof(*a));
-  if (!a) return syntax_failed(rt, "macro syntax memory limit exceeded");
-  size_t located;
-  if (oti_pair_offset(v, &located)) offset = located;
-  a->offset = offset;
-  if (v == OT_NIL) a->kind = AST_NIL;
-  else if (v == OT_TRUE || v == OT_FALSE) {
-    a->kind = AST_BOOL;
-    a->as.integer = v == OT_TRUE;
-  } else if (ot_is_int(v)) {
-    a->kind = AST_INT;
-    a->as.integer = ot_to_int(v);
-  } else if ((v & 255) == TAG_CHAR) {
-    a->kind = AST_CHAR;
-    a->as.integer = v >> 8;
-  } else if (oti_kind(v, K_FLOAT)) {
-    a->kind = AST_FLOAT;
-    a->as.real = oti_as_float(v)->value;
-  } else if (oti_kind(v, K_STRING) || oti_kind(v, K_SYMBOL) || oti_kind(v, K_KEYWORD)) {
-    a->kind = oti_kind(v, K_STRING) ? AST_STRING : oti_kind(v, K_SYMBOL) ? AST_SYMBOL : AST_KEYWORD;
-    size_t n;
-    const char* text = oti_text_bytes(v, &n);
-    char* copy = oti_arena_alloc(arena, n + 1);
-    if (!copy) return syntax_failed(rt, "macro syntax memory limit exceeded");
-    memcpy(copy, text, n);
-    copy[n] = 0;
-    a->as.text.data = copy;
-    a->as.text.size = n;
-    if (a->kind == AST_SYMBOL) a->symbol_id = oti_symbol_id(v);
-  } else if (v == OT_EMPTY || oti_kind(v, K_PAIR)) {
-    a->kind = AST_LIST;
-    oti_ast** next = &a->as.list.first;
-    ot_value slow = v, fast = v;
-    while (oti_kind(v, K_PAIR)) {
-      *next = value_syntax(rt, arena, oti_car(v), offset, depth + 1);
-      if (!*next) return NULL;
-      next = &(*next)->next;
-      v = oti_cdr(v);
-      if (oti_kind(slow, K_PAIR)) slow = oti_cdr(slow);
-      for (unsigned i = 0; i < 2 && oti_kind(fast, K_PAIR); i++) fast = oti_cdr(fast);
-      if (oti_kind(fast, K_PAIR) && fast == slow) return syntax_failed(rt, "cyclic macro syntax");
-    }
-    if (v != OT_EMPTY) {
-      a->as.list.tail = value_syntax(rt, arena, v, offset, depth + 1);
-      if (!a->as.list.tail) return NULL;
-    }
-  } else {
-    uint32_t index = oti_constant(rt, v);
-    if (index == UINT32_MAX) return NULL;
-    a->kind = AST_VALUE;
-    a->as.integer = index;
-  }
-  return a;
-}
-
-oti_ast* oti_syntax_value(ot_state* rt, ot_value value, oti_arena* arena) {
-  return value_syntax(rt, arena, value, 0, 0);
-}
-
-oti_ast* oti_syntax_value_at(ot_state* rt, ot_value value, oti_arena* arena, size_t offset) {
-  return value_syntax(rt, arena, value, offset, 0);
 }
 
 ot_value oti_read_source(ot_state* rt, const char* source, size_t length) {

@@ -53,7 +53,7 @@ otium = executable('otium', 'c/src/main.c',
 vm_boot_sources = files('lib/otium/expander.ot', 'lib/otium/core.ot', 'lib/otium/loop.ot',
   'c/src/primitives.ot', 'lib/otium/compiler/convert.ot', 'lib/otium/compiler/known.ot',
   'lib/otium/compiler/options.ot', 'lib/otium/compiler/bytecode.ot',
-  'lib/otium/compiler/boot.ot', 'lib/otium/compiler/fasl.ot')
+  'lib/otium/compiler/boot.ot', 'lib/otium/compiler/fasl.ot', 'lib/otium/compiler/toplevel.ot')
 vm_boot_command = [otium, '--c.vm', '--no-project', '-L', source_root / 'lib', '-e',
   '(require otium.compiler.boot :as boot) (boot/build-vm "@OUTPUT@" "@0@" "@1@") (exit 0)'.format(
     source_root / 'lib', source_root / 'c/src/primitives.ot')]
@@ -72,7 +72,8 @@ if native_enabled
     'lib/otium/compiler/lower.ot', 'lib/otium/compiler/alloc.ot', 'lib/otium/compiler/emit.ot',
     'lib/otium/compiler/fasl.ot', 'lib/otium/compiler/boot.ot', 'lib/otium/compiler/known.ot',
     'lib/otium/compiler/options.ot', 'lib/otium/compiler/rescope.ot', 'lib/otium/compiler/ir.ot',
-    'lib/otium/compiler/inline.ot', 'lib/otium/compiler/types.ot')
+    'lib/otium/compiler/inline.ot', 'lib/otium/compiler/types.ot',
+    'lib/otium/compiler/toplevel.ot')
   boot_command = [otium, '--c.vm', '--no-project', '-L', source_root / 'lib', '-e',
     '(require otium.compiler.boot :as boot) (boot/build-standard "@OUTPUT@" "@0@" "@1@") (exit 0)'.format(
       source_root / 'lib', source_root / 'c/src/primitives.ot')]

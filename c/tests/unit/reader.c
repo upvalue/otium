@@ -24,8 +24,7 @@ static bool same(const oti_ast* actual, const oti_ast* expected, bool evaluate) 
     case AST_NIL: return true;
     case AST_BOOL:
     case AST_CHAR:
-    case AST_INT:
-    case AST_VALUE: return actual->as.integer == expected->as.integer;
+    case AST_INT: return actual->as.integer == expected->as.integer;
     case AST_FLOAT: return actual->as.real == expected->as.real;
     case AST_STRING:
     case AST_SYMBOL:

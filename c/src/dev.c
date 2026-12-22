@@ -99,24 +99,6 @@ BUILTIN(dev_scan_source) {
   }
 }
 
-/* Compile while in C, then let Otium call the resulting thunk so eval can
- * park. Namespace/import/macro declarations finish during preparation. */
-BUILTIN(dev_prepare_in) {
-  if (!oti_kind(rt->stack[first], K_SYMBOL))
-    return oti_fail_type(rt, "otium.dev/%prepare-in", "a namespace symbol", rt->stack[first]);
-  size_t length;
-  const char* name = oti_text_bytes(rt->stack[first], &length);
-  uint32_t space = oti_namespace(rt, name, length);
-  if (space == UINT32_MAX) return 0;
-  rt->current_namespace = space;
-  int prepared;
-  ot_value result = oti_prepare_value(rt, rt->stack[first + 1], &prepared);
-  if (!result) return 0;
-  rt->stack[first] = ot_int(prepared);
-  rt->stack[first + 1] = result;
-  return oti_array_from(rt, first, 2);
-}
-
 /* Replace a param's default, the value it has outside any with-params. The
  * server sends output printed outside requests to clients this way, since
  * current-output-port's cell in otium.core can't be redefined. */
@@ -129,7 +111,6 @@ BUILTIN(dev_set_param_default) {
 
 const oti_builtin_def oti_dev_builtins[] = {
     {"otium.dev/%scan-source", 1, 1, dev_scan_source},
-    {"otium.dev/%prepare-in", 2, 2, dev_prepare_in},
     {"otium.dev/%set-param-default!", 2, 2, dev_set_param_default},
     {"otium.dev/%open", 1, 1, dev_open},
     {"otium.dev/%close", 0, 0, dev_close},

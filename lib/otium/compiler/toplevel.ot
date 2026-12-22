@@ -1,0 +1,177 @@
+;; toplevel.ot -- top-level forms.
+;;
+;; A top-level form is more than an expression: begin's forms are each
+;; evaluated before the next is compiled, ns and require change what names
+;; mean, and definitions carry docstrings. walk takes a form apart and hands
+;; the pieces to a table of actions. evaluate runs them, for everything a
+;; program evaluates, and boot.ot writes them to a boot file.
+;;
+;; C calls evaluate (runtime.c), and loads this module before any other, so
+;; its ns form can't require anything.
+
+(ns otium.compiler.toplevel)
+
+(def (docstring form)
+  "The docstring of (def name \"doc\" value) or (def (name ...) \"doc\" body ...), or nil."
+  (let ((after (cdr (cdr form)))) (and (pair? after) (string? (car after)) (pair? (cdr after)) (car after))))
+
+(def (defined-name form)
+  (let ((name (car (cdr form))))
+    (if (pair? name)
+        (car name)
+        name)))
+
+;; Actions, each a function: :expand form; :each forms, for the forms of a
+;; begin; :run form, for an expanded form without a meaning of its own;
+;; :document name private? doc; :macro name doc, after name was defined as a
+;; function; :once form next, where next goes on with the definition; and
+;; :require and :ns, given the form.
+(def (walk form do)
+  "Take one form, as read, to its actions."
+  (let ((head (if (pair? form)
+                  (car form)
+                  nil)))
+    (cond
+      ((and (eq? head 'begin) (pair? (cdr form))) ((do :each) (cdr form)))
+      ((or (eq? head 'require) (eq? head 'ns)) (walk-expanded form do))
+      (else (walk-expanded ((do :expand) form) do)))))
+
+(def (walk-expanded form do)
+  (let ((head (if (pair? form)
+                  (car form)
+                  nil)))
+    (cond
+      ((and (eq? head 'begin) (pair? (cdr form))) ((do :each) (cdr form)))
+      ((eq? head 'require) ((do :require) form))
+      ((eq? head 'ns) ((do :ns) form))
+      ((eq? head 'defmacro)
+       (unless (and (list? form) (> (length form) 2) (symbol? (car (cdr form))))
+         (error "defmacro needs a name and parameters"))
+       (let ((name (car (cdr form)))
+             (function (expander-locate form (cons 'fn (cdr (cdr form))))))
+         ((do :run) (expander-locate form (list 'def name function)))
+         ((do :macro) name (docstring (cdr form)))
+         nil))
+      ((eq? head 'defonce)
+       (unless (and (list? form) (< 2 (length form) 5) (symbol? (car (cdr form))))
+         (%compile-error "defonce needs a name, optional docstring and value" (%source-offset form)))
+       ((do :once) form (fn () (define (expander-locate form (cons 'def (cdr form))) do))))
+      ((or (eq? head 'def) (eq? head 'def-) (eq? head 'defparam)) (define form do))
+      (else ((do :run) form)))))
+
+(def- (define form do)
+  (let ((value ((do :run) form)))
+    ((do :document) (defined-name form) (eq? (car form) 'def-) (docstring form))
+    value))
+
+;; --- require and ns ------------------------------------------------------------
+
+(def- (alias-free! alias module)
+  (when (and (not (eq? alias module)) (exists (fn (name) (eq? name alias)) (%namespace-list)))
+    (%compile-error "require alias conflicts with a namespace name" nil "E0208")))
+
+;; Load the module at the start of specs and bring in what the options after
+;; it ask for. Returns the specs after those.
+(def- (require-one! specs)
+  (let ((module (car specs)))
+    (unless (symbol? module) (error "require needs a module name"))
+    (let loop ((rest (cdr specs))
+               (alias nil)
+               (names nil)
+               (reload? #f))
+      (let ((option (if (pair? rest)
+                        (car rest)
+                        nil)))
+        (cond
+          ((eq? option :reload) (loop (cdr rest) alias names #t))
+          ((eq? option :as)
+           (when (or alias (null? (cdr rest)) (not (symbol? (car (cdr rest))))) (error "require :as needs one alias"))
+           (loop (cdr (cdr rest)) (car (cdr rest)) names reload?))
+          ((eq? option :refer)
+           (when (or names (null? (cdr rest)) (not (list? (car (cdr rest)))))
+             (error "require :refer needs a name list"))
+           (loop (cdr (cdr rest)) alias (car (cdr rest)) reload?))
+          ((keyword? option) (error "unknown require option"))
+          (else (when alias (alias-free! alias module))
+                (%load-module module reload?)
+                ;; [a b] reads as (array a b).
+                (for-each (fn (name)
+                            (unless (symbol? name) (error "require :refer needs symbol names"))
+                            (%refer! module name))
+                          (if (and (pair? names) (eq? (car names) 'array))
+                              (cdr names)
+                              (or names '())))
+                (when alias
+                  (alias-free! alias module)
+                  (%alias! alias module))
+                rest))))))
+
+(def (require! specs)
+  "Do what (require spec ...) says: each spec is a module and its options, in line or as a list, which may be quoted."
+  (unless (null? specs)
+    (let ((spec (car specs)))
+      (if (pair? spec)
+          (let ((spec (if (eq? (car spec) 'quote)
+                          (if (and (= (length spec) 2) (or (pair? (cadr spec)) (symbol? (cadr spec))))
+                              (cadr spec)
+                              (error "invalid quoted require specification"))
+                          spec)))
+            (unless (null? (require-one! (if (symbol? spec)
+                                             (list spec)
+                                             spec)))
+              (error "invalid grouped require specification"))
+            (require! (cdr specs)))
+          (require! (require-one! specs))))))
+
+(def (ns! form)
+  "Do what (ns name (:require spec ...) ...) says."
+  (unless (and (list? form) (pair? (cdr form)) (symbol? (cadr form)))
+    (%compile-error "ns needs a namespace symbol" (%source-offset form) "E0110"))
+  (%enter-namespace (cadr form))
+  (for-each (fn (clause)
+              (unless (and (pair? clause) (list? clause) (eq? (car clause) :require))
+                (%compile-error "ns only accepts require clauses" nil "E0110"))
+              (require! (cdr clause)))
+            (cddr form)))
+
+;; --- Evaluation ------------------------------------------------------------------
+
+(def evaluating
+  {:expand (fn (form) (%expand-form form))
+   :run (fn (form) ((%compile-form form)))
+   :each (fn (forms)
+           (let loop ((forms forms))
+             (%at (car forms))
+             (if (null? (cdr forms))
+                 (evaluate (car forms))
+                 (begin
+                   (evaluate (car forms))
+                   (loop (cdr forms))))))
+   :document (fn (name private? doc) (%document! name private? doc))
+   :macro (fn (name doc)
+            (%make-macro! name)
+            (%document! name #f doc))
+   ;; Already defined: keep the value and return it.
+   :once (fn (form next)
+           (let ((bound (%own-binding (cadr form))))
+             (if bound
+                 (bound 0)
+                 (next))))
+   :require (fn (form)
+              (unless (list? form) (error "require needs a proper specification list"))
+              (require! (cdr form))
+              nil)
+   :ns (fn (form)
+         (ns! form)
+         nil)})
+
+(def (evaluate form)
+  "Evaluate a form as at top level, in the current namespace, and return its value."
+  (if (and (pair? form)
+           (eq? (car form) 'defonce)
+           (list? form)
+           (> (length form) 1)
+           (symbol? (cadr form))
+           (%own-binding (cadr form)))
+      (walk-expanded form evaluating)
+      (walk form evaluating)))

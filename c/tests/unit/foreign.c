@@ -226,12 +226,16 @@ TEST(text_survives_collection_in_small_heap) {
 TEST(allocation_reports_heap_exhaustion) {
   ot_state* rt = new_runtime(128, 64);
   ot_value result;
-  eval(rt, "(def (allocate) (otium.ffi/%alloc 5 1))");
+  /* Evaluating leaves garbage, so a few allocations may still fit. */
+  eval(rt, "(def kept nil) (def (allocate) (let ((cell (cons nil kept)))"
+           " (set-car! cell (otium.ffi/%alloc 5 1)) (set! kept cell)))");
   fill_heap(rt, 0);
-  CHECK(!ot_call(rt, "allocate", NULL, 0, &result));
+  int made = 0;
+  while (made < 1000 && ot_call(rt, "allocate", NULL, 0, &result)) made++;
+  CHECK(made < 1000);
   CHECK(strstr(ot_error(rt), "heap exhausted"));
-  CHECK(ot_call(rt, "otium.ffi/allocation-count", NULL, 0, &result) && result == ot_int(0));
-  CHECK(ot_call(rt, "otium.ffi/allocation-bytes", NULL, 0, &result) && result == ot_int(0));
+  CHECK(ot_call(rt, "otium.ffi/allocation-count", NULL, 0, &result) && result == ot_int(made));
+  CHECK(ot_call(rt, "otium.ffi/allocation-bytes", NULL, 0, &result) && result == ot_int(5 * made));
   ot_destroy(rt);
 }
 

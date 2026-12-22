@@ -143,7 +143,8 @@ TEST(modules_load_refer_and_reload) {
   CHECK(eval(rt, "(require)") == OT_NIL);
   eval(rt, "(def (tail n) (if (> n 0) (tail (- n 1))))");
   CHECK(eval(rt, "(tail 10000)") == OT_NIL);
-  CHECK(ot_get_stats(rt).max_frames < 8);
+  /* Far fewer than the calls; nested loads have the evaluator's frames. */
+  CHECK(ot_get_stats(rt).max_frames < 100);
   check_error(rt, "(require chain0)", "nesting limit");
   write_module(directory, "chain0", "(ns chain0) (def recovered 42)");
   check_int(rt, "(require chain0) chain0/recovered", 42);

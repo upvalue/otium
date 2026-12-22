@@ -132,14 +132,14 @@ const char* oti_namespace_alias(ot_state* rt, uint32_t owner, uint32_t target) {
   return NULL;
 }
 
-static bool install_import(ot_state* rt, const oti_ast* name, uint32_t target, bool alias) {
+static bool install_import(ot_state* rt, const char* name, size_t length, uint32_t target,
+                           bool alias) {
   oti_module_state* m = state(rt);
   if (!m) return false;
   for (size_t i = 0; i < m->import_count; i++) {
     oti_import* in = &m->imports[i];
-    if (in->owner == rt->current_namespace && in->alias == alias &&
-        strlen(in->name) == name->as.text.size &&
-        !memcmp(in->name, name->as.text.data, name->as.text.size)) {
+    if (in->owner == rt->current_namespace && in->alias == alias && strlen(in->name) == length &&
+        !memcmp(in->name, name, length)) {
       in->target = target;
       return true;
     }
@@ -147,7 +147,7 @@ static bool install_import(ot_state* rt, const oti_ast* name, uint32_t target, b
   if (!oti_grow(rt, (void**)&m->imports, &m->import_capacity, m->import_count + 1,
                 sizeof(oti_import)))
     return false;
-  char* copy = oti_strndup(rt, name->as.text.data, name->as.text.size);
+  char* copy = oti_strndup(rt, name, length);
   if (!copy) return false;
   m->imports[m->import_count++] = (oti_import){rt->current_namespace, target, copy, alias};
   return true;
@@ -163,7 +163,7 @@ static bool notify_load(ot_state* rt, uint32_t space, const char* path) {
   return args && oti_call_list(rt, oti_global_value(rt, rt->load_hook), args);
 }
 
-static bool load_module(ot_state* rt, uint32_t space, bool reload) {
+bool oti_load_module(ot_state* rt, uint32_t space, bool reload) {
   oti_module_state* m = state(rt);
   if (!m) return false;
   const char* name = rt->namespaces[space];
@@ -255,123 +255,89 @@ static bool load_module(ot_state* rt, uint32_t space, bool reload) {
   return ok;
 }
 
-bool oti_load_module(ot_state* rt, uint32_t space) { return load_module(rt, space, false); }
-
 size_t oti_module_depth(ot_state* rt) { return rt->modules ? rt->modules->depth : 0; }
 
-static bool keyword(const oti_ast* a, const char* name) {
-  return a && a->kind == AST_KEYWORD && a->as.text.size == strlen(name) &&
-         !memcmp(a->as.text.data, name, a->as.text.size);
+/* The namespace a symbol argument names, or UINT32_MAX after an error. */
+static uint32_t named_space(ot_state* rt, const oti_builtin_def* self, ot_value name) {
+  if (!oti_kind(name, K_SYMBOL)) {
+    oti_type_error(rt, self->name, "a namespace symbol", name);
+    return UINT32_MAX;
+  }
+  return oti_namespace(rt, (const char*)oti_bytes_data(name), oti_bytes_length(name));
 }
 
-static bool one_require(ot_state* rt, const oti_ast** cursor) {
-  const oti_ast* module = *cursor;
-  if (!module || module->kind != AST_SYMBOL) return oti_error(rt, "require needs a module name");
-  const oti_ast *p = module->next, *alias = NULL, *refer = NULL;
-  bool reload = false;
-  while (p && p->kind == AST_KEYWORD) {
-    if (keyword(p, ":reload")) {
-      reload = true;
-      p = p->next;
-    } else if (keyword(p, ":as")) {
-      if (alias || !p->next || p->next->kind != AST_SYMBOL)
-        return oti_error(rt, "require :as needs one alias");
-      alias = p->next;
-      p = alias->next;
-    } else if (keyword(p, ":refer")) {
-      if (refer || !p->next || p->next->kind != AST_LIST || p->next->as.list.tail)
-        return oti_error(rt, "require :refer needs a name list");
-      refer = p->next;
-      p = refer->next;
-    } else return oti_error(rt, "unknown require option");
-  }
-  *cursor = p;
-  uint32_t space = oti_namespace(rt, module->as.text.data, module->as.text.size);
-  if (space == UINT32_MAX) return false;
-  if (alias)
-    for (size_t i = 0; i < rt->namespace_count; i++)
-      if (i != space && strlen(rt->namespaces[i]) == alias->as.text.size &&
-          !memcmp(rt->namespaces[i], alias->as.text.data, alias->as.text.size))
-        return oti_coded_error(rt, "E0208", "require alias conflicts with a namespace name");
-  if (!load_module(rt, space, reload)) {
-    oti_error(rt, "");
-    oti_error_record* e = &rt->error;
-    /* A located error names its file, and the report notes this require. */
-    if (e->in_module || e->located || e->frame_count) return false;
-    e->in_module = true;
-    size_t length = strlen(rt->namespaces[space]) + strlen(e->message) + sizeof("module []: ");
-    char* message = malloc(length);
-    if (!message) return false;
-    snprintf(message, length, "module [%s]: %s", rt->namespaces[space], e->message);
-    if (e->owned) free(e->message);
-    e->message = message;
-    e->owned = true;
-    return false;
-  }
-  if (refer) {
-    /* [a b] reads as (array a b). */
-    const oti_ast* names = refer->as.list.first;
-    if (names && names->kind == AST_SYMBOL && names->as.text.size == 5 &&
-        !memcmp(names->as.text.data, "array", 5))
-      names = names->next;
-    for (const oti_ast* name = names; name; name = name->next) {
-      if (name->kind != AST_SYMBOL) return oti_error(rt, "require :refer needs symbol names");
-      uint32_t target = UINT32_MAX;
-      for (size_t i = 0; i < rt->global_count; i++)
-        if (rt->global_info[i].space == space &&
-            strlen(rt->global_info[i].name) == name->as.text.size &&
-            !memcmp(rt->global_info[i].name, name->as.text.data, name->as.text.size))
-          target = (uint32_t)i;
-      /* otium.generic's names are core bindings. */
-      if (target == UINT32_MAX && !strcmp(rt->namespaces[space], "otium.generic"))
-        target = oti_binding_global(rt, 0, name->as.text.data, name->as.text.size, false);
-      for (size_t i = 0; i < rt->global_count; i++)
-        if (rt->global_info[i].space == rt->current_namespace &&
-            strlen(rt->global_info[i].name) == name->as.text.size &&
-            !memcmp(rt->global_info[i].name, name->as.text.data, name->as.text.size))
-          return oti_error(rt, "referred import conflicts with a local binding");
-      if (target == UINT32_MAX || oti_unbound(oti_global_value(rt, target)) ||
-          rt->global_info[target].is_private)
-        return oti_coded_error(
-            rt, target != UINT32_MAX && rt->global_info[target].is_private ? "E0204" : "E0203",
-            "cannot refer missing or private module binding");
-      if (!install_import(rt, name, target, false)) return false;
-    }
-  }
-  if (alias)
-    for (size_t i = 0; i < rt->namespace_count; i++)
-      if (i != space && strlen(rt->namespaces[i]) == alias->as.text.size &&
-          !memcmp(rt->namespaces[i], alias->as.text.data, alias->as.text.size))
-        return oti_coded_error(rt, "E0208", "require alias conflicts with a namespace name");
-  return !alias || install_import(rt, alias, space, true);
+/* (%load-module name reload?). An error without a place of its own says which
+ * module it came from. */
+BUILTIN(modules_load) {
+  uint32_t space = named_space(rt, self, rt->stack[first]);
+  if (space == UINT32_MAX) return 0;
+  if (oti_load_module(rt, space, oti_truth(rt->stack[first + 1]))) return OT_NIL;
+  oti_error(rt, "");
+  oti_error_record* e = &rt->error;
+  /* A located error names its file, and the report notes this require. */
+  if (e->in_module || e->located || e->frame_count) return 0;
+  e->in_module = true;
+  size_t length = strlen(rt->namespaces[space]) + strlen(e->message) + sizeof("module []: ");
+  char* message = malloc(length);
+  if (!message) return 0;
+  snprintf(message, length, "module [%s]: %s", rt->namespaces[space], e->message);
+  if (e->owned) free(e->message);
+  e->message = message;
+  e->owned = true;
+  return 0;
 }
 
-bool oti_require(ot_state* rt, const oti_ast* specs) {
-  if (!specs) return true;
-  const oti_ast* p = specs;
-  while (p) {
-    if (p->kind == AST_LIST) {
-      const oti_ast* group = p;
-      if (oti_ast_symbol(group->as.list.first, "quote")) {
-        const oti_ast* quoted = group->as.list.first->next;
-        if (group->as.list.tail || !quoted || quoted->next ||
-            (quoted->kind != AST_LIST && quoted->kind != AST_SYMBOL))
-          return oti_error(rt, "invalid quoted require specification");
-        if (quoted->kind == AST_SYMBOL) {
-          oti_ast module = *quoted;
-          module.next = NULL;
-          const oti_ast* inside = &module;
-          if (!one_require(rt, &inside)) return false;
-          p = p->next;
-          continue;
-        }
-        group = quoted;
-      }
-      const oti_ast* inside = group->as.list.first;
-      if (group->as.list.tail || !one_require(rt, &inside) || inside)
-        return oti_error(rt, "invalid grouped require specification");
-      p = p->next;
-    } else if (!one_require(rt, &p)) return false;
+/* (%refer! module name): let name mean module's public name here. */
+BUILTIN(modules_refer) {
+  uint32_t space = named_space(rt, self, rt->stack[first]);
+  ot_value symbol = rt->stack[first + 1];
+  if (space == UINT32_MAX) return 0;
+  if (!oti_kind(symbol, K_SYMBOL)) return oti_fail_type(rt, self->name, "a symbol", symbol);
+  size_t length;
+  const char* name = oti_text_bytes(symbol, &length);
+  uint32_t target = oti_own_global(rt, space, name, length);
+  /* otium.generic's names are core bindings. */
+  if (target == UINT32_MAX && !strcmp(rt->namespaces[space], "otium.generic"))
+    target = oti_binding_global(rt, 0, name, length, false);
+  if (oti_own_global(rt, rt->current_namespace, name, length) != UINT32_MAX)
+    return oti_fail(rt, "referred import conflicts with a local binding");
+  bool private = target != UINT32_MAX && rt->global_info[target].is_private;
+  if (target == UINT32_MAX || private || oti_unbound(oti_global_value(rt, target))) {
+    oti_coded_error(rt, private ? "E0204" : "E0203",
+                    "cannot refer missing or private module binding");
+    return 0;
   }
-  return true;
+  return install_import(rt, name, length, target, false) ? OT_NIL : 0;
 }
+
+/* (%alias! alias module) */
+BUILTIN(modules_alias) {
+  uint32_t space = named_space(rt, self, rt->stack[first + 1]);
+  if (space == UINT32_MAX) return 0;
+  if (!oti_kind(rt->stack[first], K_SYMBOL))
+    return oti_fail_type(rt, self->name, "a symbol", rt->stack[first]);
+  size_t length;
+  const char* alias = oti_text_bytes(rt->stack[first], &length);
+  return install_import(rt, alias, length, space, true) ? OT_NIL : 0;
+}
+
+/* (%enter-namespace name): make name the current namespace, as ns does. In a
+ * module's file it has to be the module's. */
+BUILTIN(modules_enter) {
+  uint32_t space = named_space(rt, self, rt->stack[first]);
+  if (space == UINT32_MAX) return 0;
+  if (rt->required_namespace != UINT32_MAX && rt->required_namespace != space) {
+    oti_coded_error(rt, "E0206", "module namespace does not match required name");
+    return 0;
+  }
+  rt->current_namespace = space;
+  return OT_NIL;
+}
+
+const oti_builtin_def oti_module_builtins[] = {
+    {"%load-module", 2, 2, modules_load},
+    {"%refer!", 2, 2, modules_refer},
+    {"%alias!", 2, 2, modules_alias},
+    {"%enter-namespace", 1, 1, modules_enter},
+    {0},
+};

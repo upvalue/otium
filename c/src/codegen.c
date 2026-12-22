@@ -217,6 +217,51 @@ BUILTIN(codegen_symbol_serial) {
 /* Evaluate a form in the current namespace, as at top level. */
 BUILTIN(codegen_evaluate) { return oti_eval_value(rt, rt->stack[first]); }
 
+BUILTIN(codegen_expand) { return oti_expand_form(rt, rt->stack[first]); }
+
+BUILTIN(codegen_compile) { return oti_compile_form(rt, rt->stack[first]); }
+
+/* (%at form): evaluation has reached form, which errors without a place of
+ * their own are reported at. */
+BUILTIN(codegen_at) {
+  size_t offset;
+  if (oti_pair_offset(rt->stack[first], &offset)) rt->form_offset = offset;
+  return OT_NIL;
+}
+
+/* The cell of the name at first in the current namespace, which has it. */
+static uint32_t own_cell(ot_state* rt, const oti_builtin_def* self, size_t first) {
+  ot_value name = rt->stack[first];
+  uint32_t cell = oti_kind(name, K_SYMBOL)
+                      ? oti_own_global(rt, rt->current_namespace, (const char*)oti_bytes_data(name),
+                                       oti_bytes_length(name))
+                      : UINT32_MAX;
+  if (cell == UINT32_MAX) oti_type_error(rt, self->name, "a name defined here", name);
+  return cell;
+}
+
+/* (%make-macro! name): make the function name is bound to a macro. */
+BUILTIN(codegen_make_macro) {
+  uint32_t cell = own_cell(rt, self, first);
+  ot_value macro = cell == UINT32_MAX ? 0 : oti_alloc(rt, K_MACRO, 1, 0);
+  if (!macro) return 0;
+  oti_as_macro(macro)->expander = oti_global_value(rt, cell);
+  oti_set_global(rt, cell, macro);
+  rt->global_info[cell].macro = 1;
+  return OT_NIL;
+}
+
+/* (%document! name private? doc) */
+BUILTIN(codegen_document) {
+  uint32_t cell = own_cell(rt, self, first);
+  if (cell == UINT32_MAX) return 0;
+  ot_value doc = rt->stack[first + 2];
+  size_t length = 0;
+  const char* text = oti_kind(doc, K_STRING) ? oti_text_bytes(doc, &length) : NULL;
+  rt->global_info[cell].is_private = oti_truth(rt->stack[first + 1]);
+  return oti_document(rt, cell, text, length) ? OT_NIL : 0;
+}
+
 BUILTIN(codegen_cell_bound) {
   uint32_t cell = 0;
   if (!cell_arg(rt, "%native-cell-bound?", rt->stack[first], &cell)) return 0;
@@ -406,6 +451,11 @@ BUILTIN(codegen_bytecode_install) { return oti_bytecode_install(rt, first); }
 const oti_builtin_def oti_codegen_builtins[] = {
     {"%bytecode-install", 1, 1, codegen_bytecode_install},
     {"%native-cell-bound?", 1, 1, codegen_cell_bound},
+    {"%expand-form", 1, 1, codegen_expand},
+    {"%compile-form", 1, 1, codegen_compile},
+    {"%at", 1, 1, codegen_at},
+    {"%make-macro!", 1, 1, codegen_make_macro},
+    {"%document!", 3, 3, codegen_document},
     {"%native-evaluate", 1, 1, codegen_evaluate},
     {"%read-forms", 1, 1, codegen_read_forms},
     {"%set-namespace", 1, 1, codegen_set_namespace},

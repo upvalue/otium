@@ -389,9 +389,9 @@ static bool locate(oti_report* r, const oti_error_record* e, size_t d) {
  * Loading and calling it reuse the VM stack from the bottom, so the values
  * are rooted where they are. */
 static bool render(ot_state* rt, ot_value* values) {
-  oti_ast name = {.kind = AST_SYMBOL, .as.text = {"otium.diagnostics", 17}};
   uint32_t space = rt->current_namespace;
-  bool ok = oti_require(rt, &name);
+  uint32_t module = oti_namespace(rt, "otium.diagnostics", 17);
+  bool ok = module != UINT32_MAX && oti_load_module(rt, module, false);
   rt->current_namespace = space;
   ot_value result;
   ok = ok && ot_call(rt, "otium.diagnostics/report", &values[0], 2, &result) &&

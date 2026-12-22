@@ -532,6 +532,8 @@ typedef struct {
   uint32_t current_namespace, required_namespace;                                                    \
   /* The source being evaluated now, an index into ot_state.sources. */                              \
   uint32_t source;                                                                                   \
+  /* Where in it the form being evaluated starts. */                                                 \
+  size_t form_offset;                                                                                \
   bool compiling, evaluating, expanding;                                                             \
   size_t expansion_calls, eval_depth;                                                                \
   /* Nesting of sections no other thread may preempt. */                                             \
@@ -843,10 +845,11 @@ static inline ot_value oti_alloc(ot_state* rt, uint32_t kind, uint32_t fields, s
 /* Set a global's docstring, or with NULL drop it. */
 bool oti_document(ot_state* rt, uint32_t cell, const char* text, size_t length);
 uint32_t oti_global(ot_state* rt, const char* name, size_t length);
+/* The global of that name in space itself, or UINT32_MAX. */
+uint32_t oti_own_global(ot_state* rt, uint32_t space, const char* name, size_t length);
 uint32_t oti_lookup_global(ot_state* rt, const char* name, size_t length);
 uint32_t oti_resolve_global(ot_state* rt, const char* name, size_t length);
 uint32_t oti_namespace(ot_state* rt, const char* name, size_t length);
-bool oti_require(ot_state* rt, const oti_ast* specs);
 void oti_modules_destroy(ot_state* rt);
 /* Host procedures from ot_define_natives. */
 ot_value oti_native_call(ot_state* rt, ot_value native, size_t first, size_t count);
@@ -884,17 +887,13 @@ ot_value oti_intern_join(ot_state* rt, uint32_t kind, const oti_span* parts, siz
 ot_value oti_float(ot_state* rt, double number);
 ot_value oti_evaluator(ot_state* rt, uint32_t space);
 ot_value oti_eval_value(ot_state* rt, ot_value value);
-/* Dev evaluation preparation: 0=value, 1=thunk, 2=expanded begin,
- * 3=thunk whose result is discarded (defonce). */
-ot_value oti_prepare_value(ot_state* rt, ot_value value, int* prepared);
-oti_ast* oti_syntax_value(ot_state* rt, ot_value value, oti_arena* arena);
-/* The same, with offset for lists that carry none (reader.c). */
-oti_ast* oti_syntax_value_at(ot_state* rt, ot_value value, oti_arena* arena, size_t offset);
 ot_value oti_read_string(ot_state* rt, ot_value string);
 /* A form as data. With locate, lists carry their source offsets, as the
  * expander sees them. */
 ot_value oti_ast_datum(ot_state* rt, const oti_ast* form, bool locate);
-oti_ast* oti_expand_form(ot_state* rt, const oti_ast* form, oti_arena* arena);
+/* Expand a form, and compile an expanded one to a thunk. */
+ot_value oti_expand_form(ot_state* rt, ot_value form);
+ot_value oti_compile_form(ot_state* rt, ot_value form);
 bool oti_drive(ot_state* rt, size_t stop_frames);
 bool oti_invoke(ot_state* rt, size_t argc, ot_value* result);
 bool oti_apply(ot_state* rt, size_t call, size_t argc, bool tail);
@@ -1086,10 +1085,10 @@ bool oti_load_boot(ot_state* rt, const char* path);
 bool oti_load_fasl(ot_state* rt, const char* path);
 bool oti_boot_module(ot_state* rt, const char* name, bool* found);
 void oti_boot_destroy(ot_state* rt);
-/* Evaluate a form read at top level, as from a file (runtime.c). */
-bool oti_evaluate_form(ot_state* rt, const oti_ast* form, ot_value* result);
-/* Load a module by namespace, as require does without options. */
-bool oti_load_module(ot_state* rt, uint32_t space);
+/* Evaluate a form as at top level (runtime.c). */
+ot_value oti_evaluate_form(ot_state* rt, ot_value form);
+/* Load a module, unless it is loaded and reload is false. */
+bool oti_load_module(ot_state* rt, uint32_t space, bool reload);
 void oti_foreign_collect(ot_state* rt);
 /* Drop dead foreign objects and follow moved ones; the heap calls this during
  * every collection, through its weak hook. */
@@ -1546,10 +1545,10 @@ static inline ot_value oti_cdr(ot_value pair) { return oti_as_pair(pair)->cdr; }
 
 /* Builtin tables, one per module. */
 extern const oti_builtin_def oti_bytes_builtins[], oti_class_builtins[], oti_collection_builtins[],
-    oti_condition_builtins[], oti_dev_builtins[], oti_filesystem_builtins[], oti_foreign_builtins[],
-    oti_codegen_builtins[], oti_param_builtins[], oti_thread_builtins[], oti_instance_builtins[],
-    oti_numeric_builtins[], oti_port_builtins[], oti_process_builtins[], oti_record_builtins[],
-    oti_reflection_builtins[], oti_restart_builtins[], oti_string_builtins[],
+    oti_condition_builtins[], oti_module_builtins[], oti_dev_builtins[], oti_filesystem_builtins[],
+    oti_foreign_builtins[], oti_codegen_builtins[], oti_param_builtins[], oti_thread_builtins[],
+    oti_instance_builtins[], oti_numeric_builtins[], oti_port_builtins[], oti_process_builtins[],
+    oti_record_builtins[], oti_reflection_builtins[], oti_restart_builtins[], oti_string_builtins[],
     oti_support_builtins[], oti_table_builtins[], oti_time_builtins[];
 
 /* Plain helpers other modules use in place of calling a builtin. */

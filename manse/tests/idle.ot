@@ -1,0 +1,50 @@
+;; Manse's hooks run on every pass of the UI loop. With quiet terminals open
+;; they allocate nothing.
+(require manse.workspace :as workspace)
+(require manse.apps.terminal :as terminal)
+(require manse.session :as sessions)
+(require otium.memory :as memory)
+(require otium.thread :as thread)
+(require otium.ui :as ui)
+(require otium.test :refer (check report))
+
+(def PASSES 1000)
+
+(def (cat id)
+  (terminal/open! id (sessions/pty-backend "/bin/cat" '("cat"))))
+
+(def first-id (workspace/add-app! "One" (cat 1)))
+
+(def second-id (workspace/add-app! "Two" (cat 2)))
+
+(def tree (ui/root))
+
+(ui/reconcile! tree (workspace/view tree))
+
+(def window {:tree tree})
+
+(def (pass!)
+  (workspace/step! window)
+  (workspace/after-frame! window))
+
+(def (allocated-by thunk)
+  (let ((start (memory/allocated)))
+    (thunk)
+    (- (memory/allocated) start)))
+
+(unwind-protect
+  (begin
+    (dotimes (i 50)
+      (pass!)
+      (thread/sleep 0.002))
+    (put! window :dirty? #f)
+    (check "bytes allocated over 1000 idle passes"
+           0
+           (allocated-by (fn ()
+                           (dotimes (i PASSES)
+                             (pass!)))))
+    (check "idle passes ask for no frame" #f (window :dirty?)))
+  (ui/dispose! tree)
+  (workspace/close-app! first-id)
+  (workspace/close-app! second-id))
+(report "manse idle")

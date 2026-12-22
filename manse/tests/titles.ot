@@ -9,7 +9,7 @@
   (pending :init "")
   (closed? :init #f))
 
-(defmethod (backend/pump! (b TitleBackend) term _deadline)
+(defmethod (backend/pump! (b TitleBackend) term _budget)
   (unless (equal? (b :pending) "")
     (g/write! term (b :pending))
     (set! (b :pending) "")

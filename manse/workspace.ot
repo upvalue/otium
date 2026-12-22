@@ -249,33 +249,50 @@
 
 ;; The frame hook: pass PTY output to the terminal, then update its render state.
 
+(def (script)
+  "What MANSE_TYPE, MANSE_TYPE_2, MANSE_KEYS and MANSE_FRAMES ask scripted! to do, or nil."
+  (let ((type (process/getenv "MANSE_TYPE"))
+        (type-2 (process/getenv "MANSE_TYPE_2"))
+        (keys (process/getenv "MANSE_KEYS"))
+        (frames (string->number (or (process/getenv "MANSE_FRAMES") "0"))))
+    (when (or type type-2 keys (and frames (> frames 0)))
+      {:type type :type-2 type-2 :keys keys :frames (or frames 0)})))
+
 (def (scripted! window)
   "MANSE_TYPE and MANSE_TYPE_2 type into separate shells at loop iteration 30.
-MANSE_KEYS runs actions by key name, separated by spaces, at iteration 40."
-  (let ((frame (get window :tick 0))
-        (frames (string->number (or (process/getenv "MANSE_FRAMES") "0"))))
-    (put! window :tick (+ frame 1))
-    (when (= frame 30)
-      (for-each (fn (session)
-                  (let ((text (process/getenv (if (= (session :id) 1)
-                                                  "MANSE_TYPE"
-                                                  "MANSE_TYPE_2"))))
-                    (when (and text (not (session :exit))) (sessions/send! session (string->utf8 text)))))
-                (terminal-sessions)))
-    (when (and (= frame 40) (process/getenv "MANSE_KEYS"))
-      (for-each (fn (name) (let ((action (get (keymap) name))) (when action (action! action))))
-                (string-split (process/getenv "MANSE_KEYS") " ")))
-    (when (and frames (> frames 0))
-      (when (= frame (- frames 1)) (ui/capture! window (or (process/getenv "MANSE_CAPTURE") "/tmp/manse.png")))
-      (when (>= frame frames) (put! workspace :quit? #t)))))
+MANSE_KEYS runs actions by key name, separated by spaces, at iteration 40.
+MANSE_FRAMES captures the window and quits after that many iterations.
+Does nothing when none were set at startup. UI tests replace this function."
+  (let ((script (workspace :script)))
+    (when script
+      (let ((frame (get window :tick 0))
+            (frames (script :frames)))
+        (put! window :tick (+ frame 1))
+        (when (= frame 30)
+          (for-each (fn (session)
+                      (let ((text (script (if (= (session :id) 1)
+                                              :type
+                                              :type-2))))
+                        (when (and text (not (session :exit))) (sessions/send! session (string->utf8 text)))))
+                    (terminal-sessions)))
+        (when (and (= frame 40) (script :keys))
+          (for-each (fn (name) (let ((action (get (keymap) name))) (when action (action! action))))
+                    (string-split (script :keys) " ")))
+        (when (> frames 0)
+          (when (= frame (- frames 1)) (ui/capture! window (or (process/getenv "MANSE_CAPTURE") "/tmp/manse.png")))
+          (when (>= frame frames) (put! workspace :quit? #t)))))))
 
+;; Runs on every pass of the UI loop, so it mustn't allocate while nothing
+;; happens; manse/tests/idle.ot checks that.
 (def (step! window)
   (pty/reap!)
   (scripted! window)
-  (for-each (fn (entry)
-              (when (apps/step! (entry :app)) (ui/invalidate! window))
-              (when (apps/finished? (entry :app)) (close-app! (entry :id))))
-            (copy ((workspace :apps) :entries)))
+  ;; Closing an app replaces :entries, so this array stays whole.
+  (let ((entries ((workspace :apps) :entries)))
+    (dotimes (i (length entries))
+      (let ((entry (get entries i)))
+        (when (apps/step! (entry :app)) (ui/invalidate! window))
+        (when (apps/finished? (entry :app)) (close-app! (entry :id))))))
   ;; System info counts seconds, so redraw it when the uptime ticks over.
   (when (eq? (workspace :popup) :sysinfo)
     (let ((uptime (sysinfo/uptime)))
@@ -680,6 +697,7 @@ the other popup's key switches to that one. The palette sits near the top."
       (put! workspace :groups (groups/new))
       (activate! ((workspace :groups) :active))
       (put! workspace :shell shell)
+      (put! workspace :script (script))
       (unwind-protect
         (begin
           (dotimes (i (settings/options :terminals))

@@ -100,6 +100,7 @@ resize a PTY whose far end was never opened."
         (check! "unlockpt" (%unlockpt (pty :fd)))
         (put! pty :tty (%ptsname (pty :fd)))
         (put! pty :output (ffi/alloc 'pointer 1))
+        (put! pty :wait (ffi/alloc 'i32 1))
         (let ((reader (%reader-start (pty :fd))))
           (when (ffi/null-pointer? reader) (error "pty: reader failed to start"))
           (put! pty :reader reader))
@@ -119,9 +120,7 @@ resize a PTY whose far end was never opened."
   "Start path (absolute) with args, argv[0] included, on a new PTY of the given size."
   (let ((pty (open cols rows)))
     (unwind-protect
-      (with-strings args
-                    (fn (argv)
-                      (put! pty :pid (check! "spawn" (%spawn path argv (%environ) (pty :tty))))))
+      (with-strings args (fn (argv) (put! pty :pid (check! "spawn" (%spawn path argv (%environ) (pty :tty))))))
       (release! pty)
       (unless (pty :pid) (close! pty)))
     pty))
@@ -169,30 +168,33 @@ output-data is its address until consume!."
 
 (defonce pending-pids [])
 
-(def- (wait-status pid)
-  (let ((s (ffi/alloc 'i32 1)))
-    (defer
-      (let ((r (%waitpid pid s WNOHANG)))
-        (cond
-          ((= r 0) nil)
-          ((= r -10) :unavailable)
-          ((< r 0) (check! "waitpid" r))
-          (else (let ((raw (ffi/ref s 'i32 0)))
-                  (if (= 0 (bitwise-and raw 127))
-                      {:exit (bitwise-and (bitwise-arithmetic-shift raw -8) 255)}
-                      {:signal (bitwise-and raw 127)})))))
-      (ffi/free! s))))
+(def- (wait-status pid s)
+  "How pid ended, nil while it runs, or :unavailable. s has room for an i32."
+  (let ((r (%waitpid pid s WNOHANG)))
+    (cond
+      ((= r 0) nil)
+      ((= r -10) :unavailable)
+      ((< r 0) (check! "waitpid" r))
+      (else (let ((raw (ffi/ref s 'i32 0)))
+              (if (= 0 (bitwise-and raw 127))
+                  {:exit (bitwise-and (bitwise-arithmetic-shift raw -8) 255)}
+                  {:signal (bitwise-and raw 127)}))))))
 
 (def (reap!)
   "Poll children of closed PTYs without blocking the UI."
-  (set! pending-pids (filter (fn (pid) (not (wait-status pid))) pending-pids)))
+  (unless (empty? pending-pids)
+    (let ((s (ffi/alloc 'i32 1)))
+      (defer
+        (set! pending-pids (filter (fn (pid) (not (wait-status pid s))) pending-pids))
+        (ffi/free! s)))))
 
 (def (status pty)
   "nil while the far end runs, then {:exit code} or {:signal number}. A program
 on a thread records its own."
   (or (pty :status)
-      (when (pty :pid)
-        (let ((result (wait-status (pty :pid))))
+      ;; The UI loop asks on every pass, so :wait is kept rather than allocated.
+      (when (and (pty :pid) (pty :wait))
+        (let ((result (wait-status (pty :pid) (pty :wait))))
           (when result (put! pty :reaped? #t))
           (unless (eq? result :unavailable)
             (when result (put! pty :status result))
@@ -208,6 +210,9 @@ stops a program there."
     (release! pty)
     (%close (pty :fd))
     (when (pty :output) (ffi/free! (pty :output)))
+    (when (pty :wait)
+      (ffi/free! (pty :wait))
+      (put! pty :wait nil))
     (when (pty :on-close) ((pty :on-close)))
     (when (and (pty :pid) (not (pty :reaped?))) (push! pending-pids (pty :pid)))
     (reap!)))

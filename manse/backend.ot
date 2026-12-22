@@ -10,7 +10,10 @@
 
 (defgeneric (resize! backend cols rows))
 
-(defgeneric (pump! backend term deadline))
+;; Pass waiting output to term, for about budget seconds. Returns whether there
+;; was any, or :eof. It runs on every pass of the UI loop, so finding nothing
+;; mustn't allocate.
+(defgeneric (pump! backend term budget))
 
 (defgeneric (status backend))
 

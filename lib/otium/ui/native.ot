@@ -124,8 +124,15 @@ earlier face IDs in fallbacks. Returns a face ID."
         (for-each (fn (i) (ffi/set! ids 'i32 i (list-ref fallbacks i))) (range (length fallbacks)))
         (let ((face (%font-face path
                                 index
-                                (bitwise-ior (if bold? 1 0) (if italic? 2 0))
-                                (if hinting (HINTING hinting) -1)
+                                (bitwise-ior (if bold?
+                                                 1
+                                                 0)
+                                             (if italic?
+                                                 2
+                                                 0))
+                                (if hinting
+                                    (HINTING hinting)
+                                    -1)
                                 ids
                                 (length fallbacks))))
           (when (< face 0) (error (text-error)))
@@ -166,7 +173,10 @@ earlier face IDs in fallbacks. Returns a face ID."
 (def (node-overlay p overlay?)
   "Take the node out of its parent's flow and cover the parent, or put it back."
   (let ((yoga (ffi/ref p 'pointer 0)))
-    (yg-position-type yoga (if overlay? YG_ABSOLUTE YG_RELATIVE))
+    (yg-position-type yoga
+                      (if overlay?
+                          YG_ABSOLUTE
+                          YG_RELATIVE))
     ;; Left, top, right and bottom. Zero offsets leave a relative node in place.
     (dotimes (edge 4)
       (yg-position yoga edge 0.0))))
@@ -198,7 +208,7 @@ earlier face IDs in fallbacks. Returns a face ID."
 (def (poll-event renderer)
   "Return a copied event table, or nil when the queue is empty."
   (let ((name (poll-event-kind renderer)))
-    (unless (equal? name "")
+    (unless (ffi/null-pointer? name)
       (let ((kind (keyword name)))
         (case kind
           ((:quit :focus-lost :expose :pointer-leave) {:kind kind})

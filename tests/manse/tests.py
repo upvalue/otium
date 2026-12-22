@@ -7,7 +7,7 @@ for name in ('titles', 'workspaces', 'workspace-sidebar', 'inspector', 'apps', '
              'settings', 'fit', 'theme', 'pty-write',
              'pty-reap', 'construct-cleanup', 'pty-construct-cleanup',
              'ghostty-cleanup', 'grapheme-capacity', 'ghostty', 'keyboard',
-             'paint-cells', 'pty', 'wheel', 'workspace'):
+             'paint-cells', 'pty', 'wheel', 'workspace', 'idle'):
     case('manse ' + name, 'manse/tests/' + name + '.ot', paths=['.'], needs=['ffi'])
 for name in ('paint-rows', 'text-render'):
     case('manse ' + name, 'manse/tests/' + name + '.ot', paths=['.'], needs=['ffi', 'ui'])

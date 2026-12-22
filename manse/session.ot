@@ -29,21 +29,26 @@
 (defmethod (backend/resize! (b PtyBackend) cols rows)
   (pty/resize! (b :pty) cols rows))
 
-(defmethod (backend/pump! (b PtyBackend) term deadline)
+(defmethod (backend/pump! (b PtyBackend) term budget)
   (let ((p (b :pty)))
-    (let loop ((changed? #f))
+    ;; The deadline is nil until there is output to time.
+    (let loop ((deadline nil))
       (let ((n (pty/output p)))
         (cond
           ((not n) :eof)
-          ((= n 0) changed?)
-          (else (g/write-bytes! term (pty/output-data p) n)
-                (pty/consume! p)
-                ;; Over budget, paint now and come straight back for the rest.
-                (if (< (time/seconds) deadline)
-                    (loop #t)
-                    (begin
-                      (pty/wake! p)
-                      #t))))))))
+          ((= n 0)
+           (if deadline
+               #t
+               #f))
+          (else (let ((deadline (or deadline (+ (time/seconds) budget))))
+                  (g/write-bytes! term (pty/output-data p) n)
+                  (pty/consume! p)
+                  ;; Over budget, paint now and come straight back for the rest.
+                  (if (< (time/seconds) deadline)
+                      (loop deadline)
+                      (begin
+                        (pty/wake! p)
+                        #t)))))))))
 
 (defmethod (backend/status (b PtyBackend))
   (pty/status (b :pty)))
@@ -79,7 +84,7 @@
     (let ((term (session :term))
           (changed? #f))
       (unless (session :eof?)
-        (let ((result (backend/pump! (session :backend) term (+ (time/seconds) parse-budget))))
+        (let ((result (backend/pump! (session :backend) term parse-budget)))
           (when (eq? result :eof) (put! session :eof? #t))
           (when result (set! changed? #t))))
       (when changed?

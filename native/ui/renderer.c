@@ -120,7 +120,8 @@ static bool renderer_event(Renderer* r, SDL_Event* event) {
 }
 
 // Drain SDL events for this renderer. Payload accessors remain valid until the
-// next poll; the Otium adapter copies them into a managed event table.
+// next poll; the Otium adapter copies them into a managed event table. NULL when
+// the queue is empty, which costs the caller no string.
 const char* otui_poll_event(Renderer* r) {
   SDL_Event event;
   Uint32 window_id = SDL_GetWindowID(r->window);
@@ -184,7 +185,7 @@ const char* otui_poll_event(Renderer* r) {
       return event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? "pointer-down" : "pointer-up";
     }
   }
-  return "";
+  return NULL;
 }
 
 int otui_event_width(Renderer* r) { return r->event_width; }

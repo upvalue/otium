@@ -19,6 +19,11 @@ UNAVAILABLE = ('The video driver did not add any displays', 'No available video 
                'No supported SDL_GPU backend found', 'No available GPU device')
 
 
+@test('ui idle', suite='gpu', needs=['ui'], parallel=False)
+def idle(t):
+    t.expect(t.otium('tests/ui/idle.ot'), contains=['ui idle: 2 checks passed'])
+
+
 @test('ui reuse')
 def reuse(t):
     result = t.otium('tests/ui/reuse.ot')

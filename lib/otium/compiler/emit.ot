@@ -392,6 +392,9 @@
     (unless tail (save-live! e i))
     ;; An unknown callee's entry: its code word if it is a closure, else the
     ;; stub for everything else.
+    (when (eq? kind :closure)
+      (mov! e [:reg scratch] (location fc callee))
+      (mov! e [:slot (fc-target fc)] [:mem scratch 16]))
     (when (eq? kind :value)
       (let ((other (fresh-label! e))
             (target [:slot (fc-target fc)]))
@@ -416,15 +419,15 @@
       (set! moves
             (list [[:reg 0] [:imm (length args)]]
                   [[:reg 1]
-                   (if (eq? kind :value)
-                       (location fc callee)
-                       [:cell callee 0])]))
+                   (if (eq? kind :cell)
+                       [:cell callee 0]
+                       (location fc callee))]))
       (dotimes (k (min 5 (length args)))
         (set! moves (cons [[:reg (+ 2 k)] (physical e (get args k))] moves)))
       (parallel-move! e moves))
-    (let ((src (if (eq? kind :value)
-                   [:slot (fc-target fc)]
-                   [:cell callee 1])))
+    (let ((src (if (eq? kind :cell)
+                   [:cell callee 1]
+                   [:slot (fc-target fc)])))
       (if tail
           (op! e ns-call 1 src 0)
           (begin

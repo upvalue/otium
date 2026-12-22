@@ -958,13 +958,21 @@
 
 ;; --- Calls ------------------------------------------------------------------------
 
+;; Whether node is this function's own name, so surely a closure.
+(def (self-ref? fc node)
+  (and (eq? (get node 0) :lref) (eq? (get node 2) (cv/fn-self (fc-info fc)))))
+
 ;; Arguments are evaluated left to right; a global callee is read after them.
 (def (call fc node dst tail)
   (let ((offset (node-offset node)))
     (case (get node 0)
       ((:call)
        (let ((f (in-vreg fc (value fc (get node 2)))))
-         (let ((args (arguments fc (get node 3)))) (emit! fc [:call :value f args dst tail (fc-handlers fc) offset]))))
+         (let ((args (arguments fc (get node 3)))
+               (kind (if (self-ref? fc (get node 2))
+                         :closure
+                         :value)))
+           (emit! fc [:call kind f args dst tail (fc-handlers fc) offset]))))
       (else (when (get node 5) (global-ref fc (get node 2) offset))
             (let ((args (arguments fc (get node 3))))
               (emit! fc

@@ -119,7 +119,7 @@
       ((:fop2) (operand-uses (get ins 2) out) (operand-uses (get ins 3) out) (operand-uses (get ins 4) out))
       ((:fcmpj) (operand-uses (get ins 2) out) (operand-uses (get ins 3) out))
       ((:call)
-       (when (eq? (get ins 1) :value) (operand-uses (get ins 2) out))
+       (unless (eq? (get ins 1) :cell) (operand-uses (get ins 2) out))
        (for ((a :in (get ins 3)))
          (operand-uses a out)))
       ((:ccall)

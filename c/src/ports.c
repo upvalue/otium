@@ -44,11 +44,11 @@ static inline oti_port_obj* port_object(ot_value p) { return OTI_CAST(oti_port_o
 /* Whether a port call may park; without threads, no call into them. */
 static inline bool can_wait(ot_state* rt) { return rt->threads && oti_thread_can_wait(rt); }
 
-void oti_port_repr(FILE* out, ot_value p) {
+void oti_port_repr(oti_out* out, ot_value p) {
   if (port_object(p)->kind == 3 || port_object(p)->kind == 4) {
-    fputs("#<port ", out);
-    ot_write(NULL, out, port_object(p)->name);
-    fprintf(out, " %s>", port_object(p)->input ? "input" : "output");
+    oti_puts(out, "#<port ");
+    oti_print(NULL, out, port_object(p)->name, true);
+    oti_putf(out, " %s>", port_object(p)->input ? "input" : "output");
     return;
   }
   const char* name = port_object(p)->kind == 0     ? "\"string\""
@@ -56,7 +56,7 @@ void oti_port_repr(FILE* out, ot_value p) {
                      : port_object(p)->handle == 0 ? "stdin"
                      : port_object(p)->handle == 1 ? "stdout"
                                                    : "stderr";
-  fprintf(out, "#<port %s %s>", name, port_object(p)->input ? "input" : "output");
+  oti_putf(out, "#<port %s %s>", name, port_object(p)->input ? "input" : "output");
 }
 
 #ifndef OTIUM_FREESTANDING
@@ -225,10 +225,7 @@ static void unregister_port(ot_state* rt, ot_value p) {
 }
 
 static bool callable(ot_value v) {
-  return (v & 255) == TAG_BUILTIN || oti_kind(v, K_CLOSURE) || oti_kind(v, K_GENERIC) ||
-         oti_kind(v, K_NEXT) || oti_kind(v, K_INSTANCE) || oti_kind(v, K_RECORD) ||
-         oti_kind(v, K_MACRO) || oti_kind(v, K_PARAM) || oti_kind(v, K_FOREIGN_FUNCTION) ||
-         oti_kind(v, K_NATIVE) || oti_collection(v);
+  return oti_procedure(v) || oti_primitive_value(v) || oti_kind(v, K_MACRO);
 }
 
 /* The caller roots *port, and function is one of its callbacks. Never retain
@@ -821,25 +818,20 @@ BUILTIN(port_print) {
   count--;
   if (rt->threads) oti_thread_io_retry(rt);
   if (!check(rt, self->name, p, false)) return 0;
-  char* bytes = NULL;
-  size_t length = 0;
-  FILE* stream = open_memstream(&bytes, &length);
-  if (!stream) return oti_fail(rt, "out of host memory");
+  oti_out out = {0};
   for (size_t i = 0; i < count; i++) {
-    if (i) fputc(' ', stream);
-    if (self->op == WRITE) ot_write(rt, stream, rt->stack[first + i]);
-    else ot_print(rt, stream, rt->stack[first + i]);
+    if (i) oti_puts(&out, " ");
+    oti_print(rt, &out, rt->stack[first + i], self->op == WRITE);
   }
-  if (self->op == DISPLAY_LINE) fputc('\n', stream);
-  bool ok = !ferror(stream);
-  if (fclose(stream)) ok = false;
+  if (self->op == DISPLAY_LINE) oti_puts(&out, "\n");
+  bool ok = !out.failed;
   oti_roots root;
   oti_roots_push(&rt->heap, &root, &p, 1);
-  if (ok) ok = append(rt, self->name, &p, bytes, length);
+  if (ok) ok = append(rt, self->name, &p, out.bytes, out.length);
   else oti_error(rt, "cannot format port output");
   if (ok || !oti_thread_parked(rt)) write_unlock(rt, p, !ok);
   oti_roots_pop(&rt->heap, &root);
-  free(bytes);
+  free(out.bytes);
   return !ok && oti_thread_parked(rt) ? OTI_PARKED : ok ? OT_NIL : 0;
 }
 

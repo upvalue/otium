@@ -3,29 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static ot_value symbol(ot_state* rt, ot_value v) {
-  if (oti_kind(v, K_SYMBOL)) return v;
-  if (!oti_kind(v, K_KEYWORD) && !oti_kind(v, K_STRING))
-    return oti_fail(rt, "condition type must be a name");
-  size_t n;
-  const char* s = oti_text_bytes(v, &n);
-  if (oti_kind(v, K_KEYWORD)) {
-    s++;
-    n--;
-  }
-  return oti_intern(rt, K_SYMBOL, s, n);
-}
-
-static ot_value field(ot_state* rt, ot_value table, const char* name) {
-  if (!oti_kind(table, K_TABLE)) return OT_NIL;
-  oti_roots root;
-  oti_roots_push(&rt->heap, &root, &table, 1);
-  ot_value k = oti_name(rt, K_KEYWORD, name);
-  ot_value result = k ? oti_table_get(rt, table, k, OT_NIL) : 0;
-  oti_roots_pop(&rt->heap, &root);
-  return result;
-}
-
 #include "diagnostic-catalog.inc"
 
 const char* oti_diagnostic_message(const char* code) {
@@ -44,90 +21,39 @@ static const char* diagnostic_type(const char* code) {
 
 static ot_value message_condition(ot_state* rt, ot_value message, size_t first, size_t count,
                                   const char* code) {
-  ot_value values[] = {message, OT_NIL, OT_NIL, OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, values, 5);
-  values[1] = oti_table_new(rt);
-  const char* type = diagnostic_type(code);
-  values[2] = oti_intern(rt, K_SYMBOL, type, strlen(type));
-  bool registered = values[2] != 0;
-  if (registered && strcmp(type, "error")) {
-    if (rt->condition_types == OT_NIL) {
-      ot_value registry = oti_table_new(rt);
-      registered = registry != 0;
-      if (registered) rt->condition_types = registry;
-    }
-    if (registered && oti_table_get(rt, rt->condition_types, values[2], V_UNBOUND) == V_UNBOUND) {
-      values[4] = oti_intern(rt, K_SYMBOL, "error", 5);
-      registered = values[4] && oti_table_set(rt, rt->condition_types, values[2], values[4]);
-    }
-  }
-  ot_value k = oti_name(rt, K_KEYWORD, ":type");
-  bool ok = registered && values[1] && values[2] && k && oti_table_set(rt, values[1], k, values[2]);
-  if (ok) {
-    k = oti_name(rt, K_KEYWORD, ":message");
-    ok = k && oti_table_set(rt, values[1], k, values[0]);
-  }
-  if (ok && code) {
-    values[4] = oti_text(rt, K_STRING, code, strlen(code));
-    k = oti_name(rt, K_KEYWORD, ":code");
-    ok = values[4] && k && oti_table_set(rt, values[1], k, values[4]);
-  }
-  if (ok && count) {
-    values[3] = oti_array_from(rt, first, count);
-    k = oti_name(rt, K_KEYWORD, ":data");
-    ok = values[3] && k && oti_table_set(rt, values[1], k, values[3]);
-  }
-  ot_value result = ok ? values[1] : 0;
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
+  size_t base = rt->sp, table = base + 1;
+  oti_push(rt, message);
+  oti_push(rt, oti_table_new(rt));
+  bool ok = oti_push(rt, oti_name(rt, K_SYMBOL, diagnostic_type(code))) &&
+            oti_pop_field(rt, table, ":type") && oti_push(rt, rt->stack[base]) &&
+            oti_pop_field(rt, table, ":message") &&
+            (!code || (oti_push(rt, oti_string(rt, code)) && oti_pop_field(rt, table, ":code"))) &&
+            (!count ||
+             (oti_push(rt, oti_array_from(rt, first, count)) && oti_pop_field(rt, table, ":data")));
+  rt->sp = base;
+  return ok ? rt->stack[table] : 0;
 }
 
 ot_value oti_condition_of(ot_state* rt, const oti_error_record* e) {
-  const char* message = e->set ? e->message : "";
-  ot_value live[] = {oti_text(rt, K_STRING, message, strlen(message)), OT_NIL, OT_NIL};
-  if (!live[0]) return 0;
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 3);
-  live[0] = message_condition(rt, live[0], 0, 0, e->code[0] ? e->code : NULL);
-  bool ok = live[0] != 0;
-  if (ok && e->who) {
-    live[1] = oti_text(rt, K_STRING, e->who, strlen(e->who));
-    ot_value k = live[1] ? oti_name(rt, K_KEYWORD, ":who") : 0;
-    ok = k && oti_table_set(rt, live[0], k, live[1]);
-  }
-  const char* names[] = {":name", ":label"};
-  const char* texts[] = {e->name, e->label};
-  for (size_t i = 0; ok && i < 2; i++)
-    if (texts[i]) {
-      live[1] = oti_text(rt, K_STRING, texts[i], strlen(texts[i]));
-      ot_value k = live[1] ? oti_name(rt, K_KEYWORD, names[i]) : 0;
-      ok = k && oti_table_set(rt, live[0], k, live[1]);
-    }
-  if (ok && e->has_value) {
-    ot_value k = oti_name(rt, K_KEYWORD, ":value");
-    ok = k && oti_table_set(rt, live[0], k, e->slots[OTI_ERROR_VALUE]);
-  }
+  size_t table = rt->sp;
+  ot_value message = oti_string(rt, e->set ? e->message : "");
+  bool ok =
+      message && oti_push(rt, message_condition(rt, message, 0, 0, e->code[0] ? e->code : NULL));
+  const char* keys[] = {":who", ":name", ":label"};
+  const char* texts[] = {e->who, e->name, e->label};
+  for (size_t i = 0; ok && i < 3; i++)
+    if (texts[i]) ok = oti_push(rt, oti_string(rt, texts[i])) && oti_pop_field(rt, table, keys[i]);
+  if (ok && e->has_value)
+    ok = oti_push(rt, e->slots[OTI_ERROR_VALUE]) && oti_pop_field(rt, table, ":value");
   if (ok && e->tag) {
-    /* :data is the tag symbol and the saved values, gathered on the stack. */
-    size_t base = rt->sp, n = 1 + e->data_count;
-    live[1] = n <= rt->stack_limit - base && oti_stack(rt, base + n)
-                  ? oti_intern(rt, K_SYMBOL, e->tag, strlen(e->tag))
-                  : 0;
-    ok = live[1] != 0;
-    if (ok) {
-      rt->stack[base] = live[1];
-      for (size_t i = 0; i < e->data_count; i++) rt->stack[base + 1 + i] = e->slots[i];
-      rt->sp = base + n;
-      live[1] = oti_array_from(rt, base, n);
-      rt->sp = base;
-      ot_value k = live[1] ? oti_name(rt, K_KEYWORD, ":data") : 0;
-      ok = k && oti_table_set(rt, live[0], k, live[1]);
-    }
+    /* :data is the tag symbol and the saved values. */
+    size_t data = rt->sp;
+    oti_push(rt, oti_name(rt, K_SYMBOL, e->tag));
+    for (size_t i = 0; i < e->data_count; i++) oti_push(rt, e->slots[i]);
+    ok = oti_push(rt, oti_pop_array(rt, data)) && oti_pop_field(rt, table, ":data");
   }
-  ot_value result = ok ? live[0] : 0;
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
+  rt->sp = table;
+  return ok ? rt->stack[table] : 0;
 }
 
 ot_value oti_error_condition(ot_state* rt) {
@@ -156,64 +82,6 @@ EXPORT_BUILTIN(oti_raise) {
   return oti_fail(rt, "uncaught condition");
 }
 
-BUILTIN(condition_define) {
-  ot_value values[] = {OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, values, 2);
-  ot_value result = 0;
-  values[0] = symbol(rt, rt->stack[first]);
-  values[1] = rt->stack[first + 1] == OT_NIL ? OT_NIL : symbol(rt, rt->stack[first + 1]);
-  if (!values[0] || !values[1]) goto done;
-  if (rt->condition_types == OT_NIL) {
-    rt->condition_types = oti_table_new(rt);
-    if (!rt->condition_types) {
-      rt->condition_types = OT_NIL;
-      goto done;
-    }
-  }
-  ot_value cursor = values[1];
-  while (cursor != OT_NIL) {
-    if (cursor == values[0]) {
-      oti_fail(rt, "condition hierarchy cycle");
-      goto done;
-    }
-    cursor = oti_table_get(rt, rt->condition_types, cursor, OT_NIL);
-  }
-  if (oti_table_set(rt, rt->condition_types, values[0], values[1])) result = values[0];
-done:
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
-}
-
-BUILTIN(condition_of_type_p) {
-  ot_value values[] = {OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, values, 2);
-  ot_value result = 0;
-  values[0] = field(rt, rt->stack[first], ":type");
-  if (!values[0]) goto done;
-  /* A condition may name its type with a keyword or string, as
-   * define-condition accepts. */
-  if (oti_kind(values[0], K_KEYWORD) || oti_kind(values[0], K_STRING)) {
-    values[0] = symbol(rt, values[0]);
-    if (!values[0]) goto done;
-  }
-  values[1] = symbol(rt, rt->stack[first + 1]);
-  if (!values[1]) goto done;
-  result = OT_FALSE;
-  while (values[0] != OT_NIL) {
-    if (values[0] == values[1]) {
-      result = OT_TRUE;
-      break;
-    }
-    if (rt->condition_types == OT_NIL) break;
-    values[0] = oti_table_get(rt, rt->condition_types, values[0], OT_NIL);
-  }
-done:
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
-}
-
 /* What handler-bind compiles to, with predicates and handlers alternating. */
 BUILTIN(handlers_bind) {
   if (count % 2) return oti_fail(rt, "invalid handler bindings");
@@ -231,8 +99,6 @@ BUILTIN(handlers_unbind) {
 const oti_builtin_def oti_condition_builtins[] = {
     {"%bind-handlers", 0, ANY, handlers_bind},
     {"%unbind-handlers", 1, 1, handlers_unbind},
-    {"define-condition", 2, 2, condition_define},
-    {"condition-of-type?", 2, 2, condition_of_type_p},
     {0},
 };
 

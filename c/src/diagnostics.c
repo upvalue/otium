@@ -145,16 +145,9 @@ bool oti_arity_error(ot_state* rt, const oti_function* fn, size_t argc) {
 
 /* The printed form of value, owned, or NULL. */
 static char* written(ot_state* rt, ot_value value) {
-  char* text = NULL;
-  size_t length = 0;
-  FILE* stream = open_memstream(&text, &length);
-  if (!stream) return NULL;
-  ot_write(rt, stream, value);
-  if (fclose(stream)) {
-    free(text);
-    return NULL;
-  }
-  return text;
+  oti_out out = {0};
+  oti_print(rt, &out, value, true);
+  return oti_out_text(&out);
 }
 
 bool oti_callable_error(ot_state* rt, ot_value value) {

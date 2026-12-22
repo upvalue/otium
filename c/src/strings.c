@@ -92,22 +92,12 @@ ot_value oti_string_get(ot_value string, ot_value key, ot_value fallback) {
   return ((ot_value)cp << 8) | TAG_CHAR;
 }
 
-static char* display(ot_state* rt, size_t first, size_t count, size_t* length) {
-  char* bytes = NULL;
-  FILE* stream = open_memstream(&bytes, length);
-  if (!stream) {
-    oti_fail(rt, "cannot allocate display buffer");
-    return NULL;
-  }
-  for (size_t i = 0; i < count; i++) ot_print(rt, stream, rt->stack[first + i]);
-  bool ok = !ferror(stream);
-  if (fclose(stream)) ok = false;
-  if (!ok) {
-    free(bytes);
-    oti_fail(rt, "cannot format value");
-    return NULL;
-  }
-  return bytes;
+/* The arguments as display shows them, one after another. */
+static bool display(ot_state* rt, oti_out* out, size_t first, size_t count) {
+  for (size_t i = 0; i < count; i++) oti_print(rt, out, rt->stack[first + i], false);
+  if (!out->failed) return true;
+  free(out->bytes);
+  return oti_error(rt, "out of host memory");
 }
 
 static bool append_buffer(ot_state* rt, ot_value* buffer, const char* bytes, size_t n) {
@@ -141,33 +131,30 @@ static bool append_buffer(ot_state* rt, ot_value* buffer, const char* bytes, siz
 }
 
 BUILTIN(string_str) {
-  size_t n;
-  char* bytes = display(rt, first, count, &n);
-  if (!bytes) return 0;
-  ot_value result = oti_text(rt, K_STRING, bytes, n);
-  free(bytes);
+  oti_out out = {0};
+  if (!display(rt, &out, first, count)) return 0;
+  ot_value result = oti_text(rt, K_STRING, out.bytes, out.length);
+  free(out.bytes);
   return result;
 }
 
 BUILTIN(string_buffer) {
-  size_t n;
-  char* bytes = display(rt, first, count, &n);
-  if (!bytes) return 0;
+  oti_out out = {0};
+  if (!display(rt, &out, first, count)) return 0;
   ot_value result = oti_alloc(rt, K_BUFFER, 1, OTI_BYTES(oti_buffer_obj, 1));
-  if (result && !append_buffer(rt, &result, bytes, n)) result = 0;
-  free(bytes);
+  if (result && !append_buffer(rt, &result, out.bytes, out.length)) result = 0;
+  free(out.bytes);
   return result;
 }
 
 BUILTIN(string_buffer_push) {
   if (!oti_kind(rt->stack[first], K_BUFFER))
     return oti_fail_type(rt, "buffer-push!", "a buffer", rt->stack[first]);
-  size_t n;
-  char* bytes = display(rt, first + 1, count - 1, &n);
-  if (!bytes) return 0;
+  oti_out out = {0};
+  if (!display(rt, &out, first + 1, count - 1)) return 0;
   ot_value result = rt->stack[first];
-  if (!append_buffer(rt, &result, bytes, n)) result = 0;
-  free(bytes);
+  if (!append_buffer(rt, &result, out.bytes, out.length)) result = 0;
+  free(out.bytes);
   return result;
 }
 

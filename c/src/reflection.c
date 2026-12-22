@@ -2,6 +2,42 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* What each kind of object is to type, to generic dispatch, and to a call. */
+static const struct {
+  const char* type;
+  uint8_t class;
+  bool callable;
+} kinds[] = {
+    [K_PAIR] = {":pair", C_PAIR, false},
+    [K_CLOSURE] = {":function", C_PROCEDURE, true},
+    [K_FLOAT] = {":float", C_NUMBER, false},
+    [K_STRING] = {":string", C_STRING, false},
+    [K_SYMBOL] = {":symbol", C_SYMBOL, false},
+    [K_KEYWORD] = {":keyword", C_KEYWORD, false},
+    [K_ARRAY] = {":array", C_VECTOR, false},
+    [K_FOREIGN_FUNCTION] = {":function", C_PROCEDURE, true},
+    [K_POINTER] = {":pointer", C_POINTER, false},
+    [K_TABLE] = {":table", C_TABLE, false},
+    [K_CLASS] = {":native", C_TYPE, false},
+    [K_GENERIC] = {":function", C_PROCEDURE, true},
+    [K_MACRO] = {":macro", C_PROCEDURE, false},
+    [K_BUFFER] = {":buffer", C_OTHER, false},
+    [K_PARAM] = {":param", C_PROCEDURE, true},
+    [K_BYTEVECTOR] = {":bytevector", C_BYTEVECTOR, false},
+    [K_RESTART] = {":restart", C_OTHER, false},
+    [K_PORT] = {":port", C_PORT, false},
+    [K_INSTANCE] = {":instance", C_OTHER, false},
+    [K_NEXT] = {":function", C_PROCEDURE, true},
+    [K_RECORD_TYPE] = {":record-type", C_TYPE, false},
+    [K_RECORD] = {":record", C_OTHER, false},
+    [K_FOREIGN_LAYOUT] = {":foreign-layout", C_TYPE, false},
+    [K_NATIVE] = {":function", C_PROCEDURE, true},
+    [K_THREAD] = {":thread", C_OTHER, false},
+    [K_WAITQ] = {":wait-queue", C_OTHER, false},
+};
+
+#define KIND_COUNT (sizeof(kinds) / sizeof(*kinds))
+
 static const char* type_name(ot_value value) {
   if (value == OT_NIL) return ":nil";
   if (value == OT_EMPTY) return ":null";
@@ -10,35 +46,30 @@ static const char* type_name(ot_value value) {
   if (ot_is_int(value)) return ":int";
   if ((value & 255) == TAG_CHAR) return ":char";
   if ((value & 255) == TAG_BUILTIN) return ":function";
-  if (value_is_ptr(value)) switch (object_kind(value)) {
-      case K_FLOAT: return ":float";
-      case K_STRING: return ":string";
-      case K_SYMBOL: return ":symbol";
-      case K_KEYWORD: return ":keyword";
-      case K_PAIR: return ":pair";
-      case K_ARRAY: return ":array";
-      case K_TABLE: return ":table";
-      case K_BYTEVECTOR: return ":bytevector";
-      case K_BUFFER: return ":buffer";
-      case K_MACRO: return ":macro";
-      case K_RECORD: return ":record";
-      case K_RECORD_TYPE: return ":record-type";
-      case K_INSTANCE: return ":instance";
-      case K_PORT: return ":port";
-      case K_RESTART: return ":restart";
-      case K_PARAM: return ":param";
-      case K_NEXT:
-      case K_GENERIC:
-      case K_CLOSURE:
-      case K_FOREIGN_FUNCTION:
-      case K_NATIVE: return ":function";
-      case K_FOREIGN_LAYOUT: return ":foreign-layout";
-      case K_POINTER: return ":pointer";
-      case K_THREAD: return ":thread";
-      case K_WAITQ: return ":wait-queue";
-      default: break;
-    }
-  return ":native";
+  unsigned kind = value_is_ptr(value) ? object_kind(value) : 0;
+  return kind && kind < KIND_COUNT && kinds[kind].type ? kinds[kind].type : ":native";
+}
+
+/* The builtin class of a value; an instance's is its own. */
+ot_value oti_dispatch_type(ot_state* rt, ot_value v) {
+  if (value_is_ptr(v)) {
+    unsigned kind = object_kind(v);
+    if (kind == K_INSTANCE) return oti_as_instance(v)->type;
+    if (kind == K_POINTER && oti_foreign_owned(v)) return rt->classes[C_CPOINTER];
+    return rt->classes[kind < KIND_COUNT && kinds[kind].type ? kinds[kind].class : C_OTHER];
+  }
+  return rt->classes[ot_is_int(v)                    ? C_NUMBER
+                     : v == OT_TRUE || v == OT_FALSE ? C_BOOLEAN
+                     : v == OT_NIL                   ? C_NIL
+                     : v == OT_EMPTY                 ? C_NULL
+                     : (v & 255) == TAG_CHAR         ? C_CHARACTER
+                     : (v & 255) == TAG_BUILTIN      ? C_PROCEDURE
+                                                     : C_OTHER];
+}
+
+bool oti_procedure(ot_value v) {
+  if (!value_is_ptr(v)) return (v & 255) == TAG_BUILTIN;
+  return object_kind(v) < KIND_COUNT && kinds[object_kind(v)].callable;
 }
 
 BUILTIN(reflection_eof_object) { return OT_EOF; }

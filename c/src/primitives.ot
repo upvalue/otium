@@ -104,6 +104,35 @@
 (def (positive? value) (> value 0))
 (def (negative? value) (< value 0))
 
+;; Each condition type's parent, or #f for one without. The types of coded
+;; errors, which C raises, are here from the start.
+(defonce %condition-types {})
+
+(def- (condition-type-name type)
+  (if (or (symbol? type) (keyword? type) (string? type))
+      (symbol type)
+      (error "condition type must be a name")))
+
+(def (define-condition type parent)
+  (let ((type (condition-type-name type)) (parent (if (nil? parent) #f (condition-type-name parent))))
+    (let loop ((above parent))
+      (when above
+        (when (eq? above type) (error "condition hierarchy cycle"))
+        (loop (get %condition-types above))))
+    (put! %condition-types type parent)
+    type))
+
+(def (condition-of-type? condition type)
+  (let ((wanted (condition-type-name type)) (own (if (table? condition) (get condition :type) nil)))
+    ;; A condition may name its type with a keyword or string, as
+    ;; define-condition accepts.
+    (let loop ((at (if (or (keyword? own) (string? own)) (symbol own) own)))
+      (if at (or (eq? at wanted) (loop (get %condition-types at))) #f))))
+
+(for-each (fn (type) (define-condition type 'error))
+          '(actor-exited arity-error name-error namespace-error read-error syntax-error
+            thread-error thread-failed timeout type-error))
+
 (def (list->string chars)
   (unless (list? chars) (error "list->string: expected proper list"))
   (let ((out (buffer)))

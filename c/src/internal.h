@@ -605,8 +605,6 @@ struct ot_state {
    * host unlocked it with ot_unlock_core. */
   bool core_locked, core_unlocked;
   oti_roots constant_roots;
-  /* Each condition type's parent, a table. */
-  ot_value condition_types;
   /* Paths of the files code was compiled from, by source id; entry 0 is
    * unused. */
   char** sources;
@@ -674,6 +672,26 @@ bool oti_coded_errorf(ot_state* rt, const char* code, const char* format, ...)
     __attribute__((format(printf, 3, 4)));
 /* Record an error and return 0, the failure result of a builtin. */
 ot_value oti_fail(ot_state* rt, const char* message);
+
+/* Text being written, in a malloc'd buffer that grows. Start with {0}. Once
+ * out of memory it takes no more and says it failed. */
+typedef struct {
+  char* bytes;
+  size_t length, capacity;
+  bool failed;
+} oti_out;
+
+void oti_put(oti_out* out, const char* bytes, size_t n);
+void oti_puts(oti_out* out, const char* text);
+/* At most 127 bytes. */
+void oti_putf(oti_out* out, const char* format, ...) __attribute__((format(printf, 2, 3)));
+/* The text so far, NUL-terminated and the caller's to free, or NULL, with
+ * nothing to free, when it failed. */
+char* oti_out_text(oti_out* out);
+/* A value as display shows it, or as write does. rt may be NULL, and then
+ * functions print without their names. */
+void oti_print(ot_state* rt, oti_out* out, ot_value value, bool write);
+
 /* Building results. Values go on the value stack, where they are rooted, and
  * are then gathered from a height of it:
  *
@@ -1156,8 +1174,8 @@ int oti_dev_uid(void);
 int oti_dev_private_directory(const char* path);
 int oti_dev_pid(void);
 const char* oti_dev_realpath(const char* path);
-void oti_port_repr(FILE* out, ot_value port);
-void oti_foreign_repr(FILE* out, ot_value v);
+void oti_port_repr(oti_out* out, ot_value port);
+void oti_foreign_repr(oti_out* out, ot_value v);
 ot_value oti_thread_name(ot_value thread);
 ot_value oti_read_source(ot_state* rt, const char* source, size_t length);
 EXPORT_BUILTIN(oti_tokens);

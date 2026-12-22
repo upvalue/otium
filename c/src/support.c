@@ -43,12 +43,6 @@ BUILTIN(support_number_string) {
   return oti_text(rt, K_STRING, buffer, (size_t)n);
 }
 
-bool oti_procedure(ot_value v) {
-  return oti_kind(v, K_PARAM) || oti_kind(v, K_NEXT) || oti_kind(v, K_GENERIC) ||
-         oti_kind(v, K_CLOSURE) || oti_kind(v, K_FOREIGN_FUNCTION) || oti_kind(v, K_NATIVE) ||
-         (v & 255) == TAG_BUILTIN;
-}
-
 enum { IS_INT, IS_CHAR, IS_BOOLEAN, IS_LIST, IS_PROCEDURE };
 
 /* Predicates that ask about more than an object's kind. */

@@ -3,6 +3,7 @@ heap
 reader
 tokens
 runtime
+print
 vm
 builtins
 numeric

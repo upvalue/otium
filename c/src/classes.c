@@ -65,32 +65,6 @@ bool oti_classes_init(ot_state* rt) {
   return ok;
 }
 
-ot_value oti_dispatch_type(ot_state* rt, ot_value v) {
-  if (oti_kind(v, K_INSTANCE)) return oti_as_instance(v)->type;
-  unsigned kind = C_OTHER;
-  if (ot_is_int(v) || oti_kind(v, K_FLOAT)) kind = C_NUMBER;
-  else if (v == OT_TRUE || v == OT_FALSE) kind = C_BOOLEAN;
-  else if (v == OT_NIL) kind = C_NIL;
-  else if (v == OT_EMPTY) kind = C_NULL;
-  else if ((v & 255) == TAG_CHAR) kind = C_CHARACTER;
-  else if ((v & 255) == TAG_BUILTIN || oti_kind(v, K_PARAM) || oti_kind(v, K_CLOSURE) ||
-           oti_kind(v, K_NEXT) || oti_kind(v, K_GENERIC) || oti_kind(v, K_MACRO) ||
-           oti_kind(v, K_FOREIGN_FUNCTION) || oti_kind(v, K_NATIVE))
-    kind = C_PROCEDURE;
-  else if (oti_kind(v, K_STRING)) kind = C_STRING;
-  else if (oti_kind(v, K_SYMBOL)) kind = C_SYMBOL;
-  else if (oti_kind(v, K_KEYWORD)) kind = C_KEYWORD;
-  else if (oti_kind(v, K_PORT)) kind = C_PORT;
-  else if (oti_kind(v, K_BYTEVECTOR)) kind = C_BYTEVECTOR;
-  else if (oti_kind(v, K_ARRAY)) kind = C_VECTOR;
-  else if (oti_kind(v, K_TABLE)) kind = C_TABLE;
-  else if (oti_kind(v, K_PAIR)) kind = C_PAIR;
-  else if (oti_kind(v, K_POINTER)) kind = oti_foreign_owned(v) ? C_CPOINTER : C_POINTER;
-  else if (oti_kind(v, K_CLASS) || oti_kind(v, K_RECORD_TYPE) || oti_kind(v, K_FOREIGN_LAYOUT))
-    kind = C_TYPE;
-  return rt->classes[kind];
-}
-
 static bool applicable(ot_state* rt, ot_value signature, size_t first) {
   for (size_t i = 0; signature != OT_EMPTY; i++, signature = oti_cdr(signature))
     if (!oti_subtype(oti_dispatch_type(rt, rt->stack[first + i]), oti_car(signature))) return false;

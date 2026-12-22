@@ -231,21 +231,21 @@ static ot_value library_object(ot_state* rt, oti_library* library, ot_value name
   return value;
 }
 
-void oti_foreign_repr(FILE* out, ot_value v) {
+void oti_foreign_repr(oti_out* out, ot_value v) {
   if (oti_kind(v, K_FOREIGN_FUNCTION)) {
-    fputs("#<function ", out);
-    ot_print(NULL, out, function_obj(v)->symbol);
-    fputc('>', out);
+    oti_puts(out, "#<function ");
+    oti_print(NULL, out, function_obj(v)->symbol, false);
+    oti_puts(out, ">");
   } else if (oti_kind(v, K_FOREIGN_LIBRARY)) {
-    fputs("#<foreign-library ", out);
-    ot_write(NULL, out, library_obj(v)->name);
-    fputc('>', out);
+    oti_puts(out, "#<foreign-library ");
+    oti_print(NULL, out, library_obj(v)->name, true);
+    oti_puts(out, ">");
   } else if (oti_kind(v, K_POINTER)) {
     const oti_pointer* p = &pointer_obj(v)->pointer;
-    fprintf(out, "#<foreign-pointer 0x%" PRIxPTR, p->address);
-    if (p->bounded) fprintf(out, " %zu", p->length);
-    fputc('>', out);
-  } else fputs("#<foreign-layout>", out);
+    oti_putf(out, "#<foreign-pointer 0x%" PRIxPTR, p->address);
+    if (p->bounded) oti_putf(out, " %zu", p->length);
+    oti_puts(out, ">");
+  } else oti_puts(out, "#<foreign-layout>");
 }
 
 void oti_foreign_stats(const ot_state* rt, ot_stats* stats) {
@@ -1374,9 +1374,9 @@ void oti_foreign_collect(ot_state* rt) { (void)rt; }
 
 void oti_foreign_weak(ot_state* rt) { (void)rt; }
 
-void oti_foreign_repr(FILE* out, ot_value v) {
+void oti_foreign_repr(oti_out* out, ot_value v) {
   (void)v;
-  fputs("#<foreign>", out);
+  oti_puts(out, "#<foreign>");
 }
 
 void oti_foreign_stats(const ot_state* rt, ot_stats* stats) {

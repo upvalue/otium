@@ -30,18 +30,6 @@ ot_value oti_intern(ot_state* rt, unsigned kind, const char* bytes, size_t n) {
   return v;
 }
 
-static bool proper(ot_value v) {
-  ot_value slow = v, fast = v;
-  while (oti_kind(fast, K_PAIR)) {
-    fast = oti_cdr(fast);
-    if (!oti_kind(fast, K_PAIR)) break;
-    fast = oti_cdr(fast);
-    slow = oti_cdr(slow);
-    if (fast == slow) return false;
-  }
-  return fast == OT_EMPTY;
-}
-
 BUILTIN(support_string_append) { return oti_bytes_append(rt, K_STRING, first, count); }
 
 BUILTIN(support_number_string) {
@@ -70,7 +58,7 @@ BUILTIN(support_type_p) {
     case IS_INT: return ot_bool(ot_is_int(v));
     case IS_CHAR: return ot_bool((v & 255) == TAG_CHAR);
     case IS_BOOLEAN: return ot_bool(v == OT_TRUE || v == OT_FALSE);
-    case IS_LIST: return ot_bool(proper(v));
+    case IS_LIST: return ot_bool(oti_list_length(v) < OTI_CYCLIC);
     default: return ot_bool(oti_procedure(v));
   }
 }
@@ -273,17 +261,11 @@ BUILTIN(support_text_chunk) {
     if (next > limit) break;
     end = next;
   }
-  ot_value live[] = {oti_text_from(rt, K_STRING, source, (size_t)offset, end - (size_t)offset),
-                     OT_NIL};
-  if (!live[0]) return 0;
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 2);
-  live[1] = oti_cons(rt, ot_int((intptr_t)n), OT_EMPTY);
-  if (live[1]) live[1] = oti_cons(rt, ot_int((intptr_t)end), live[1]);
-  if (live[1]) live[1] = oti_cons(rt, live[0], live[1]);
-  ot_value result = live[1];
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
+  size_t base = rt->sp;
+  oti_push(rt, oti_text_from(rt, K_STRING, source, (size_t)offset, end - (size_t)offset));
+  oti_push(rt, ot_int((intptr_t)end));
+  oti_push(rt, ot_int((intptr_t)n));
+  return oti_pop_list(rt, base);
 }
 
 const oti_builtin_def oti_support_builtins[] = {

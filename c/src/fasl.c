@@ -107,13 +107,6 @@ static const char* f_text(oti_fasl* f, size_t* length) {
   return text;
 }
 
-static bool fasl_push(ot_state* rt, ot_value v) {
-  if (!v || !oti_stack(rt, rt->sp + 1)) return false;
-  rt->stack[rt->sp] = v;
-  rt->sp = rt->sp + 1;
-  return true;
-}
-
 static ot_value fasl_pop(ot_state* rt) {
   rt->sp = rt->sp - 1;
   return rt->stack[rt->sp];
@@ -155,41 +148,41 @@ static bool fasl_datum(oti_fasl* f, unsigned depth) {
   size_t length;
   const char* text;
   switch (tag) {
-    case D_NIL: return fasl_push(rt, OT_NIL);
-    case D_TRUE: return fasl_push(rt, OT_TRUE);
-    case D_FALSE: return fasl_push(rt, OT_FALSE);
-    case D_EMPTY: return fasl_push(rt, OT_EMPTY);
-    case D_EOF: return fasl_push(rt, OT_EOF);
+    case D_NIL: return oti_push(rt, OT_NIL);
+    case D_TRUE: return oti_push(rt, OT_TRUE);
+    case D_FALSE: return oti_push(rt, OT_FALSE);
+    case D_EMPTY: return oti_push(rt, OT_EMPTY);
+    case D_EOF: return oti_push(rt, OT_EOF);
     case D_INT: {
       /* A fasl made on a 64-bit machine can hold integers too big here. */
       int64_t n = f_signed(f);
       if (n < INTPTR_MIN / 2 || n > INTPTR_MAX / 2)
         return oti_error(rt, "fasl integer exceeds immediate range");
-      return fasl_push(rt, ot_int((intptr_t)n));
+      return oti_push(rt, ot_int((intptr_t)n));
     }
-    case D_CHAR: return fasl_push(rt, ((ot_value)f_unsigned(f) << 8) | TAG_CHAR);
+    case D_CHAR: return oti_push(rt, ((ot_value)f_unsigned(f) << 8) | TAG_CHAR);
     case D_FLOAT: {
       text = f_text(f, &length);
       char buffer[64];
       if (length >= sizeof(buffer)) return malformed(f);
       memcpy(buffer, text, length);
       buffer[length] = 0;
-      return fasl_push(rt, oti_float(rt, strtod(buffer, NULL)));
+      return oti_push(rt, oti_float(rt, strtod(buffer, NULL)));
     }
     case D_STRING:
       text = f_text(f, &length);
-      return fasl_push(rt, oti_text(rt, K_STRING, text, length));
+      return oti_push(rt, oti_text(rt, K_STRING, text, length));
     case D_SYMBOL:
       text = f_text(f, &length);
-      return fasl_push(rt, oti_intern(rt, K_SYMBOL, text, length));
+      return oti_push(rt, oti_intern(rt, K_SYMBOL, text, length));
     case D_GENSYM: {
       text = f_text(f, &length);
-      return fasl_push(rt, gensym(f, text, length, f_unsigned(f)));
+      return oti_push(rt, gensym(f, text, length, f_unsigned(f)));
     }
     case D_KEYWORD: {
       text = f_text(f, &length);
       oti_span parts[] = {{":", 1}, {text, length}};
-      return fasl_push(rt, oti_intern_join(rt, K_KEYWORD, parts, 2));
+      return oti_push(rt, oti_intern_join(rt, K_KEYWORD, parts, 2));
     }
     case D_LIST: {
       size_t count = (size_t)f_unsigned(f);
@@ -201,7 +194,7 @@ static bool fasl_datum(oti_fasl* f, unsigned depth) {
         if (!pair) return false;
         oti_as_pair(pair)->cdr = fasl_pop(rt);
         oti_as_pair(pair)->car = fasl_pop(rt);
-        if (!fasl_push(rt, pair)) return false;
+        if (!oti_push(rt, pair)) return false;
       }
       return true;
     }
@@ -209,15 +202,13 @@ static bool fasl_datum(oti_fasl* f, unsigned depth) {
       size_t count = (size_t)f_unsigned(f), base = rt->sp;
       for (size_t i = 0; i < count; i++)
         if (!fasl_datum(f, depth + 1)) return false;
-      ot_value array = oti_array_from(rt, base, count);
-      rt->sp = base;
-      return fasl_push(rt, array);
+      return oti_push(rt, oti_pop_array(rt, base));
     }
     case D_BYTES: {
       text = f_text(f, &length);
       ot_value bytes = oti_bytes_new(rt, length);
       if (bytes) memcpy(oti_bytes_data(bytes), text, length);
-      return fasl_push(rt, bytes);
+      return oti_push(rt, bytes);
     }
     case D_CELL: {
       size_t space_length, name_length;
@@ -227,7 +218,7 @@ static bool fasl_datum(oti_fasl* f, unsigned depth) {
       if (space == UINT32_MAX) return false;
       uint32_t cell = oti_binding_global(rt, space, name, name_length, true);
       if (cell == UINT32_MAX) return false;
-      return fasl_push(rt, ot_int((intptr_t)cell));
+      return oti_push(rt, ot_int((intptr_t)cell));
     }
     default: return malformed(f);
   }
@@ -310,18 +301,9 @@ static uint32_t current_global(ot_state* rt, ot_value name) {
 }
 
 static bool document_global(ot_state* rt, uint32_t cell, ot_value doc) {
-  char* text = NULL;
   size_t length = 0;
-  if (oti_kind(doc, K_STRING)) {
-    const char* bytes = oti_text_bytes(doc, &length);
-    text = malloc(length + 1);
-    if (!text) return oti_error(rt, "out of host memory");
-    memcpy(text, bytes, length);
-    text[length] = 0;
-  }
-  free(rt->global_info[cell].doc.text);
-  rt->global_info[cell].doc = (oti_documentation){text, length};
-  return true;
+  const char* text = oti_kind(doc, K_STRING) ? oti_text_bytes(doc, &length) : NULL;
+  return oti_document(rt, cell, text, length);
 }
 
 /* Run entries until the end of the fasl or of the module section. */

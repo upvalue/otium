@@ -90,30 +90,21 @@ static ot_value directory(ot_state* rt, ot_value path) {
 static ot_value metadata(ot_state* rt, const struct stat* st) {
   if (st->st_size < 0 || (uintmax_t)st->st_size > (uintmax_t)(INTPTR_MAX / 2))
     return oti_fail(rt, "file size exceeds integer range");
-  ot_value live[] = {OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 2);
-  live[0] = oti_table_new(rt);
-  bool ok = live[0] != 0;
-  const char* keys[] = {":type", ":size", ":modified"};
-  for (size_t i = 0; ok && i < 3; i++) {
-    if (!i) {
-      const char* type = S_ISREG(st->st_mode)   ? ":file"
-                         : S_ISDIR(st->st_mode) ? ":directory"
-                                                : ":other";
-      live[1] = oti_intern(rt, K_KEYWORD, type, strlen(type));
-    } else if (i == 1) live[1] = ot_int((intptr_t)st->st_size);
 #ifdef __APPLE__
-    else live[1] = oti_float(rt, (double)st->st_mtimespec.tv_sec + st->st_mtimespec.tv_nsec / 1e9);
+  double modified = (double)st->st_mtimespec.tv_sec + st->st_mtimespec.tv_nsec / 1e9;
 #else
-    else live[1] = oti_float(rt, (double)st->st_mtim.tv_sec + st->st_mtim.tv_nsec / 1e9);
+  double modified = (double)st->st_mtim.tv_sec + st->st_mtim.tv_nsec / 1e9;
 #endif
-    ot_value key = oti_intern(rt, K_KEYWORD, keys[i], strlen(keys[i]));
-    ok = live[1] && key && oti_table_set(rt, live[0], key, live[1]);
-  }
-  ot_value result = ok ? live[0] : 0;
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
+  const char* type = S_ISREG(st->st_mode)   ? ":file"
+                     : S_ISDIR(st->st_mode) ? ":directory"
+                                            : ":other";
+  size_t table = rt->sp;
+  oti_push(rt, oti_table_new(rt));
+  bool ok = oti_push(rt, oti_name(rt, K_KEYWORD, type)) && oti_pop_field(rt, table, ":type") &&
+            oti_push(rt, ot_int((intptr_t)st->st_size)) && oti_pop_field(rt, table, ":size") &&
+            oti_push(rt, oti_float(rt, modified)) && oti_pop_field(rt, table, ":modified");
+  rt->sp = table;
+  return ok ? rt->stack[table] : 0;
 }
 
 BUILTIN(filesystem_current_directory) {

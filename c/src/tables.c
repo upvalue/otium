@@ -476,29 +476,28 @@ BUILTIN(table_scan) {
     return oti_fail(rt, "invalid table scan offset");
   if (expected != -1 && expected != (intptr_t)revision)
     return oti_fail(rt, "table changed; restart scan");
-  ot_value live[] = {rt->stack[first], OT_EMPTY, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 3);
-  size_t at = (size_t)start, scanned = 0, found = 0;
-  bool ok = true;
-  while (ok && at < oti_as_table(live[0])->used && scanned < 512 && found < 64) {
-    size_t slot = at++;
+  size_t base = rt->sp, at = (size_t)start, scanned = 0;
+  oti_push(rt, ot_int((intptr_t)revision));
+  oti_push(rt, OT_NIL);
+  oti_push(rt, OT_NIL);
+  oti_push(rt, OT_NIL);
+  while (at < oti_as_table(rt->stack[first])->used && scanned < 512 && rt->sp - base < 4 + 64) {
+    const ot_value* pair = entries(rt->stack[first]) + 2 * at++;
     scanned++;
-    if (entries(live[0])[2 * slot + 1] == OT_NIL) continue;
-    live[2] = oti_cons(rt, entries(live[0])[2 * slot], entries(live[0])[2 * slot + 1]);
-    ok = live[2] && (live[1] = oti_cons(rt, live[2], live[1]));
-    found++;
+    if (pair[1] != OT_NIL && !oti_push(rt, oti_cons(rt, pair[0], pair[1]))) return 0;
   }
-  if (ok) {
-    live[1] = oti_cons(rt, live[1], OT_EMPTY);
-    if (live[1]) live[1] = oti_cons(rt, ot_int((intptr_t)scanned), live[1]);
-    if (live[1]) live[1] = oti_cons(rt, ot_bool(at == oti_as_table(live[0])->used), live[1]);
-    if (live[1]) live[1] = oti_cons(rt, ot_int((intptr_t)at), live[1]);
-    if (live[1]) live[1] = oti_cons(rt, ot_int((intptr_t)revision), live[1]);
+  /* The entries come last first. */
+  for (size_t low = base + 4, high = rt->sp; low + 1 < high; low++, high--) {
+    ot_value v = rt->stack[low];
+    rt->stack[low] = rt->stack[high - 1];
+    rt->stack[high - 1] = v;
   }
-  ot_value result = ok ? live[1] : 0;
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
+  ot_value found = oti_pop_list(rt, base + 4);
+  rt->stack[base + 1] = ot_int((intptr_t)at);
+  rt->stack[base + 2] = ot_bool(at == oti_as_table(rt->stack[first])->used);
+  rt->stack[base + 3] = ot_int((intptr_t)scanned);
+  oti_push(rt, found);
+  return oti_pop_list(rt, base);
 }
 
 const oti_builtin_def oti_table_builtins[] = {

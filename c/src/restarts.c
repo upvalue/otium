@@ -69,14 +69,9 @@ static ot_value find(ot_state* rt, ot_value name) {
 }
 
 BUILTIN(restart_compute) {
-  size_t base = rt->sp, n = rt->restart_count;
-  if (n > rt->stack_limit - base || !oti_stack(rt, base + n))
-    return oti_fail(rt, "VM stack limit exceeded");
-  for (size_t i = 0; i < n; i++) rt->stack[base + i] = rt->restarts[n - i - 1];
-  rt->sp = base + n;
-  ot_value result = oti_array_from(rt, base, n);
-  rt->sp = base;
-  return result;
+  size_t base = rt->sp;
+  for (size_t i = rt->restart_count; i; i--) oti_push(rt, rt->restarts[i - 1]);
+  return oti_pop_array(rt, base);
 }
 
 BUILTIN(restart_find) { return find(rt, rt->stack[first]); }

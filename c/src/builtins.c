@@ -216,15 +216,9 @@ BUILTIN(compare) {
 
 /* Quasiquote copies only the splice prefix; its final tail can be any value. */
 BUILTIN(quasi_append) {
-  ot_value slow = rt->stack[first], fast = slow;
-  while (oti_kind(fast, K_PAIR)) {
-    fast = oti_cdr(fast);
-    if (!oti_kind(fast, K_PAIR)) break;
-    fast = oti_cdr(fast);
-    slow = oti_cdr(slow);
-    if (fast == slow) return oti_fail(rt, "cyclic quasiquote splice");
-  }
-  if (fast != OT_EMPTY) return oti_fail(rt, "quasiquote splice needs a proper list");
+  size_t length = oti_list_length(rt->stack[first]);
+  if (length == OTI_CYCLIC) return oti_fail(rt, "cyclic quasiquote splice");
+  if (length == OTI_IMPROPER) return oti_fail(rt, "quasiquote splice needs a proper list");
   ot_value slots[] = {rt->stack[first], rt->stack[first + 1], OT_EMPTY, OT_EMPTY};
   oti_roots roots;
   oti_roots_push(&rt->heap, &roots, slots, 4);

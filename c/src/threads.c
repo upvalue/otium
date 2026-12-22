@@ -352,10 +352,6 @@ static void wake(ot_state* rt, oti_thread* t, ot_value value) {
 
 static oti_thread_obj* as_thread(ot_value v) { return OTI_CAST(oti_thread_obj, K_THREAD, v); }
 
-static ot_value thread_keyword(ot_state* rt, const char* name) {
-  return oti_intern(rt, K_KEYWORD, name, strlen(name));
-}
-
 static const char* state_name(oti_thread_state s) {
   switch (s) {
     case T_RUNNABLE:
@@ -504,11 +500,11 @@ static bool setup(ot_state* rt) {
   as_thread(object)->result = as_thread(object)->status = OT_NIL;
   as_thread(object)->thread = primordial;
   primordial->object = object;
-  ot_value name = thread_keyword(rt, ":main");
+  ot_value name = oti_name(rt, K_KEYWORD, ":main");
   if (!name) return false;
   as_thread(primordial->object)->name = name;
-  if (!(ts->deadlock = thread_keyword(rt, ":deadlock")) ||
-      !(ts->timeout = thread_keyword(rt, ":timeout")))
+  if (!(ts->deadlock = oti_name(rt, K_KEYWORD, ":deadlock")) ||
+      !(ts->timeout = oti_name(rt, K_KEYWORD, ":timeout")))
     return false;
   return true;
 }
@@ -1168,7 +1164,7 @@ again:
   }
   oti_ports_abandon(rt, me->object);
   me->state = end;
-  ot_value status = thread_keyword(rt, state_name(me->state));
+  ot_value status = oti_name(rt, K_KEYWORD, state_name(me->state));
   as_thread(me->object)->status = status;
   as_thread(me->object)->thread = NULL;
   while (me->joiners.head) wake(rt, me->joiners.head, OT_TRUE);
@@ -1351,20 +1347,16 @@ BUILTIN(wait_fds_builtin) {
     }
     if (!ot_poll_interrupt(rt)) return 0;
   }
-  size_t base = rt->sp, m = 0;
-  if (!oti_stack(rt, base + 2 * n)) return 0;
+  size_t base = rt->sp;
   for (size_t i = 0; i < n; i++) {
     short r = me->fds[i].revents;
     if (!r) continue;
     intptr_t e =
         (r & POLLIN ? 1 : 0) | (r & POLLOUT ? 2 : 0) | (r & (POLLERR | POLLHUP | POLLNVAL) ? 4 : 0);
-    rt->stack[base + m++] = ot_int(me->fds[i].fd);
-    rt->stack[base + m++] = ot_int(e);
+    oti_push(rt, ot_int(me->fds[i].fd));
+    oti_push(rt, ot_int(e));
   }
-  rt->sp = base + m;
-  ot_value result = oti_array_from(rt, base, m);
-  rt->sp = base;
-  return result;
+  return oti_pop_array(rt, base);
 }
 
 /* (%thread-join t deadline): #t once t has finished, :timeout when the
@@ -1386,7 +1378,7 @@ BUILTIN(status_builtin) {
   ot_value v = thread_value(rt, rt->stack[first], "thread/status");
   if (!v) return 0;
   oti_thread* t = as_thread(v)->thread;
-  return t ? thread_keyword(rt, state_name(t->state)) : as_thread(v)->status;
+  return t ? oti_name(rt, K_KEYWORD, state_name(t->state)) : as_thread(v)->status;
 }
 
 BUILTIN(result_builtin) {
@@ -1407,15 +1399,10 @@ BUILTIN(threads_builtin) {
   bool all = oti_truth(rt->stack[first]);
   if (!setup(rt)) return 0;
   oti_threads* ts = rt->threads;
-  size_t base = rt->sp, n = 0;
-  if (!oti_stack(rt, base + ts->count)) return 0;
+  size_t base = rt->sp;
   for (size_t i = 0; i < ts->count; i++)
-    if (all || (!ts->all[i]->daemon && ts->all[i] != ts->current))
-      rt->stack[base + n++] = ts->all[i]->object;
-  rt->sp = base + n;
-  ot_value result = oti_array_from(rt, base, n);
-  rt->sp = base;
-  return result;
+    if (all || (!ts->all[i]->daemon && ts->all[i] != ts->current)) oti_push(rt, ts->all[i]->object);
+  return oti_pop_array(rt, base);
 }
 
 BUILTIN(daemon_builtin) {
@@ -1643,40 +1630,31 @@ BUILTIN(waiting_builtin) {
   if (!v) return 0;
   oti_thread* t = as_thread(v)->thread;
   if (!t || !rt->threads || t->state != T_WAITING) return OT_NIL;
-  size_t base = rt->sp, fds = t->fd_waiting ? t->fd_count : 0;
-  if (!oti_stack(rt, base + 3 + fds)) return 0;
+  size_t base = rt->sp;
   const char* kind = ":sleep";
-  rt->stack[base] = rt->stack[base + 1] = rt->stack[base + 2] = OT_NIL;
-  rt->sp = base + 3;
-  ot_value result = 0;
+  ot_value target = OT_NIL;
   if (t->fd_waiting) {
     kind = ":io";
-    for (size_t i = 0; i < fds; i++) rt->stack[base + 3 + i] = ot_int(t->fds[i].fd);
-    rt->sp = base + 3 + fds;
-    ot_value list = oti_array_from(rt, base + 3, fds);
-    rt->sp = base + 3;
-    if (!list) goto done;
-    rt->stack[base + 1] = list;
+    for (size_t i = 0; i < t->fd_count; i++) oti_push(rt, ot_int(t->fds[i].fd));
+    target = oti_pop_array(rt, base);
   } else if (t->queue && t->queue_object == OT_NIL) {
     /* Only a thread's joiners queue has no object. */
     kind = ":join";
-    rt->stack[base + 1] = ((oti_thread*)((char*)t->queue - offsetof(oti_thread, joiners)))->object;
+    target = ((oti_thread*)((char*)t->queue - offsetof(oti_thread, joiners)))->object;
   } else if (t->queue) {
     kind = ":wait-queue";
-    rt->stack[base + 1] = t->queue_object;
+    target = t->queue_object;
   }
-  if (t->timed) {
-    ot_value until = oti_float(rt, (double)t->deadline / 1e9);
-    if (!until) goto done;
-    rt->stack[base + 2] = until;
-  }
-  ot_value name = thread_keyword(rt, kind);
-  if (!name) goto done;
+  oti_push(rt, target);
+  oti_push(rt, t->timed ? oti_float(rt, (double)t->deadline / 1e9) : OT_NIL);
+  oti_push(rt, oti_name(rt, K_KEYWORD, kind));
+  if (oti_failed(rt)) return 0;
+  /* [kind target until] */
+  ot_value name = rt->stack[base + 2];
+  rt->stack[base + 2] = rt->stack[base + 1];
+  rt->stack[base + 1] = rt->stack[base];
   rt->stack[base] = name;
-  result = oti_array_from(rt, base, 3);
-done:
-  rt->sp = base;
-  return result;
+  return oti_pop_array(rt, base);
 }
 
 const oti_builtin_def oti_thread_builtins[] = {

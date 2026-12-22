@@ -537,35 +537,19 @@ static void callback_entry(ffi_cif* cif, void* result, void** arguments, void* c
   oti_signature* sig = cb->signature;
   if (sig->result)
     memset(result, 0, cif->rtype->size < sizeof(ffi_arg) ? sizeof(ffi_arg) : cif->rtype->size);
-  ot_value live[] = {OT_EMPTY, OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 3);
-  bool ok = true;
-  for (size_t i = sig->count; ok && i; i--) {
+  size_t base = rt->sp;
+  for (size_t i = 0; i < sig->count; i++) {
     oti_foreign_slot value = {0};
-    memory_scalar(sig->arguments[i - 1], arguments[i - 1], &value, false);
-    live[1] = from_foreign(rt, &oti_foreign_scalars[sig->arguments[i - 1]], value);
-    if (!live[1]) {
-      ok = false;
-      break;
-    }
-    ot_value pair = oti_alloc(rt, K_PAIR, 2, 0);
-    if (!pair) {
-      ok = false;
-      break;
-    }
-    oti_as_pair(pair)->car = live[1];
-    oti_as_pair(pair)->cdr = live[0];
-    live[0] = pair;
+    memory_scalar(sig->arguments[i], arguments[i], &value, false);
+    if (!oti_push(rt, from_foreign(rt, &oti_foreign_scalars[sig->arguments[i]], value))) break;
   }
-  if (ok) {
-    live[2] = oti_call_list(rt, rt->foreign->values[cb->root], live[0]);
-    ok = live[2] != 0;
-  }
+  ot_value args = oti_pop_list(rt, base);
+  ot_value answer = args ? oti_call_list(rt, rt->foreign->values[cb->root], args) : 0;
+  bool ok = answer != 0;
   if (ok && sig->result) {
     oti_foreign_slot converted = {0};
     const oti_scalar* type = &oti_foreign_scalars[sig->result];
-    ok = to_foreign(rt, type, live[2], &converted);
+    ok = to_foreign(rt, type, answer, &converted);
     if (ok) {
       if (type->kind == T_SIGNED && type->size < sizeof(ffi_arg))
         *(ffi_sarg*)result = (ffi_sarg)converted.signed_integer;
@@ -599,7 +583,6 @@ static void callback_entry(ffi_cif* cif, void* result, void** arguments, void* c
     }
     clear_callback_error(rt);
   }
-  oti_roots_pop(&rt->heap, &roots);
 }
 
 BUILTIN(foreign_callback_count) { return ot_int((intptr_t)rt->foreign->callback_count); }
@@ -1201,20 +1184,12 @@ static ot_value release_pointer(ot_state* rt, ot_value value) {
     rt->foreign->bytes -= m->size;
     return OT_FALSE;
   }
-  ot_value live[] = {rt->foreign->values[m->root], rt->foreign->values[m->root + 1]};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 2);
-  ot_value args = oti_alloc(rt, K_PAIR, 2, 0);
-  ot_value result = 0;
-  if (args) {
-    m->released = true;
-    rt->foreign->values[m->root] = rt->foreign->values[m->root + 1] = OT_NIL;
-    oti_as_pair(args)->car = live[0];
-    oti_as_pair(args)->cdr = OT_EMPTY;
-    result = oti_call_list(rt, live[1], args);
-  }
-  oti_roots_pop(&rt->heap, &roots);
-  return result ? OT_FALSE : 0;
+  ot_value args = oti_cons(rt, rt->foreign->values[m->root], OT_EMPTY);
+  if (!args) return 0;
+  ot_value release = rt->foreign->values[m->root + 1];
+  m->released = true;
+  rt->foreign->values[m->root] = rt->foreign->values[m->root + 1] = OT_NIL;
+  return oti_call_list(rt, release, args) ? OT_FALSE : 0;
 }
 
 BUILTIN(foreign_allocation_count) { return ot_int((intptr_t)rt->foreign->allocations); }

@@ -237,29 +237,20 @@ static ot_value callback(ot_state* rt, ot_value* port, ot_value function, bool b
                          size_t end) {
   if (function == OT_NIL) return OT_NIL;
   if (port_object(*port)->busy) return oti_fail(rt, "port callback reentry");
-  ot_value v[] = {function, OT_EMPTY, port_object(*port)->buffer, ot_int((intptr_t)start),
-                  ot_int((intptr_t)end)};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, v, 5);
-  bool ok = true;
-  if (bytes)
-    for (size_t i = 3; i; i--) {
-      ot_value pair = oti_alloc(rt, K_PAIR, 2, 0);
-      if (!pair) {
-        ok = false;
-        break;
-      }
-      oti_as_pair(pair)->car = v[i + 1];
-      oti_as_pair(pair)->cdr = v[1];
-      v[1] = pair;
-    }
-  ot_value result = 0;
-  if (ok) {
+  size_t base = rt->sp;
+  oti_push(rt, function);
+  if (bytes) {
+    oti_push(rt, port_object(*port)->buffer);
+    oti_push(rt, ot_int((intptr_t)start));
+    oti_push(rt, ot_int((intptr_t)end));
+  }
+  ot_value args = oti_pop_list(rt, base + 1), result = 0;
+  rt->sp = base;
+  if (args) {
     port_object(*port)->busy = true;
-    result = oti_call_list(rt, v[0], v[1]);
+    result = oti_call_list(rt, rt->stack[base], args);
     port_object(*port)->busy = false;
   }
-  oti_roots_pop(&rt->heap, &roots);
   return result;
 }
 
@@ -862,14 +853,9 @@ static bool range(ot_state* rt, size_t first, size_t count, size_t n, size_t* st
 }
 
 BUILTIN(port_open_ports) {
-  size_t base = rt->sp, n = rt->open_port_count;
-  if (n > rt->stack_limit - base || !oti_stack(rt, base + n))
-    return oti_fail(rt, "VM stack limit exceeded");
-  if (n) memcpy(rt->stack + base, rt->open_ports, n * sizeof(ot_value));
-  rt->sp = base + n;
-  ot_value result = oti_array_from(rt, base, n);
-  rt->sp = base;
-  return result;
+  size_t base = rt->sp;
+  for (size_t i = 0; i < rt->open_port_count; i++) oti_push(rt, rt->open_ports[i]);
+  return oti_pop_array(rt, base);
 }
 
 /* %standard-input, %standard-output and %standard-error */

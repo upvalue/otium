@@ -44,16 +44,53 @@
   (with-output-to-string (fn () (write value))))
 
 (def (%namespaces)
-  (map (fn (name) {:name name}) (%namespace-names)))
+  (map (fn (name) {:name name}) (array-to-list (%namespace-list))))
 
 (def (%bindings space)
-  (map (fn (binding)
-         (let ((entry {:name (car binding) :kind (cadr binding) :public (caddr binding) :doc (car (cdddr binding))})
-               (mask (cadr (cdddr binding))))
-           (if mask
-               (put entry :arity-mask mask)
-               entry)))
-       (%namespace-bindings space)))
+  (let ((number (or (find-index (fn (name) (eq? name space)) (%namespace-list))
+                    (error "bindings: unknown namespace" space)))
+        (found '()))
+    (let loop ((cell 0))
+      (let ((info (%cell-info cell number)))
+        (when info
+          (let ((entry {:name (string->symbol (info 1)) :kind (info 2) :public (info 3) :doc (or (info 4) "")}))
+            (when (and (info 5) (eq? (info 2) :function)) (put! entry :arity-mask (info 5)))
+            (set! found (cons entry found))))
+        (unless (eq? info #f) (loop (+ cell 1)))))
+    found))
+
+(def (%binding-value cell)
+  (let ((info (%cell-info cell)))
+    (if info
+        (info 6)
+        (error "binding no longer available"))))
+
+;; Names in catalogs are previews, never used to find a binding again.
+(def- (preview text)
+  (let ((long? (> (string-length text) 256)))
+    (list (if long?
+              (substring text 0 256)
+              text)
+          long?)))
+
+(def (%catalog space start end)
+  "A page of namespaces, when space is -1, or of a namespace's bindings, by numbers that don't change. end is -1 for the first page, and then what it returned. Returns (next end rows), at most 64 rows from 512 globals, last first, each (number name kind public? cut-short?)."
+  (let ((names (%namespace-list)))
+    (unless (and (int? start) (int? end) (>= start 0) (or (= end -1) (>= end start))) (error "invalid catalog cursor"))
+    (unless (< -2 space (length names)) (error "unknown namespace number" space))
+    (let loop ((at start)
+               (rows '()))
+      (let ((info (cond
+                    ((= at end) #f)
+                    ((>= space 0) (%cell-info at space))
+                    ((< at (length names)) [at (symbol->string (get names at)) :namespace #t])
+                    (else #f))))
+        (cond
+          ((eq? info #f) (list at at rows))
+          ((or (= (- at start) 512) (= (length rows) 64)) (list at end rows))
+          ((nil? info) (loop (+ at 1) rows))
+          (else (let ((shown (preview (info 1))))
+                  (loop (+ at 1) (cons (list at (car shown) (name (info 2)) (info 3) (cadr shown)) rows)))))))))
 
 (def (record-load! space path)
   "Record a loader notification; this table survives namespace reloads."

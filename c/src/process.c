@@ -6,39 +6,18 @@ bool ot_set_arguments(ot_state* rt, const char* script, size_t count,
                       const char* const* arguments) {
   if (!oti_host_entry(rt)) return false;
   if (count && !arguments) return oti_error(rt, "missing argument array");
-  ot_value v[] = {OT_EMPTY, OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, v, 3);
-  bool ok = true;
-  if (script) {
-    v[1] = oti_text(rt, K_STRING, script, strlen(script));
-    ok = v[1] != 0;
+  size_t base = rt->sp;
+  oti_push(rt, script ? oti_string(rt, script) : OT_NIL);
+  for (size_t i = 0; i < count; i++) {
+    if (!arguments[i]) return oti_error(rt, "null argument string");
+    oti_push(rt, oti_string(rt, arguments[i]));
   }
-  for (size_t i = count; ok && i; i--) {
-    if (!arguments[i - 1]) {
-      ok = oti_error(rt, "null argument string");
-      break;
-    }
-    v[2] = oti_text(rt, K_STRING, arguments[i - 1], strlen(arguments[i - 1]));
-    if (!v[2]) {
-      ok = false;
-      break;
-    }
-    ot_value pair = oti_alloc(rt, K_PAIR, 2, 0);
-    if (!pair) {
-      ok = false;
-      break;
-    }
-    oti_as_pair(pair)->car = v[2];
-    oti_as_pair(pair)->cdr = v[0];
-    v[0] = pair;
-  }
-  if (ok) {
-    rt->process_values[0] = v[0];
-    rt->process_values[1] = v[1];
-  }
-  oti_roots_pop(&rt->heap, &roots);
-  return ok;
+  ot_value list = oti_pop_list(rt, base + 1);
+  rt->sp = base;
+  if (!list) return false;
+  rt->process_values[0] = list;
+  rt->process_values[1] = rt->stack[base];
+  return true;
 }
 
 static bool environment_string(ot_value value, bool name) {
@@ -77,27 +56,11 @@ BUILTIN(process_setenv) {
 
 BUILTIN(process_script_name) { return rt->process_values[1]; }
 
+/* A new list each time, since callers may change theirs. */
 BUILTIN(process_arguments) {
-  ot_value live[] = {rt->process_values[0], OT_EMPTY, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 3);
-  bool ok = true;
-  while (live[0] != OT_EMPTY) {
-    ot_value pair = oti_alloc(rt, K_PAIR, 2, 0);
-    if (!pair) {
-      ok = false;
-      break;
-    }
-    oti_as_pair(pair)->car = oti_car(live[0]);
-    oti_as_pair(pair)->cdr = OT_EMPTY;
-    if (live[1] == OT_EMPTY) live[1] = pair;
-    else oti_as_pair(live[2])->cdr = pair;
-    live[2] = pair;
-    live[0] = oti_cdr(live[0]);
-  }
-  ot_value result = ok ? live[1] : 0;
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
+  size_t base = rt->sp;
+  for (ot_value p = rt->process_values[0]; p != OT_EMPTY; p = oti_cdr(p)) oti_push(rt, oti_car(p));
+  return oti_pop_list(rt, base);
 }
 
 /* otium.memory reads these. Allocation is cumulative: bytes collections have

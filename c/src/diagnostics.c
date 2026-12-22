@@ -246,27 +246,7 @@ static const char* source_text(oti_report* r, uint32_t source, size_t* length) {
   return text;
 }
 
-static bool push(ot_state* rt, ot_value v) {
-  size_t n = rt->sp;
-  if (!v || !oti_stack(rt, n + 1)) return false;
-  rt->stack[n] = v;
-  rt->sp = n + 1;
-  return true;
-}
-
 static void drop_to(ot_state* rt, size_t height) { rt->sp = height; }
-
-static bool push_text(ot_state* rt, const char* text) {
-  return push(rt, oti_text(rt, K_STRING, text, strlen(text)));
-}
-
-/* Set key of the table in slot to the value on top of the stack, and pop it. */
-static bool put(ot_state* rt, size_t table, const char* key) {
-  ot_value k = oti_intern(rt, K_KEYWORD, key, strlen(key));
-  bool ok = k && oti_table_set(rt, rt->stack[table], k, rt->stack[rt->sp - 1]);
-  drop_to(rt, rt->sp - 1);
-  return ok;
-}
 
 static ot_value field_get(ot_state* rt, size_t table, const char* key) {
   ot_value k = oti_intern(rt, K_KEYWORD, key, strlen(key));
@@ -274,11 +254,7 @@ static ot_value field_get(ot_state* rt, size_t table, const char* key) {
 }
 
 /* Replace the values from slot base up with an array of them. */
-static bool push_array(ot_state* rt, size_t base) {
-  ot_value array = oti_array_from(rt, base, rt->sp - base);
-  drop_to(rt, base);
-  return push(rt, array);
-}
+static bool push_array(ot_state* rt, size_t base) { return oti_push(rt, oti_pop_array(rt, base)); }
 
 static size_t characters(const char* text, size_t from, size_t to) {
   size_t n = 0;
@@ -292,7 +268,7 @@ static bool push_span(oti_report* r, uint32_t source, size_t start, size_t end) 
   ot_state* rt = r->rt;
   size_t length;
   const char* text = source_text(r, source, &length);
-  if (!text || start > length) return push(rt, OT_NIL);
+  if (!text || start > length) return oti_push(rt, OT_NIL);
   if (!end) {
     const char* message;
     size_t ignored;
@@ -308,13 +284,14 @@ static bool push_span(oti_report* r, uint32_t source, size_t start, size_t end) 
     }
   size_t table = rt->sp;
   size_t first = characters(text, 0, start);
-  return push(rt, oti_table_new(rt)) && push_text(rt, source_path(r, source)) &&
-         put(rt, table, ":path") && push(rt, ot_int((intptr_t)line)) && put(rt, table, ":line") &&
-         push(rt, ot_int((intptr_t)characters(text, line_start, start) + 1)) &&
-         put(rt, table, ":column") && push(rt, ot_int((intptr_t)first)) &&
-         put(rt, table, ":start") &&
-         push(rt, ot_int((intptr_t)(first + characters(text, start, end)))) &&
-         put(rt, table, ":end");
+  return oti_push(rt, oti_table_new(rt)) && oti_push(rt, oti_string(rt, source_path(r, source))) &&
+         oti_pop_field(rt, table, ":path") && oti_push(rt, ot_int((intptr_t)line)) &&
+         oti_pop_field(rt, table, ":line") &&
+         oti_push(rt, ot_int((intptr_t)characters(text, line_start, start) + 1)) &&
+         oti_pop_field(rt, table, ":column") && oti_push(rt, ot_int((intptr_t)first)) &&
+         oti_pop_field(rt, table, ":start") &&
+         oti_push(rt, ot_int((intptr_t)(first + characters(text, start, end)))) &&
+         oti_pop_field(rt, table, ":end");
 }
 
 static bool boundary(char c) {
@@ -348,7 +325,7 @@ static bool push_candidates(ot_state* rt, const oti_error_record* e) {
         (info->length > n ? info->length - n : n - info->length) > limit ||
         oti_unbound(oti_global_value(rt, (uint32_t)i)))
       continue;
-    if (!push_text(rt, info->name)) return false;
+    if (!oti_push(rt, oti_string(rt, info->name))) return false;
   }
   return push_array(rt, base);
 }
@@ -360,7 +337,7 @@ static bool locate(oti_report* r, const oti_error_record* e, size_t d) {
   ot_state* rt = r->rt;
   ot_value existing = field_get(rt, d, ":span");
   if (!existing) return false;
-  if (existing != OT_NIL) return push(rt, OT_NIL);
+  if (existing != OT_NIL) return oti_push(rt, OT_NIL);
   /* The condition keeps the code once handlers have seen the error. */
   char code[sizeof(e->code)] = "";
   ot_value code_value = field_get(rt, d, ":code");
@@ -374,40 +351,44 @@ static bool locate(oti_report* r, const oti_error_record* e, size_t d) {
     }
   }
   size_t w = rt->sp;
-  bool ok = push(rt, oti_table_new(rt));
+  bool ok = oti_push(rt, oti_table_new(rt));
   const oti_error_place* inner = e->frame_count ? &e->frames[0] : NULL;
   oti_error_place at = {e->source, (uint32_t)e->offset, NULL};
   if (!inner && e->located) inner = &at;
   size_t token = SIZE_MAX;
   if (e->name && !strcmp(code, "E0201")) {
-    ok = ok && push_candidates(rt, e) && put(rt, w, ":candidates");
+    ok = ok && push_candidates(rt, e) && oti_pop_field(rt, w, ":candidates");
     if (inner) token = token_in_form(r, inner->source, inner->offset, e->name);
   }
 
   if (!ok) return false;
   if (token != SIZE_MAX) {
-    ok = push_span(r, inner->source, token, token + strlen(e->name)) && put(rt, w, ":span");
+    ok = push_span(r, inner->source, token, token + strlen(e->name)) &&
+         oti_pop_field(rt, w, ":span");
   } else if (e->frame_count) {
-    ok = push_span(r, inner->source, inner->offset, 0) && put(rt, w, ":span");
+    ok = push_span(r, inner->source, inner->offset, 0) && oti_pop_field(rt, w, ":span");
     size_t base = rt->sp;
     for (size_t i = 0; ok && i < e->frame_count; i++) {
       size_t frame = rt->sp;
-      ok = push(rt, oti_table_new(rt)) &&
-           (e->frames[i].name ? push_text(rt, e->frames[i].name) : push(rt, OT_NIL)) &&
-           put(rt, frame, ":name") && push_span(r, e->frames[i].source, e->frames[i].offset, 0) &&
-           put(rt, frame, ":span");
+      ok = oti_push(rt, oti_table_new(rt)) &&
+           (e->frames[i].name ? oti_push(rt, oti_string(rt, e->frames[i].name))
+                              : oti_push(rt, OT_NIL)) &&
+           oti_pop_field(rt, frame, ":name") &&
+           push_span(r, e->frames[i].source, e->frames[i].offset, 0) &&
+           oti_pop_field(rt, frame, ":span");
     }
-    ok = ok && push_array(rt, base) && put(rt, w, ":frames");
+    ok = ok && push_array(rt, base) && oti_pop_field(rt, w, ":frames");
   } else if (e->located) {
     /* A read error points at the character where the problem starts. */
     bool read = !strncmp(code, "E00", 3);
-    ok = push_span(r, e->source, e->offset, read ? e->offset + 1 : 0) && put(rt, w, ":span");
+    ok = push_span(r, e->source, e->offset, read ? e->offset + 1 : 0) &&
+         oti_pop_field(rt, w, ":span");
   }
   if (!ok || !e->reached_count) return ok;
   size_t base = rt->sp;
   for (size_t i = 0; ok && i < e->reached_count; i++)
     ok = push_span(r, e->reached[i].source, e->reached[i].offset, e->reached[i].offset + 1);
-  return ok && push_array(rt, base) && put(rt, w, ":reached");
+  return ok && push_array(rt, base) && oti_pop_field(rt, w, ":reached");
 }
 
 /* Render the diagnostic in values[0], located by values[1], with
@@ -452,7 +433,8 @@ bool ot_report_error(ot_state* rt, const char* path, FILE* out) {
   rt->condition_values[0] = OT_NIL;
   size_t height = rt->sp, d = height;
   ot_value condition = raised ? saved[0] : oti_condition_of(rt, &e);
-  bool ok = condition && oti_kind(condition, K_TABLE) && push(rt, condition) && locate(&r, &e, d);
+  bool ok =
+      condition && oti_kind(condition, K_TABLE) && oti_push(rt, condition) && locate(&r, &e, d);
   ot_value values[] = {ok ? rt->stack[d] : OT_NIL, ok ? rt->stack[d + 1] : OT_NIL, OT_NIL};
   oti_roots values_root;
   oti_roots_push(&rt->heap, &values_root, values, 3);

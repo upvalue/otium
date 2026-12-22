@@ -200,20 +200,9 @@ BUILTIN(collection_length) {
   if (oti_kind(a, K_BUFFER)) return ot_int((intptr_t)oti_as_buffer(a)->characters);
   if (oti_kind(a, K_STRING)) return oti_string_length_builtin(rt, self, first, count);
   if (oti_kind(a, K_PAIR)) {
-    /* Count with one pointer and check for a cycle with another at half
-     * its speed: they meet only in a cycle. */
-    size_t length = 0;
-    ot_value slow = a;
-    while (oti_kind(a, K_PAIR)) {
-      a = oti_cdr(a);
-      length++;
-      if (!oti_kind(a, K_PAIR)) break;
-      a = oti_cdr(a);
-      length++;
-      slow = oti_cdr(slow);
-      if (a == slow) return oti_fail(rt, "length needs an acyclic list");
-    }
-    if (a != OT_EMPTY) return oti_fail(rt, "length needs a proper list");
+    size_t length = oti_list_length(a);
+    if (length == OTI_CYCLIC) return oti_fail(rt, "length needs an acyclic list");
+    if (length == OTI_IMPROPER) return oti_fail(rt, "length needs a proper list");
     return ot_int((intptr_t)length);
   }
   if (oti_kind(a, K_BYTEVECTOR)) return ot_int((intptr_t)oti_bytes_length(a));

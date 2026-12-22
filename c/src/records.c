@@ -21,18 +21,10 @@ BUILTIN(record_make_type) {
   if (!oti_kind(rt->stack[first], K_SYMBOL) ||
       (rt->stack[first + 2] != OT_TRUE && rt->stack[first + 2] != OT_FALSE))
     return oti_fail(rt, "invalid record type declaration");
-  ot_value cursor = rt->stack[first + 1], slow = cursor, fast = cursor;
-  size_t n = 0;
-  while (oti_kind(cursor, K_PAIR)) {
-    if (!oti_kind(oti_car(cursor), K_SYMBOL)) return oti_fail(rt, "record fields must be symbols");
-    if (n == UINT32_MAX - 1) return oti_fail(rt, "too many record fields");
-    n++;
-    cursor = oti_cdr(cursor);
-    if (oti_kind(slow, K_PAIR)) slow = oti_cdr(slow);
-    for (unsigned i = 0; i < 2 && oti_kind(fast, K_PAIR); i++) fast = oti_cdr(fast);
-    if (oti_kind(fast, K_PAIR) && slow == fast) return oti_fail(rt, "cyclic record field list");
-  }
-  if (cursor != OT_EMPTY) return oti_fail(rt, "record fields must form a proper list");
+  size_t n = oti_list_length(rt->stack[first + 1]);
+  if (n >= UINT32_MAX - 1) return oti_fail(rt, "record fields must form a proper list");
+  for (ot_value p = rt->stack[first + 1]; p != OT_EMPTY; p = oti_cdr(p))
+    if (!oti_kind(oti_car(p), K_SYMBOL)) return oti_fail(rt, "record fields must be symbols");
   ot_value live[] = {OT_NIL, rt->stack[first + 1]};
   oti_roots roots;
   oti_roots_push(&rt->heap, &roots, live, 2);

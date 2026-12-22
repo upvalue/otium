@@ -479,29 +479,25 @@ done:
 BUILTIN(class_generic_methods) {
   if (!oti_classes_init(rt)) return 0;
   if (!oti_kind(rt->stack[first], K_GENERIC)) return not_generic(rt, "generic-methods");
-  ot_value slots[] = {OT_NIL, OT_NIL, OT_NIL, OT_EMPTY};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, slots, 4);
-  ot_value result = 0;
-  slots[0] = oti_as_generic(rt->stack[first])->methods;
-  while (slots[0] != OT_EMPTY) {
-    slots[1] = copy_signature(rt, oti_as_method(oti_car(slots[0]))->signature);
-    if (!slots[1]) goto done;
-    slots[1] = oti_cons(rt, slots[1], OT_EMPTY);
-    if (!slots[1]) goto done;
-    bool around = oti_as_method(oti_car(slots[0]))->around;
-    slots[2] = oti_intern(rt, around ? K_KEYWORD : K_SYMBOL, around ? ":around" : "primary", 7);
-    if (!slots[2]) goto done;
-    slots[1] = oti_cons(rt, slots[2], slots[1]);
-    if (!slots[1]) goto done;
-    slots[3] = oti_cons(rt, slots[1], slots[3]);
-    if (!slots[3]) goto done;
-    slots[0] = oti_cdr(slots[0]);
+  /* The value stack holds ((qualifier signature) ...) so far, and then the
+   * method being described. */
+  size_t base = rt->sp;
+  oti_push(rt, OT_EMPTY);
+  for (ot_value p = oti_as_generic(rt->stack[first])->methods; p != OT_EMPTY;) {
+    oti_push(rt, p);
+    bool around = oti_as_method(oti_car(p))->around;
+    oti_push(rt, oti_name(rt, around ? K_KEYWORD : K_SYMBOL, around ? ":around" : "primary"));
+    if (oti_failed(rt)) return 0;
+    oti_push(rt, copy_signature(rt, oti_as_method(oti_car(rt->stack[base + 1]))->signature));
+    ot_value entry = oti_pop_list(rt, base + 2);
+    ot_value rest = entry ? oti_cons(rt, entry, rt->stack[base]) : 0;
+    if (!rest) return 0;
+    p = oti_cdr(rt->stack[base + 1]);
+    rt->stack[base] = rest;
+    rt->sp = base + 1;
   }
-  result = slots[3];
-done:
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
+  rt->sp = base;
+  return rt->stack[base];
 }
 
 /* The class's name qualified by its owner, as in user/Point. */

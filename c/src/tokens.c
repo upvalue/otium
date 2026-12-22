@@ -54,9 +54,9 @@ EXPORT_BUILTIN(oti_tokens) {
     free(text);
     return 0;
   }
-  ot_value live[] = {OT_EMPTY, OT_NIL, OT_NIL, OT_NIL, OT_NIL};
+  ot_value live[] = {OT_EMPTY, OT_NIL};
   oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 5);
+  oti_roots_push(&rt->heap, &roots, live, 2);
   size_t position = 0, line = 0, column = 0, last_line = 0;
   bool cr = false, ok = true;
   while (ok && position < length) {
@@ -113,40 +113,19 @@ EXPORT_BUILTIN(oti_tokens) {
       break;
     }
     last_line = line;
-    live[2] = oti_intern(rt, K_KEYWORD, kind, strlen(kind));
-    ok = live[2] != 0;
+    /* (kind text line column gap) */
+    size_t base = rt->sp;
+    oti_push(rt, oti_name(rt, K_KEYWORD, kind));
+    oti_push(rt, oti_text(rt, K_STRING, text + start, end - start));
+    oti_push(rt, ot_int((intptr_t)start_line));
+    oti_push(rt, ot_int((intptr_t)start_column));
+    oti_push(rt, ot_int((intptr_t)gap));
+    ot_value token = oti_pop_list(rt, base), node = token ? oti_cons(rt, token, OT_EMPTY) : 0;
+    ok = node != 0;
     if (ok) {
-      live[3] = oti_text(rt, K_STRING, text + start, end - start);
-      ok = live[3] != 0;
-    }
-    if (ok) {
-      live[4] = oti_cons(rt, ot_int((intptr_t)gap), OT_EMPTY);
-      ok = live[4] != 0;
-    }
-    if (ok) {
-      live[4] = oti_cons(rt, ot_int((intptr_t)start_column), live[4]);
-      ok = live[4] != 0;
-    }
-    if (ok) {
-      live[4] = oti_cons(rt, ot_int((intptr_t)start_line), live[4]);
-      ok = live[4] != 0;
-    }
-    if (ok) {
-      live[4] = oti_cons(rt, live[3], live[4]);
-      ok = live[4] != 0;
-    }
-    if (ok) {
-      live[4] = oti_cons(rt, live[2], live[4]);
-      ok = live[4] != 0;
-    }
-    if (ok) {
-      ot_value node = oti_cons(rt, live[4], OT_EMPTY);
-      ok = node != 0;
-      if (ok) {
-        if (live[0] == OT_EMPTY) live[0] = node;
-        else oti_as_pair(live[1])->cdr = node;
-        live[1] = node;
-      }
+      if (live[0] == OT_EMPTY) live[0] = node;
+      else oti_as_pair(live[1])->cdr = node;
+      live[1] = node;
     }
   }
   ot_value result = ok ? live[0] : 0;

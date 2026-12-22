@@ -3,10 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static ot_value key(ot_state* rt, const char* name) {
-  return oti_intern(rt, K_KEYWORD, name, strlen(name));
-}
-
 static ot_value symbol(ot_state* rt, ot_value v) {
   if (oti_kind(v, K_SYMBOL)) return v;
   if (!oti_kind(v, K_KEYWORD) && !oti_kind(v, K_STRING))
@@ -24,7 +20,7 @@ static ot_value field(ot_state* rt, ot_value table, const char* name) {
   if (!oti_kind(table, K_TABLE)) return OT_NIL;
   oti_roots root;
   oti_roots_push(&rt->heap, &root, &table, 1);
-  ot_value k = key(rt, name);
+  ot_value k = oti_name(rt, K_KEYWORD, name);
   ot_value result = k ? oti_table_get(rt, table, k, OT_NIL) : 0;
   oti_roots_pop(&rt->heap, &root);
   return result;
@@ -66,20 +62,20 @@ static ot_value message_condition(ot_state* rt, ot_value message, size_t first, 
       registered = values[4] && oti_table_set(rt, rt->condition_types, values[2], values[4]);
     }
   }
-  ot_value k = key(rt, ":type");
+  ot_value k = oti_name(rt, K_KEYWORD, ":type");
   bool ok = registered && values[1] && values[2] && k && oti_table_set(rt, values[1], k, values[2]);
   if (ok) {
-    k = key(rt, ":message");
+    k = oti_name(rt, K_KEYWORD, ":message");
     ok = k && oti_table_set(rt, values[1], k, values[0]);
   }
   if (ok && code) {
     values[4] = oti_text(rt, K_STRING, code, strlen(code));
-    k = key(rt, ":code");
+    k = oti_name(rt, K_KEYWORD, ":code");
     ok = values[4] && k && oti_table_set(rt, values[1], k, values[4]);
   }
   if (ok && count) {
     values[3] = oti_array_from(rt, first, count);
-    k = key(rt, ":data");
+    k = oti_name(rt, K_KEYWORD, ":data");
     ok = values[3] && k && oti_table_set(rt, values[1], k, values[3]);
   }
   ot_value result = ok ? values[1] : 0;
@@ -97,7 +93,7 @@ ot_value oti_condition_of(ot_state* rt, const oti_error_record* e) {
   bool ok = live[0] != 0;
   if (ok && e->who) {
     live[1] = oti_text(rt, K_STRING, e->who, strlen(e->who));
-    ot_value k = live[1] ? key(rt, ":who") : 0;
+    ot_value k = live[1] ? oti_name(rt, K_KEYWORD, ":who") : 0;
     ok = k && oti_table_set(rt, live[0], k, live[1]);
   }
   const char* names[] = {":name", ":label"};
@@ -105,11 +101,11 @@ ot_value oti_condition_of(ot_state* rt, const oti_error_record* e) {
   for (size_t i = 0; ok && i < 2; i++)
     if (texts[i]) {
       live[1] = oti_text(rt, K_STRING, texts[i], strlen(texts[i]));
-      ot_value k = live[1] ? key(rt, names[i]) : 0;
+      ot_value k = live[1] ? oti_name(rt, K_KEYWORD, names[i]) : 0;
       ok = k && oti_table_set(rt, live[0], k, live[1]);
     }
   if (ok && e->has_value) {
-    ot_value k = key(rt, ":value");
+    ot_value k = oti_name(rt, K_KEYWORD, ":value");
     ok = k && oti_table_set(rt, live[0], k, e->slots[OTI_ERROR_VALUE]);
   }
   if (ok && e->tag) {
@@ -125,7 +121,7 @@ ot_value oti_condition_of(ot_state* rt, const oti_error_record* e) {
       rt->sp = base + n;
       live[1] = oti_array_from(rt, base, n);
       rt->sp = base;
-      ot_value k = live[1] ? key(rt, ":data") : 0;
+      ot_value k = live[1] ? oti_name(rt, K_KEYWORD, ":data") : 0;
       ok = k && oti_table_set(rt, live[0], k, live[1]);
     }
   }
@@ -339,55 +335,36 @@ void oti_signal_error(ot_state* rt) {
   } else oti_drop_error(rt, &saved, &saved_roots);
 }
 
-ot_value oti_decode_error(ot_state* rt, size_t position) {
-  ot_value v[] = {OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, v, 2);
-  v[0] = oti_text(rt, K_STRING, "invalid UTF-8", 13);
-  if (v[0]) v[0] = message_condition(rt, v[0], 0, 0, NULL);
-  bool ok = v[0] != 0;
+/* Raise a condition of type with message and the count fields that follow in
+ * fields: key and value pairs, the values from the stack at base, which this
+ * pops. */
+static ot_value raise_with(ot_state* rt, const char* type, const char* message, size_t base,
+                           size_t count, const char* const* keys) {
+  size_t table = rt->sp;
+  ot_value text = oti_failed(rt) ? 0 : oti_string(rt, message);
+  bool ok = text && oti_push(rt, message_condition(rt, text, 0, 0, NULL)) &&
+            oti_push(rt, oti_name(rt, K_SYMBOL, type)) && oti_pop_field(rt, table, ":type");
+  for (size_t i = 0; ok && i < count; i++)
+    ok = oti_push(rt, rt->stack[base + i]) && oti_pop_field(rt, table, keys[i]);
   if (ok) {
-    v[1] = oti_intern(rt, K_SYMBOL, "decode-error", 12);
-    ot_value k = key(rt, ":type");
-    ok = v[1] && k && oti_table_set(rt, v[0], k, v[1]);
-  }
-  if (ok) {
-    ot_value k = key(rt, ":position");
-    ok = k && oti_table_set(rt, v[0], k, ot_int((intptr_t)position));
-  }
-  if (ok) {
-    rt->condition_values[0] = v[0];
+    rt->condition_values[0] = rt->stack[table];
     rt->raised = true;
-    oti_error(rt, "invalid UTF-8");
+    oti_error(rt, message);
   }
-  oti_roots_pop(&rt->heap, &roots);
+  rt->sp = base;
   return 0;
 }
 
+ot_value oti_decode_error(ot_state* rt, size_t position) {
+  size_t base = rt->sp;
+  oti_push(rt, ot_int((intptr_t)position));
+  return raise_with(rt, "decode-error", "invalid UTF-8", base, 1, (const char*[]){":position"});
+}
+
 ot_value oti_io_error(ot_state* rt, const char* reason) {
-  ot_value v[] = {OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, v, 2);
-  v[0] = oti_text(rt, K_STRING, "port operation failed", 21);
-  if (v[0]) v[0] = message_condition(rt, v[0], 0, 0, NULL);
-  bool ok = v[0] != 0;
-  if (ok) {
-    v[1] = oti_intern(rt, K_SYMBOL, "io-error", 8);
-    ot_value k = key(rt, ":type");
-    ok = v[1] && k && oti_table_set(rt, v[0], k, v[1]);
-  }
-  if (ok) {
-    v[1] = key(rt, reason);
-    ot_value k = key(rt, ":reason");
-    ok = v[1] && k && oti_table_set(rt, v[0], k, v[1]);
-  }
-  if (ok) {
-    rt->condition_values[0] = v[0];
-    rt->raised = true;
-    oti_error(rt, "port operation failed");
-  }
-  oti_roots_pop(&rt->heap, &roots);
-  return 0;
+  size_t base = rt->sp;
+  oti_push(rt, oti_name(rt, K_KEYWORD, reason));
+  return raise_with(rt, "io-error", "port operation failed", base, 1, (const char*[]){":reason"});
 }
 
 ot_value oti_file_error(ot_state* rt, const char* op, ot_value path, int error) {
@@ -398,63 +375,31 @@ ot_value oti_file_error(ot_state* rt, const char* op, ot_value path, int error) 
                        : error == ENOTDIR                  ? ":not-directory"
                        : error == ENOSPC                   ? ":no-space"
                                                            : ":other";
-  ot_value v[] = {path, OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, v, 3);
+  size_t base = rt->sp;
   const char* detail = strerror(error);
-  v[1] = oti_text(rt, K_STRING, detail, strlen(detail));
-  if (v[1]) v[1] = message_condition(rt, v[1], 0, 0, NULL);
-  bool ok = v[1] != 0;
-  const char* keys[] = {":type", ":op", ":path", ":reason", ":detail"};
-  for (size_t i = 0; ok && i < 5; i++) {
-    if (i == 0) v[2] = oti_intern(rt, K_SYMBOL, "file-error", 10);
-    else if (i == 1) v[2] = oti_intern(rt, K_SYMBOL, op, strlen(op));
-    else if (i == 2) v[2] = v[0];
-    else if (i == 3) v[2] = key(rt, reason);
-    else v[2] = oti_text(rt, K_STRING, detail, strlen(detail));
-    ot_value k = key(rt, keys[i]);
-    ok = v[2] && k && oti_table_set(rt, v[1], k, v[2]);
-  }
-  if (ok) {
-    rt->condition_values[0] = v[1];
-    rt->raised = true;
-    oti_error(rt, detail);
-  }
-  oti_roots_pop(&rt->heap, &roots);
-  return 0;
+  oti_push(rt, path);
+  oti_push(rt, oti_name(rt, K_SYMBOL, op));
+  oti_push(rt, oti_name(rt, K_KEYWORD, reason));
+  oti_push(rt, oti_string(rt, detail));
+  return raise_with(rt, "file-error", detail, base, 4,
+                    (const char*[]){":path", ":op", ":reason", ":detail"});
 }
 
 ot_value oti_ffi_error(ot_state* rt, const char* operation, const char* reason,
                        const char* message) {
   /* The strings may point into managed strings, which collection moves. */
-  size_t op_length = strlen(operation) + 1, why_length = strlen(reason) + 1;
-  size_t length = strlen(message) + 1;
-  char* op = malloc(op_length + why_length + length);
-  if (!op) return oti_fail(rt, "out of host memory");
-  char *why = op + op_length, *detail = why + why_length;
-  memcpy(op, operation, op_length);
-  memcpy(why, reason, why_length);
-  memcpy(detail, message, length);
-  ot_value live[] = {OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 2);
-  live[0] = oti_text(rt, K_STRING, detail, strlen(detail));
-  if (live[0]) live[0] = message_condition(rt, live[0], 0, 0, NULL);
-  bool ok = live[0] != 0;
-  const char* names[] = {":type",   ":operation", ":reason",       ":library",
-                         ":symbol", ":argument",  ":expected-type"};
-  const char* values[] = {"ffi-error", op, why};
-  for (size_t i = 0; ok && i < 7; i++) {
-    live[1] = i < 3 ? oti_intern(rt, K_SYMBOL, values[i], strlen(values[i])) : OT_FALSE;
-    ot_value k = key(rt, names[i]);
-    ok = live[1] && k && oti_table_set(rt, live[0], k, live[1]);
+  char* detail = oti_strndup(rt, message, strlen(message));
+  char* why = detail ? oti_strndup(rt, reason, strlen(reason)) : NULL;
+  size_t base = rt->sp;
+  if (why) {
+    oti_push(rt, oti_name(rt, K_SYMBOL, operation));
+    oti_push(rt, oti_name(rt, K_SYMBOL, why));
+    for (int i = 0; i < 4; i++) oti_push(rt, OT_FALSE);
+    raise_with(rt, "ffi-error", detail, base, 6,
+               (const char*[]){":operation", ":reason", ":library", ":symbol", ":argument",
+                               ":expected-type"});
   }
-  if (ok) {
-    rt->condition_values[0] = live[0];
-    rt->raised = true;
-    oti_error(rt, detail);
-  }
-  oti_roots_pop(&rt->heap, &roots);
-  free(op);
+  free(detail);
+  free(why);
   return 0;
 }

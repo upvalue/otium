@@ -179,6 +179,55 @@ ot_value oti_cons(ot_state* rt, ot_value car, ot_value cdr) {
   return result;
 }
 
+bool oti_push(ot_state* rt, ot_value value) {
+  size_t top = rt->sp;
+  if (!value) return false;
+  if (!oti_stack(rt, top + 1)) return false;
+  rt->stack[top] = value;
+  rt->sp = top + 1;
+  return true;
+}
+
+ot_value oti_pop_list(ot_state* rt, size_t base) {
+  ot_value list = oti_failed(rt) ? 0 : oti_list_from(rt, base, rt->sp - base);
+  rt->sp = base;
+  return list;
+}
+
+ot_value oti_pop_array(ot_state* rt, size_t base) {
+  ot_value array = oti_failed(rt) ? 0 : oti_array_from(rt, base, rt->sp - base);
+  rt->sp = base;
+  return array;
+}
+
+bool oti_pop_field(ot_state* rt, size_t table, const char* key) {
+  if (oti_failed(rt)) return false;
+  ot_value k = oti_name(rt, K_KEYWORD, key);
+  bool ok = k && oti_table_set(rt, rt->stack[table], k, rt->stack[rt->sp - 1]);
+  rt->sp = rt->sp - 1;
+  return ok;
+}
+
+ot_value oti_string(ot_state* rt, const char* text) {
+  return oti_text(rt, K_STRING, text, strlen(text));
+}
+
+ot_value oti_name(ot_state* rt, unsigned kind, const char* text) {
+  return oti_intern(rt, kind, text, strlen(text));
+}
+
+size_t oti_list_length(ot_value list) {
+  /* slow follows at half speed: they meet only in a cycle. */
+  size_t length = 0;
+  for (ot_value slow = list; oti_kind(list, K_PAIR);) {
+    list = oti_cdr(list);
+    if (++length % 2) continue;
+    slow = oti_cdr(slow);
+    if (list == slow) return OTI_CYCLIC;
+  }
+  return list == OT_EMPTY ? length : OTI_IMPROPER;
+}
+
 bool oti_coded_error(ot_state* rt, const char* code, const char* message) {
   return oti_coded_errorf(rt, code, "%s", message);
 }
@@ -299,10 +348,8 @@ bool oti_interrupt_point(ot_state* rt) {
   if (oti_unbound(hook_value(rt, rt->interrupt_handler))) return interrupt_now(rt);
   ot_value reason = ot_int(*rt->interrupt_flag);
   *rt->interrupt_flag = 0;
-  ot_value args = oti_alloc(rt, K_PAIR, 2, 0);
+  ot_value args = oti_cons(rt, reason, OT_EMPTY);
   if (!args) return false;
-  oti_as_pair(args)->car = reason;
-  oti_as_pair(args)->cdr = OT_EMPTY;
   ot_value result = oti_call_list(rt, hook_value(rt, rt->interrupt_handler), args);
   if (!result) return false;
   if (result != OT_TRUE) return true;
@@ -890,16 +937,16 @@ void ot_destroy(ot_state* rt) {
 
 static bool evaluate_top(ot_state* rt, const oti_ast* form, ot_value* result);
 
-static bool document(ot_state* rt, uint32_t index, const oti_ast* doc) {
-  char* text = NULL;
-  size_t length = doc ? doc->as.text.size : 0;
-  if (doc) {
-    text = oti_strndup(rt, doc->as.text.data, length);
-    if (!text) return false;
-  }
-  free(rt->global_info[index].doc.text);
-  rt->global_info[index].doc = (oti_documentation){text, length};
+bool oti_document(ot_state* rt, uint32_t cell, const char* text, size_t length) {
+  char* copy = text ? oti_strndup(rt, text, length) : NULL;
+  if (text && !copy) return false;
+  free(rt->global_info[cell].doc.text);
+  rt->global_info[cell].doc = (oti_documentation){copy, length};
   return true;
+}
+
+static bool document(ot_state* rt, uint32_t index, const oti_ast* doc) {
+  return oti_document(rt, index, doc ? doc->as.text.data : NULL, doc ? doc->as.text.size : 0);
 }
 
 static bool load_boot(ot_state* rt);

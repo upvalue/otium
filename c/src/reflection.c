@@ -67,24 +67,74 @@ BUILTIN(reflection_binding_doc) {
   if (index == UINT32_MAX || oti_unbound(oti_global_value(rt, index))) return OT_NIL;
   const oti_global_info* info = &rt->global_info[index];
   const char* space = rt->namespaces[info->space];
-  size_t space_length = strlen(space), local_length = strlen(info->name);
-  ot_value live[] = {OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 2);
-  oti_span parts[] = {{space, space_length}, {"/", 1}, {info->name, local_length}};
-  live[0] = oti_text_join(rt, K_STRING, parts, 3);
-  info = &rt->global_info[index];
-  if (live[0] && info->doc.text) live[1] = oti_text(rt, K_STRING, info->doc.text, info->doc.length);
-  ot_value result = 0;
-  if (live[0] && live[1]) {
-    result = oti_alloc(rt, K_PAIR, 2, 0);
-    if (result) {
-      oti_as_pair(result)->car = live[0];
-      oti_as_pair(result)->cdr = live[1];
-    }
+  oti_span parts[] = {{space, strlen(space)}, {"/", 1}, {info->name, info->length}};
+  size_t base = rt->sp;
+  if (!oti_push(rt, oti_text_join(rt, K_STRING, parts, 3))) return 0;
+  const oti_documentation* doc = &rt->global_info[index].doc;
+  ot_value text = doc->text ? oti_text(rt, K_STRING, doc->text, doc->length) : OT_NIL;
+  ot_value name_string = rt->stack[base];
+  rt->sp = base;
+  return text ? oti_cons(rt, name_string, text) : 0;
+}
+
+/* An arity mask, as in procedure-arity-mask: bit n is set when n arguments
+ * are accepted, and the mask is negative when any number above the required
+ * count is. #f for anything but an Otium function or a builtin. */
+static ot_value arity_mask(ot_state* rt, ot_value value) {
+  unsigned low, high;
+  bool any;
+  if ((value & 255) == TAG_BUILTIN) {
+    const oti_builtin_def* def = oti_builtin_defs[value >> 8];
+    low = def->min;
+    any = def->max == ANY;
+    high = any ? low : def->max;
+  } else {
+    const oti_function* fn = oti_kind(value, K_CLOSURE) ? oti_closure_fn(rt, value) : NULL;
+    if (!fn || fn->arity + fn->optional > 60) return OT_FALSE;
+    low = (unsigned)fn->arity;
+    high = (unsigned)(fn->arity + fn->optional);
+    any = fn->rest;
   }
-  oti_roots_pop(&rt->heap, &roots);
+  if (any) return ot_int(-((intptr_t)1 << low));
+  return ot_int((((intptr_t)1 << (high - low + 1)) - 1) << low);
+}
+
+/* (%cell-info cell [space]): [namespace name kind public? doc arity-mask value]
+ * of a global, by number, where namespace is a number too. nil when it isn't
+ * defined, or isn't in namespace space, and #f past the last global. */
+BUILTIN(reflection_cell_info) {
+  size_t cell, space = SIZE_MAX;
+  if (!oti_natural(rt->stack[first], &cell))
+    return oti_fail_type(rt, self->name, "a cell number", rt->stack[first]);
+  if (count == 2 && !oti_natural(rt->stack[first + 1], &space))
+    return oti_fail_type(rt, self->name, "a namespace number", rt->stack[first + 1]);
+  if (cell >= rt->global_count) return OT_FALSE;
+  const oti_global_info* info = &rt->global_info[cell];
+  ot_value value = oti_global_value(rt, (uint32_t)cell);
+  if ((count == 2 && info->space != space) || !info->defined || oti_unbound(value)) return OT_NIL;
+  const char* kind = info->macro ? ":macro" : oti_procedure(value) ? ":function" : ":value";
+  size_t base = rt->sp;
+  oti_push(rt, value);
+  oti_push(rt, ot_int((intptr_t)info->space));
+  oti_push(rt, oti_text(rt, K_STRING, info->name, info->length));
+  oti_push(rt, oti_name(rt, K_KEYWORD, kind));
+  info = &rt->global_info[cell];
+  oti_push(rt, ot_bool(!info->is_private));
+  oti_push(rt, info->doc.text ? oti_text(rt, K_STRING, info->doc.text, info->doc.length) : OT_NIL);
+  if (oti_failed(rt)) return 0;
+  oti_push(rt, arity_mask(rt, rt->stack[base]));
+  oti_push(rt, rt->stack[base]);
+  ot_value result = oti_pop_array(rt, base + 1);
+  rt->sp = base;
   return result;
+}
+
+/* Every namespace's name, in order of their numbers. */
+BUILTIN(reflection_namespaces) {
+  size_t base = rt->sp;
+  for (size_t i = 0; i < rt->namespace_count; i++)
+    oti_push(rt, oti_name(rt, K_SYMBOL, rt->namespaces[i]));
+  return oti_pop_array(rt, base);
 }
 
 const oti_builtin_def oti_reflection_builtins[] = {
@@ -94,5 +144,7 @@ const oti_builtin_def oti_reflection_builtins[] = {
     {"buffer?", 1, 1, oti_kind_p, .op = K_BUFFER},
     {"current-ns", 0, 0, reflection_current_ns},
     {"%binding-doc", 1, 1, reflection_binding_doc},
+    {"%cell-info", 1, 2, reflection_cell_info},
+    {"%namespace-list", 0, 0, reflection_namespaces},
     {0},
 };

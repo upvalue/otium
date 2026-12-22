@@ -667,6 +667,32 @@ bool oti_coded_errorf(ot_state* rt, const char* code, const char* format, ...)
     __attribute__((format(printf, 3, 4)));
 /* Record an error and return 0, the failure result of a builtin. */
 ot_value oti_fail(ot_state* rt, const char* message);
+/* Building results. Values go on the value stack, where they are rooted, and
+ * are then gathered from a height of it:
+ *
+ *   size_t base = rt->sp;
+ *   oti_push(rt, a);
+ *   oti_push(rt, oti_text(rt, K_STRING, text, n));
+ *   return oti_pop_list(rt, base);
+ *
+ * Pushing 0, the result of something that failed, or failing to push leaves
+ * an error recorded, and the pop then returns 0, so only the pop needs
+ * checking. A pop puts the stack back to base either way. */
+bool oti_push(ot_state* rt, ot_value value);
+ot_value oti_pop_list(ot_state* rt, size_t base);
+ot_value oti_pop_array(ot_state* rt, size_t base);
+/* Set key, such as ":type", of the table in stack[table] to the value on top
+ * of the stack, and pop it. */
+bool oti_pop_field(ot_state* rt, size_t table, const char* key);
+/* A string from a C string. */
+ot_value oti_string(ot_state* rt, const char* text);
+/* A symbol or keyword from a C string. */
+ot_value oti_name(ot_state* rt, unsigned kind, const char* text);
+/* The length of a list, or one of these, which are above any length. */
+#define OTI_CYCLIC (SIZE_MAX - 1)
+#define OTI_IMPROPER SIZE_MAX
+
+size_t oti_list_length(ot_value list);
 /* A new pair. car and cdr are rooted across the allocation. */
 ot_value oti_cons(ot_state* rt, ot_value car, ot_value cdr);
 bool oti_error(ot_state* rt, const char* message);
@@ -786,6 +812,8 @@ static inline ot_value oti_alloc(ot_state* rt, uint32_t kind, uint32_t fields, s
   return oti_alloc_slow(rt, kind, fields, bytes);
 }
 
+/* Set a global's docstring, or with NULL drop it. */
+bool oti_document(ot_state* rt, uint32_t cell, const char* text, size_t length);
 uint32_t oti_global(ot_state* rt, const char* name, size_t length);
 uint32_t oti_lookup_global(ot_state* rt, const char* name, size_t length);
 uint32_t oti_resolve_global(ot_state* rt, const char* name, size_t length);
@@ -842,6 +870,11 @@ oti_ast* oti_expand_form(ot_state* rt, const oti_ast* form, oti_arena* arena);
 bool oti_drive(ot_state* rt, size_t stop_frames);
 bool oti_invoke(ot_state* rt, size_t argc, ot_value* result);
 bool oti_apply(ot_state* rt, size_t call, size_t argc, bool tail);
+/* Spread apply's final list into the call at rt->stack[call]. */
+bool oti_spread(ot_state* rt, size_t call, size_t* argc);
+/* True, with an error, when index is the cell of a builtin the compilers turn
+ * into instructions, which can't be redefined. */
+bool oti_inlined_cell(ot_state* rt, uint32_t index);
 void oti_restore_params(ot_state* rt, size_t count);
 bool oti_bind_param(ot_state* rt, ot_value param, ot_value value);
 ot_value oti_param_call(ot_state* rt, ot_value param, size_t count);

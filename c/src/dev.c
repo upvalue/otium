@@ -46,16 +46,9 @@ BUILTIN(dev_fds) {
   int* pairs = n ? malloc(n * sizeof(int)) : NULL;
   if (n && !pairs) return oti_fail(rt, "out of host memory");
   oti_dev_fds(pairs, n);
-  if (!oti_stack(rt, base + n)) {
-    free(pairs);
-    return 0;
-  }
-  for (size_t i = 0; i < n; i++) rt->stack[base + i] = ot_int(pairs[i]);
+  for (size_t i = 0; i < n; i++) oti_push(rt, ot_int(pairs[i]));
   free(pairs);
-  rt->sp = base + n;
-  ot_value result = oti_array_from(rt, base, n);
-  rt->sp = base;
-  return result;
+  return oti_pop_array(rt, base);
 }
 
 BUILTIN(dev_next) {
@@ -86,162 +79,6 @@ BUILTIN(dev_private_directory) {
 BUILTIN(dev_realpath) {
   const char* path = dev_path(rt, "otium.dev/%realpath", rt->stack[first]);
   return path ? dev_string(rt, oti_dev_realpath(path)) : 0;
-}
-
-/* Push value onto the list in *list. Both must be rooted by the caller. */
-static bool dev_push(ot_state* rt, ot_value* list, ot_value* value) {
-  ot_value pair = oti_alloc(rt, K_PAIR, 2, 0);
-  if (!pair) return false;
-  oti_as_pair(pair)->car = *value;
-  oti_as_pair(pair)->cdr = *list;
-  *list = pair;
-  return true;
-}
-
-BUILTIN(dev_namespace_names) {
-  ot_value v[] = {OT_EMPTY, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, v, 2);
-  bool ok = true;
-  for (size_t i = rt->namespace_count; ok && i; i--) {
-    const char* name = rt->namespaces[i - 1];
-    ok = (v[1] = oti_intern(rt, K_SYMBOL, name, strlen(name))) && dev_push(rt, &v[0], &v[1]);
-  }
-  oti_roots_pop(&rt->heap, &roots);
-  return ok ? v[0] : 0;
-}
-
-/* An arity mask, as in procedure-arity-mask: bit n is set when n arguments are accepted,
- * and the mask is negative when any number above the required count is. */
-static ot_value arity_mask(ot_state* rt, ot_value value) {
-  if (!oti_kind(value, K_CLOSURE)) return OT_FALSE;
-  const oti_function* fn = oti_closure_fn(rt, value);
-  if (!fn) return OT_FALSE;
-  if (fn->arity + fn->optional > 60) return OT_FALSE;
-  if (fn->rest) return ot_int(-((intptr_t)1 << fn->arity));
-  return ot_int((((intptr_t)1 << (fn->optional + 1)) - 1) << fn->arity);
-}
-
-/* Each binding defined in a namespace as (name kind public? doc arity-mask),
- * where arity-mask is #f for anything but an Otium function. */
-BUILTIN(dev_namespace_bindings) {
-  ot_value name = rt->stack[first];
-  if (!oti_kind(name, K_SYMBOL))
-    return oti_fail_type(rt, "otium.dev/%namespace-bindings", "a namespace symbol", name);
-  size_t length;
-  const char* text = oti_text_bytes(name, &length);
-  uint32_t space = UINT32_MAX;
-  for (size_t i = 0; i < rt->namespace_count; i++)
-    if (strlen(rt->namespaces[i]) == length && !memcmp(rt->namespaces[i], text, length))
-      space = (uint32_t)i;
-  if (space == UINT32_MAX) return oti_fail(rt, "bindings: unknown namespace");
-  /* v: the result, one entry being built, and the field being added. */
-  ot_value v[] = {OT_EMPTY, OT_EMPTY, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, v, 3);
-  bool ok = true;
-  for (size_t i = 0; ok && i < rt->global_count; i++) {
-    const oti_global_info* info = &rt->global_info[i];
-    if (info->space != space || !info->defined || oti_unbound(oti_global_value(rt, (uint32_t)i)))
-      continue;
-    const char* kind = info->macro                                        ? ":macro"
-                       : oti_procedure(oti_global_value(rt, (uint32_t)i)) ? ":function"
-                                                                          : ":value";
-    v[1] = OT_EMPTY;
-    v[2] = arity_mask(rt, oti_global_value(rt, (uint32_t)i));
-    ok = dev_push(rt, &v[1], &v[2]);
-    ok = ok &&
-         (v[2] = oti_text(rt, K_STRING, info->doc.text ? info->doc.text : "",
-                          info->doc.text ? info->doc.length : 0)) &&
-         dev_push(rt, &v[1], &v[2]);
-    v[2] = ot_bool(!rt->global_info[i].is_private);
-    ok = ok && dev_push(rt, &v[1], &v[2]);
-    ok = ok && (v[2] = oti_intern(rt, K_KEYWORD, kind, strlen(kind))) && dev_push(rt, &v[1], &v[2]);
-    ok = ok &&
-         (v[2] =
-              oti_intern(rt, K_SYMBOL, rt->global_info[i].name, strlen(rt->global_info[i].name))) &&
-         dev_push(rt, &v[1], &v[2]);
-    ok = ok && dev_push(rt, &v[0], &v[1]);
-  }
-  oti_roots_pop(&rt->heap, &roots);
-  return ok ? v[0] : 0;
-}
-
-/* Catalog pages in stable runtime index order, not sorted. space=-1 lists
- * namespaces; otherwise it is a namespace ID. end=-1 captures a high watermark.
- * Result (next end rows); row (id bounded-name kind public? truncated?). */
-BUILTIN(dev_catalog) {
-  for (size_t i = 0; i < 3; i++)
-    if (!ot_is_int(rt->stack[first + i]))
-      return oti_fail_type(rt, "otium.dev/%catalog", "an integer cursor", rt->stack[first + i]);
-  intptr_t space = ot_to_int(rt->stack[first]), start = ot_to_int(rt->stack[first + 1]);
-  intptr_t stop = ot_to_int(rt->stack[first + 2]);
-  if (space < -1 || (space >= 0 && (size_t)space >= rt->namespace_count))
-    return oti_fail(rt, "unknown namespace ID");
-  size_t total = space == -1 ? rt->namespace_count : rt->global_count;
-  if (stop == -1) stop = (intptr_t)total;
-  if (start < 0 || stop < start || (size_t)stop > total)
-    return oti_fail(rt, "invalid catalog cursor");
-  ot_value live[] = {OT_EMPTY, OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 3);
-  size_t at = (size_t)start, scanned = 0, found = 0;
-  bool ok = true;
-  while (ok && at < (size_t)stop && scanned++ < 512 && found < 64) {
-    size_t id = at++;
-    const char* name;
-    size_t length;
-    bool is_public = true, truncated = false;
-    const char* kind = "namespace";
-    if (space == -1) {
-      name = rt->namespaces[id];
-      length = strnlen(name, 257);
-      truncated = length > 256;
-      if (truncated) length = 256;
-    } else {
-      const oti_global_info* info = &rt->global_info[id];
-      if (info->space != (uint32_t)space || !info->defined ||
-          oti_unbound(oti_global_value(rt, (uint32_t)id)))
-        continue;
-      name = info->name;
-      length = info->length < 256 ? info->length : 256;
-      truncated = info->length > 256;
-      is_public = !info->is_private;
-      kind = info->macro                                         ? "macro"
-             : oti_procedure(oti_global_value(rt, (uint32_t)id)) ? "function"
-                                                                 : "value";
-    }
-    /* Names are previews, never used to resolve the selected binding. */
-    while (length && ((unsigned char)name[length] & 0xc0) == 0x80) length--;
-    live[1] = oti_text(rt, K_STRING, name, length);
-    live[2] = live[1] ? dev_string(rt, kind) : 0;
-    if (live[2]) {
-      ot_value tail = oti_cons(rt, ot_bool(truncated), OT_EMPTY);
-      if (tail) tail = oti_cons(rt, ot_bool(is_public), tail);
-      live[2] = tail ? oti_cons(rt, live[2], tail) : 0;
-    }
-    if (live[2]) live[2] = oti_cons(rt, live[1], live[2]);
-    if (live[2]) live[2] = oti_cons(rt, ot_int((intptr_t)id), live[2]);
-    ok = live[2] && dev_push(rt, &live[0], &live[2]);
-    found++;
-  }
-  if (ok) {
-    live[0] = oti_cons(rt, live[0], OT_EMPTY);
-    if (live[0]) live[0] = oti_cons(rt, ot_int(stop), live[0]);
-    if (live[0]) live[0] = oti_cons(rt, ot_int((intptr_t)at), live[0]);
-  }
-  ot_value result = ok ? live[0] : 0;
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
-}
-
-BUILTIN(dev_binding_value) {
-  intptr_t id;
-  if (!dev_integer(rt, self->name, first, &id)) return 0;
-  if (id < 0 || (size_t)id >= rt->global_count || !rt->global_info[id].defined ||
-      oti_unbound(oti_global_value(rt, (uint32_t)id)))
-    return oti_fail(rt, "binding no longer available");
-  return oti_global_value(rt, (uint32_t)id);
 }
 
 /* The same completeness scanner used by the CLI. Bounded input, no evaluation. */
@@ -291,8 +128,6 @@ BUILTIN(dev_set_param_default) {
 }
 
 const oti_builtin_def oti_dev_builtins[] = {
-    {"otium.dev/%catalog", 3, 3, dev_catalog},
-    {"otium.dev/%binding-value", 1, 1, dev_binding_value},
     {"otium.dev/%scan-source", 1, 1, dev_scan_source},
     {"otium.dev/%prepare-in", 2, 2, dev_prepare_in},
     {"otium.dev/%set-param-default!", 2, 2, dev_set_param_default},
@@ -307,7 +142,5 @@ const oti_builtin_def oti_dev_builtins[] = {
     {"otium.dev/%uid", 0, 0, dev_uid},
     {"otium.dev/%private-directory!", 1, 1, dev_private_directory},
     {"otium.dev/%realpath", 1, 1, dev_realpath},
-    {"otium.dev/%namespace-names", 0, 0, dev_namespace_names},
-    {"otium.dev/%namespace-bindings", 1, 1, dev_namespace_bindings},
     {0},
 };

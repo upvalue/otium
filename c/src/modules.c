@@ -156,24 +156,11 @@ static bool install_import(ot_state* rt, const oti_ast* name, uint32_t target, b
 /* Tell the load hook, if any, that a module file is about to be loaded. */
 static bool notify_load(ot_state* rt, uint32_t space, const char* path) {
   if (rt->load_hook == UINT32_MAX || oti_unbound(oti_global_value(rt, rt->load_hook))) return true;
-  ot_value v[] = {OT_NIL, OT_NIL, OT_EMPTY};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, v, 3);
-  const char* name = rt->namespaces[space];
-  bool ok = (v[0] = oti_intern(rt, K_SYMBOL, name, strlen(name))) &&
-            (v[1] = oti_text(rt, K_STRING, path, strlen(path)));
-  for (int i = 1; ok && i >= 0; i--) {
-    ot_value pair = oti_alloc(rt, K_PAIR, 2, 0);
-    if (!pair) ok = false;
-    else {
-      oti_as_pair(pair)->car = v[i];
-      oti_as_pair(pair)->cdr = v[2];
-      v[2] = pair;
-    }
-  }
-  ok = ok && oti_call_list(rt, oti_global_value(rt, rt->load_hook), v[2]) != 0;
-  oti_roots_pop(&rt->heap, &roots);
-  return ok;
+  size_t base = rt->sp;
+  oti_push(rt, oti_name(rt, K_SYMBOL, rt->namespaces[space]));
+  oti_push(rt, oti_string(rt, path));
+  ot_value args = oti_pop_list(rt, base);
+  return args && oti_call_list(rt, oti_global_value(rt, rt->load_hook), args);
 }
 
 static bool load_module(ot_state* rt, uint32_t space, bool reload) {

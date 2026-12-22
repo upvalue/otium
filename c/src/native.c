@@ -1600,17 +1600,8 @@ static W h_uninitialized(ot_state* rt, W captured) {
   oti_native_raise(rt);
 }
 
-static bool inlined_builtin_cell(ot_state* rt, uint32_t index) {
-  ot_value old = oti_global_value(rt, index);
-  if ((old & 255) != TAG_BUILTIN) return false;
-  unsigned id = (unsigned)(old >> 8);
-  if (!oti_inlined_builtin(id) || !oti_builtin_cell(rt, index, id)) return false;
-  oti_errorf(rt, "cannot redefine builtin: %s", rt->global_info[index].name);
-  return true;
-}
-
 static W h_define(ot_state* rt, W cell, W value) {
-  if (inlined_builtin_cell(rt, (uint32_t)cell) || oti_cell_locked(rt, (uint32_t)cell))
+  if (oti_inlined_cell(rt, (uint32_t)cell) || oti_cell_locked(rt, (uint32_t)cell))
     oti_native_raise(rt);
   rt->global_info[cell].defined = 1;
   rt->global_info[cell].macro = oti_kind(value, K_MACRO);
@@ -1623,7 +1614,7 @@ static W h_set_global(ot_state* rt, W cell, W value) {
     oti_coded_error(rt, "E0201", "cannot set an unbound global");
     oti_native_raise(rt);
   }
-  if (inlined_builtin_cell(rt, (uint32_t)cell) || oti_cell_locked(rt, (uint32_t)cell))
+  if (oti_inlined_cell(rt, (uint32_t)cell) || oti_cell_locked(rt, (uint32_t)cell))
     oti_native_raise(rt);
   rt->global_info[cell].macro = oti_kind(value, K_MACRO);
   oti_set_global(rt, (uint32_t)cell, value);
@@ -1834,40 +1825,6 @@ static const void* helper_address(uint64_t id) {
 
 #define APPLY_VALUE (((ot_value)B_APPLY << 8) | TAG_BUILTIN)
 
-/* Spread apply's final list into the call at rt->stack[call]. */
-static bool spread(ot_state* rt, size_t call, size_t* argc) {
-  if (!oti_check_arity(rt, "apply", *argc, 2, SIZE_MAX)) return false;
-  ot_value list = rt->stack[call + *argc];
-  bool array = oti_kind(list, K_ARRAY);
-  ot_value cursor = array || list == OT_NIL ? OT_EMPTY : list, slow = cursor;
-  size_t length = array ? oti_as_array(list)->length : 0, prefix = *argc - 2;
-  while (oti_kind(cursor, K_PAIR)) {
-    if (length >= rt->stack_limit) return oti_error(rt, "VM stack limit exceeded");
-    length++;
-    cursor = oti_cdr(cursor);
-    if (!(length & 1)) slow = oti_cdr(slow);
-    if (cursor != OT_EMPTY && cursor == slow)
-      return oti_error(rt, "apply needs an acyclic proper list");
-  }
-  if (cursor != OT_EMPTY) return oti_error(rt, "apply needs a proper list");
-  size_t count = prefix + length;
-  if (count > rt->stack_limit || call + 1 + count > rt->stack_limit)
-    return oti_error(rt, "VM stack limit exceeded");
-  if (!oti_stack(rt, call + 1 + count)) return false;
-  memmove(rt->stack + call, rt->stack + call + 1, (prefix + 1) * sizeof(ot_value));
-  if (array && length)
-    memcpy(rt->stack + call + 1 + prefix, oti_as_array_data(oti_as_array(list)->data)->items,
-           length * sizeof(ot_value));
-  else
-    for (size_t i = 0; i < length; i++) {
-      rt->stack[call + 1 + prefix + i] = oti_car(list);
-      list = oti_cdr(list);
-    }
-  *argc = count;
-  rt->sp = call + 1 + count;
-  return true;
-}
-
 /* The C half of the call_other stub: native.callee applied to native.argc
  * arguments in native.args. Returns the result, or 0 after leaving a closure
  * and its arguments in native.callee, native.argc and native.args for the
@@ -1897,7 +1854,7 @@ static W dispatch(ot_state* rt) {
   for (;;) {
     ot_value f = rt->stack[base];
     if (f == APPLY_VALUE) {
-      if (!spread(rt, base, &argc)) oti_native_raise(rt);
+      if (!oti_spread(rt, base, &argc)) oti_native_raise(rt);
       continue;
     }
     if (oti_kind(f, K_GENERIC) || oti_kind(f, K_NEXT)) {

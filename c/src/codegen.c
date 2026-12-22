@@ -51,16 +51,12 @@ BUILTIN(codegen_cell_builtin) {
 BUILTIN(codegen_cell_name) {
   uint32_t cell = 0;
   if (!cell_arg(rt, "%native-cell-name", rt->stack[first], &cell)) return 0;
-  const oti_global_info* info = &rt->global_info[cell];
-  ot_value live[] = {OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 2);
-  const char* space = rt->namespaces[info->space];
-  live[0] = oti_text(rt, K_STRING, space, strlen(space));
-  if (live[0]) live[1] = oti_text(rt, K_STRING, info->name, strlen(info->name));
-  ot_value result = live[0] && live[1] ? oti_cons(rt, live[0], live[1]) : 0;
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
+  size_t base = rt->sp;
+  oti_push(rt, oti_string(rt, rt->namespaces[rt->global_info[cell].space]));
+  ot_value name = oti_string(rt, rt->global_info[cell].name);
+  ot_value space = rt->stack[base];
+  rt->sp = base;
+  return name && !oti_failed(rt) ? oti_cons(rt, space, name) : 0;
 }
 
 BUILTIN(codegen_namespace) { return ot_int((intptr_t)rt->current_namespace); }
@@ -162,20 +158,11 @@ BUILTIN(codegen_read_forms) {
   size_t base = rt->sp;
   bool ok = true;
   oti_ast* form;
-  while (ok && (form = oti_reader_next(&reader))) {
-    ot_value v = oti_ast_datum(rt, form, true);
-    if (!v || !oti_stack(rt, rt->sp + 1)) ok = false;
-    else {
-      rt->stack[rt->sp] = v;
-      rt->sp = rt->sp + 1;
-    }
-  }
+  while (ok && (form = oti_reader_next(&reader))) ok = oti_push(rt, oti_ast_datum(rt, form, true));
   if (ok && reader.error) ok = oti_reader_error(rt, &reader);
   oti_reader_destroy(&reader);
   free(copy);
-  ot_value result = ok ? oti_array_from(rt, base, rt->sp - base) : 0;
-  rt->sp = base;
-  return result;
+  return oti_pop_array(rt, base);
 }
 
 /* Make a namespace, by name, the current one. */

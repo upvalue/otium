@@ -118,40 +118,39 @@ bool oti_leave(ot_state* rt, ot_value result) {
   return true;
 }
 
+/* Spread apply's final list into the call at rt->stack[call]. */
+bool oti_spread(ot_state* rt, size_t call, size_t* argc) {
+  if (!oti_check_arity(rt, "apply", *argc, 2, SIZE_MAX)) return false;
+  ot_value list = rt->stack[call + *argc];
+  bool array = oti_kind(list, K_ARRAY);
+  size_t prefix = *argc - 2, length = array            ? oti_as_array(list)->length
+                                      : list == OT_NIL ? 0
+                                                       : oti_list_length(list);
+  if (length == OTI_CYCLIC) return oti_error(rt, "apply needs an acyclic proper list");
+  if (length == OTI_IMPROPER) return oti_error(rt, "apply needs a proper list");
+  size_t count = prefix + length;
+  if (length > rt->stack_limit || count > rt->stack_limit || call + 1 + count > rt->stack_limit)
+    return oti_error(rt, "VM stack limit exceeded");
+  if (!oti_stack(rt, call + 1 + count)) return false;
+  memmove(rt->stack + call, rt->stack + call + 1, (prefix + 1) * sizeof(ot_value));
+  if (array && length)
+    memcpy(rt->stack + call + 1 + prefix, oti_as_array_data(oti_as_array(list)->data)->items,
+           length * sizeof(ot_value));
+  else
+    for (size_t i = 0; i < length; i++) {
+      rt->stack[call + 1 + prefix + i] = oti_car(list);
+      list = oti_cdr(list);
+    }
+  *argc = count;
+  /* Spread arguments may pass the caller's top; the stack never shrinks
+   * below a live frame. */
+  if (rt->sp < call + 1 + count) rt->sp = call + 1 + count;
+  return true;
+}
+
 bool oti_apply(ot_state* rt, size_t call, size_t argc, bool tail) {
   while (rt->stack[call] == VM_APPLY) {
-    if (!oti_check_arity(rt, "apply", argc, 2, SIZE_MAX)) return false;
-    ot_value list = rt->stack[call + argc];
-    bool array = oti_kind(list, K_ARRAY);
-    ot_value cursor = array || list == OT_NIL ? OT_EMPTY : list, slow = cursor;
-    size_t length = array ? oti_as_array(list)->length : 0, prefix = argc - 2;
-    while (oti_kind(cursor, K_PAIR)) {
-      if (length >= rt->stack_limit) return oti_error(rt, "VM stack limit exceeded");
-      length++;
-      cursor = oti_cdr(cursor);
-      if (!(length & 1)) slow = oti_cdr(slow);
-      if (cursor != OT_EMPTY && cursor == slow)
-        return oti_error(rt, "apply needs an acyclic proper list");
-    }
-    if (cursor != OT_EMPTY) return oti_error(rt, "apply needs a proper list");
-    if (length > rt->stack_limit || prefix > rt->stack_limit - length ||
-        call >= rt->stack_limit - prefix - length)
-      return oti_error(rt, "VM stack limit exceeded");
-    size_t count = prefix + length;
-    if (call + 1 + count > rt->stack_capacity && !oti_stack(rt, call + 1 + count)) return false;
-    memmove(rt->stack + call, rt->stack + call + 1, (prefix + 1) * sizeof(ot_value));
-    if (array && length) {
-      memcpy(rt->stack + call + 1 + prefix, oti_as_array_data(oti_as_array(list)->data)->items,
-             length * sizeof(ot_value));
-    } else
-      for (size_t i = 0; i < length; i++) {
-        rt->stack[call + 1 + prefix + i] = oti_car(list);
-        list = oti_cdr(list);
-      }
-    argc = count;
-    /* Spread arguments may pass the caller's top; the stack never shrinks
-     * below a live frame. */
-    if (call + 1 + argc > rt->sp) vm_height(rt, call + 1 + argc);
+    if (!oti_spread(rt, call, &argc)) return false;
   }
   ot_value target = rt->stack[call];
   if (oti_primitive_value(target)) {
@@ -231,12 +230,10 @@ static bool vm_install_try(ot_state* rt, size_t target, size_t slot) {
   return true;
 }
 
-static bool vm_unbound_global(ot_state* rt, uint32_t index) { return oti_unbound_error(rt, index); }
-
 /* True, with an error, when index is the cell of a builtin the compiler turns
  * into instructions. Those cells are immutable, so compiled code never needs
  * to check them. */
-static bool vm_inlined_builtin(ot_state* rt, uint32_t index) {
+bool oti_inlined_cell(ot_state* rt, uint32_t index) {
   ot_value old = oti_global_value(rt, index);
   if ((old & 255) != TAG_BUILTIN) return false;
   unsigned id = (unsigned)(old >> 8);
@@ -511,7 +508,7 @@ next:
       RELOAD();                                                                                    \
     }                                                                                              \
     if (VM_UNLIKELY(oti_unbound(v))) {                                                             \
-      vm_unbound_global(rt, index_);                                                               \
+      oti_unbound_error(rt, index_);                                                               \
       FAIL();                                                                                      \
     }                                                                                              \
   } while (0)
@@ -526,14 +523,14 @@ next:
       oti_coded_error(rt, "E0201", "cannot set an unbound global");
       FAIL();
     }
-    if (VM_UNLIKELY(vm_inlined_builtin(rt, index) || oti_cell_locked(rt, index))) FAIL();
+    if (VM_UNLIKELY(oti_inlined_cell(rt, index) || oti_cell_locked(rt, index))) FAIL();
     rt->global_info[index].macro = oti_kind(R[ins.a], K_MACRO);
     oti_set_global(rt, index, R[ins.a]);
     NEXT();
   }
   CASE(OP_DEFINE_GLOBAL) {
     uint32_t index = oti_instruction_bc(ins);
-    if (VM_UNLIKELY(vm_inlined_builtin(rt, index) || oti_cell_locked(rt, index))) FAIL();
+    if (VM_UNLIKELY(oti_inlined_cell(rt, index) || oti_cell_locked(rt, index))) FAIL();
     rt->global_info[index].defined = 1;
     rt->global_info[index].macro = oti_kind(R[ins.a], K_MACRO);
     oti_set_global(rt, index, R[ins.a]);

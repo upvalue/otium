@@ -68,7 +68,7 @@
 
 (def (walk r node f)
   (case (get node 0)
-    ((:const :gref :unbound :evaluator :class-object) nil)
+    ((:const :gref :unbound :evaluator) nil)
     ((:lref) (use! r (get node 2) f))
     ((:lset) (walk r (get node 3) f) (assign! r (get node 2) f))
     ((:gset :gdef) (walk r (get node 3) f))
@@ -111,15 +111,10 @@
          (begin
            (walk r (get node 2) f)
            (walk r (get node 4) f))))
-    ((:handlers :params)
-     (for ((pair :in (get node 2)))
-       (walk-all r pair f))
-     (walk r (get node 3) f))
     ((:restarts)
      (for ((clause :in (get node 2)))
        (walk-all r clause f))
      (walk r (get node 3) f))
-    ((:make-param) (walk r (get node 2) f) (walk r (get node 3) f))
     (else (error "rescope: unknown node" (get node 0)))))
 
 ;; A let's variable is uninitialized during its own initializer, which only a

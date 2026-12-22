@@ -11,11 +11,10 @@
 ;;   [:fn off info]              [:call off f args tail?]
 ;;   [:gcall off cell args tail? check? tail-position?]
 ;;   [:gprim off name cell args]                         [:known off name cell args tail?]
-;;   [:bcall off builtin args tail?]                      [:prim off name args]
+;;   [:bcall off builtin-name args]                       [:prim off name args]
 ;;   [:loop off loop inits body] [:recur off loop args]   [:while off test body]
 ;;   [:try off body var clauses] [:cleanup off fn outcome? body]
-;;   [:handlers off pairs body]  [:params off pairs body] [:restarts off clauses body]
-;;   [:make-param off name init] [:evaluator off]
+;;   [:restarts off clauses body] [:evaluator off]
 ;;
 ;; Variables are records shared by every node that mentions them. Whether a
 ;; variable needs a box is decided by lower, from what convert learned: a
@@ -767,8 +766,8 @@
 ;; Builtins the compiler calls itself, by their value: a redefined global of
 ;; the same name doesn't matter. The call keeps its frame, so errors in it
 ;; point at the form.
-(def (builtin-call name args off tail)
-  [:bcall off (%native-builtin name) args #f #f tail])
+(def (builtin-call name args off)
+  [:bcall off name args])
 
 ;; --- quasiquote ----------------------------------------------------------
 
@@ -842,7 +841,7 @@
     ((:const) node)
     ((:expr) (get node 1))
     ((:cons) [:prim off 'cons [(quasi-build (get node 1) off) (quasi-build (get node 2) off)]])
-    (else (builtin-call "qq-append" [(quasi-build (get node 1) off) (quasi-build (get node 2) off)] off #f))))
+    (else (builtin-call "%qq-append" [(quasi-build (get node 1) off) (quasi-build (get node 2) off)] off))))
 
 ;; --- try and control forms -------------------------------------------------
 
@@ -908,20 +907,43 @@
         (for ((binding :in (car args)))
           (unless (and (pair? binding) (not (improper? binding)) (pair? (cdr binding)) (null? (cdr (cdr binding))))
             (fail "handler binding needs a predicate and handler" binding off))
-          (push! pairs
-                 [(expression (car binding) (non-tail site) off) (expression (car (cdr binding)) (non-tail site) off)]))
-        [:handlers off pairs (body-forms (cdr args) (with-site (non-tail site) :definitions #f) off)])))
+          (push! pairs (expression (car binding) (non-tail site) off))
+          (push! pairs (expression (car (cdr binding)) (non-tail site) off)))
+        (bound [(builtin-call "%bind-handlers" pairs off)]
+               (body-forms (cdr args) (with-site (non-tail site) :definitions #f) off)
+               "%unbind-handlers"
+               (quotient (length pairs) 2)
+               site
+               off))))
+
+;; body between calls that bind something and the builtin that unbinds it, n
+;; bindings at once. Leaving body any other way unbinds too: a try, cleanup
+;; or restart records how much was bound.
+(def (bound binds body unbind n site off)
+  (let ((result (new-var 'result (site-fn site) #t)))
+    (push! binds
+           [:let off [result] [body] [:seq off [(builtin-call unbind [(literal n off)] off) [:lref off result #f]]]])
+    [:seq off binds]))
 
 (def (params-form form args site off)
   (if (not (and (pair? args) (or (pair? (car args)) (null? (car args))) (not (improper? (car args)))))
       (fail "with-params needs a binding list" form off)
-      (let ((pairs []))
+      (let ((binds []))
         (for ((binding :in (car args)))
           (unless (and (pair? binding) (not (improper? binding)) (pair? (cdr binding)) (null? (cdr (cdr binding))))
             (fail "parameter binding needs a param and value" binding off))
-          (push! pairs
-                 [(expression (car binding) (non-tail site) off) (expression (car (cdr binding)) (non-tail site) off)]))
-        [:params off pairs (body-forms (cdr args) (with-site (non-tail site) :definitions #f) off)])))
+          (push! binds
+                 (builtin-call "%bind-param"
+                               [(expression (car binding) (non-tail site) off)
+                                (expression (car (cdr binding)) (non-tail site) off)]
+                               off)))
+        (let ((n (length binds)))
+          (bound binds
+                 (body-forms (cdr args) (with-site (non-tail site) :definitions #f) off)
+                 "%unbind-params"
+                 n
+                 site
+                 off)))))
 
 (def (defparam-form form args site off)
   (cond
@@ -936,7 +958,9 @@
                   [:seq off
                    [[:gdef off
                      cell
-                     [:make-param off (literal (car args) off) (expression (car value) (non-tail site) off)]]
+                     (builtin-call "%make-param"
+                                   [(literal (car args) off) (expression (car value) (non-tail site) off)]
+                                   off)]
                     (literal nil off)]]))))))
 
 ;; --- Top level ---------------------------------------------------------------

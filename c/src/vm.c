@@ -386,11 +386,6 @@ static bool dispatch(ot_state* rt, size_t stop_frames) {
       [OP_RESTARTS] = &&L_OP_RESTARTS,
       [OP_RESULT] = &&L_OP_RESULT,
       [OP_END_RESTARTS] = &&L_OP_END_RESTARTS,
-      [OP_BIND_HANDLERS] = &&L_OP_BIND_HANDLERS,
-      [OP_UNBIND_HANDLERS] = &&L_OP_UNBIND_HANDLERS,
-      [OP_MAKE_PARAM] = &&L_OP_MAKE_PARAM,
-      [OP_BIND_PARAM] = &&L_OP_BIND_PARAM,
-      [OP_UNBIND_PARAMS] = &&L_OP_UNBIND_PARAMS,
       [OP_ADD] = &&L_OP_ADD,
       [OP_SUB] = &&L_OP_SUB,
       [OP_MUL] = &&L_OP_MUL,
@@ -734,38 +729,6 @@ next:
       FAIL();
     }
     oti_restore_restarts(rt, rt->restart_scope_count - 1);
-    NEXT();
-  }
-  CASE(OP_BIND_HANDLERS) {
-    if (!oti_install_handlers(rt, base + ins.a, ins.b)) FAIL();
-    NEXT();
-  }
-  CASE(OP_UNBIND_HANDLERS) {
-    if (ins.b > rt->handler_count) {
-      oti_error(rt, "invalid handler stack");
-      FAIL();
-    }
-    oti_remove_handlers(rt, ins.b);
-    NEXT();
-  }
-  CASE(OP_MAKE_PARAM) {
-    v = oti_alloc(rt, K_PARAM, 2, 0);
-    if (!v) FAIL();
-    oti_as_param(v)->name = R[ins.b];
-    oti_as_param(v)->value = R[ins.c];
-    R[ins.a] = v;
-    NEXT();
-  }
-  CASE(OP_BIND_PARAM) {
-    if (!oti_bind_param(rt, R[ins.a], R[ins.b])) FAIL();
-    NEXT();
-  }
-  CASE(OP_UNBIND_PARAMS) {
-    if (ins.b > rt->param_count) {
-      oti_error(rt, "invalid parameter stack");
-      FAIL();
-    }
-    oti_restore_params(rt, rt->param_count - ins.b);
     NEXT();
   }
 

@@ -221,7 +221,24 @@ done:
   return result;
 }
 
+/* What handler-bind compiles to, with predicates and handlers alternating. */
+static ot_value handlers_bind(ot_state* rt, size_t first, size_t count) {
+  if (count % 2) return oti_fail(rt, "invalid handler bindings");
+  return oti_install_handlers(rt, first, count / 2) ? OT_NIL : 0;
+}
+
+static ot_value handlers_unbind(ot_state* rt, size_t first, size_t count) {
+  if (!oti_check_arity(rt, "%unbind-handlers", count, 1, 1)) return 0;
+  ot_value n = rt->stack[first];
+  if (!ot_is_int(n) || ot_to_int(n) < 0 || (size_t)ot_to_int(n) > rt->handler_count)
+    return oti_fail(rt, "invalid handler stack");
+  oti_remove_handlers(rt, (size_t)ot_to_int(n));
+  return OT_NIL;
+}
+
 const oti_builtin_def oti_condition_builtins[] = {
+    {B_BIND_HANDLERS, "%bind-handlers", handlers_bind},
+    {B_UNBIND_HANDLERS, "%unbind-handlers", handlers_unbind},
     {B_DEFINE_CONDITION, "define-condition", condition_define},
     {B_CONDITION_IS, "condition-of-type?", condition_of_type_p},
     {0, NULL, NULL},

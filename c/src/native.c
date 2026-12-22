@@ -46,7 +46,6 @@ enum {
   NS_CMPJ,   /* cond a b label */
   NS_JUMP,   /* label */
   NS_JCOND,  /* cond label */
-  NS_FLAGS,  /* op dst cond */
   NS_CALL,   /* tail src descriptor */
   NS_CCALL,  /* helper args descriptor */
   NS_RET,    /* src */
@@ -63,7 +62,6 @@ enum {
   NO_REG,   /* R n */
   NO_IMM,   /* signed value */
   NO_MEM,   /* base offset */
-  NO_MEM2,  /* base index shift */
   NO_SLOT,  /* i */
   NO_CELL,  /* unit cell, field */
   NO_CONST, /* unit literal */
@@ -682,13 +680,6 @@ static void operand(oti_bridge* b, sljit_s32* op, sljit_sw* w) {
       *op = SLJIT_MEM1(register_operand(b));
       *w = (sljit_sw)read_signed(b);
       return;
-    case NO_MEM2: {
-      sljit_s32 base = register_operand(b), index = register_operand(b);
-      *op = SLJIT_MEM2(base, index);
-      *w = (sljit_sw)read_unsigned(b);
-      if (*w > 3) b->bad = true;
-      return;
-    }
     case NO_SLOT:
       *op = SLJIT_MEM1(SLJIT_SP);
       *w = (sljit_sw)read_unsigned(b) * 8;
@@ -875,15 +866,6 @@ static bool translate(oti_bridge* b) {
         uint64_t cond = read_unsigned(b);
         if (cond > SLJIT_NOT_CARRY) return false;
         pend(b, sljit_emit_jump(c, (sljit_s32)cond), read_label(b));
-        break;
-      }
-      case NS_FLAGS: {
-        uint64_t o = read_unsigned(b);
-        operand(b, &d, &dw);
-        uint64_t cond = read_unsigned(b);
-        if (o > 2 || cond > SLJIT_NOT_CARRY) return false;
-        static const sljit_s32 flag_ops[] = {SLJIT_MOV, SLJIT_OR, SLJIT_AND};
-        sljit_emit_op_flags(c, flag_ops[o], d, dw, (sljit_s32)cond);
         break;
       }
       case NS_CALL: {
@@ -1792,61 +1774,13 @@ static W h_pop_cleanup(ot_state* rt) {
   return rt->cleanups[rt->cleanup_count];
 }
 
-static W h_run_cleanup(ot_state* rt) {
-  if (!oti_run_cleanup(rt, false)) oti_native_raise(rt);
-  return OT_NIL;
-}
-
-/* Values for handlers and restarts arrive in native.args. */
+/* Restarts arrive in native.args. */
 static size_t args_to_stack(ot_state* rt, size_t count) {
   size_t top = rt->sp;
   if (!oti_stack(rt, top + count)) oti_native_raise(rt);
   oti_copy_words(rt->stack + top, rt->native.args, count);
   rt->sp = top + count;
   return top;
-}
-
-static W h_handlers(ot_state* rt, W count) {
-  size_t top = args_to_stack(rt, 2 * count);
-  bool ok = oti_install_handlers(rt, top, count);
-  rt->sp = top;
-  if (!ok) oti_native_raise(rt);
-  return OT_NIL;
-}
-
-static W h_unhandlers(ot_state* rt, W count) {
-  if (count > rt->handler_count) {
-    oti_error(rt, "invalid handler stack");
-    oti_native_raise(rt);
-  }
-  oti_remove_handlers(rt, count);
-  return OT_NIL;
-}
-
-static W h_bind_param(ot_state* rt, W param, W value) {
-  if (!oti_bind_param(rt, param, value)) oti_native_raise(rt);
-  return OT_NIL;
-}
-
-static W h_unbind_params(ot_state* rt, W count) {
-  if (count > rt->param_count) {
-    oti_error(rt, "invalid parameter stack");
-    oti_native_raise(rt);
-  }
-  oti_restore_params(rt, rt->param_count - count);
-  return OT_NIL;
-}
-
-static W h_make_param(ot_state* rt, W name, W value) {
-  ot_value live[] = {name, value};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 2);
-  ot_value v = oti_alloc(rt, K_PARAM, 2, 0);
-  oti_roots_pop(&rt->heap, &roots);
-  if (!v) oti_native_raise(rt);
-  oti_as_param(v)->name = live[0];
-  oti_as_param(v)->value = live[1];
-  return v;
 }
 
 /* Restart triples arrive in native.args; they stay on rt->stack, where the
@@ -1909,12 +1843,6 @@ static W h_evaluator(ot_state* rt, W name) {
   X(H_END_TRY, h_end_try)                                                                          \
   X(H_RAISE, h_raise)                                                                              \
   X(H_CLEANUP, h_cleanup)                                                                          \
-  X(H_RUN_CLEANUP, h_run_cleanup)                                                                  \
-  X(H_HANDLERS, h_handlers)                                                                        \
-  X(H_UNHANDLERS, h_unhandlers)                                                                    \
-  X(H_BIND_PARAM, h_bind_param)                                                                    \
-  X(H_UNBIND_PARAMS, h_unbind_params)                                                              \
-  X(H_MAKE_PARAM, h_make_param)                                                                    \
   X(H_RESTARTS, h_restarts)                                                                        \
   X(H_END_RESTARTS, h_end_restarts)                                                                \
   X(H_RESTART_APPLY, h_restart_apply)                                                              \

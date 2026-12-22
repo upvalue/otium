@@ -125,31 +125,19 @@
 
 (def h-cleanup 13)
 
-(def h-run-cleanup 14)
+(def h-restarts 14)
 
-(def h-handlers 15)
+(def h-end-restarts 15)
 
-(def h-unhandlers 16)
+(def h-restart-apply 16)
 
-(def h-bind-param 17)
+(def h-evaluator 17)
 
-(def h-unbind-params 18)
+(def h-pop-cleanup 18)
 
-(def h-make-param 19)
+(def h-builtin 19)
 
-(def h-restarts 20)
-
-(def h-end-restarts 21)
-
-(def h-restart-apply 22)
-
-(def h-evaluator 23)
-
-(def h-pop-cleanup 24)
-
-(def h-builtin 25)
-
-(def h-proof-failed 26)
+(def h-proof-failed 20)
 
 ;; State fields.
 (def sf-heap-end 0)
@@ -169,7 +157,10 @@
 (def sf-argc 7)
 
 (def (builtin-id name)
-  (quotient (%native-builtin name) 256))
+  (quotient (%native-builtin (if (symbol? name)
+                                 (symbol->string name)
+                                 name))
+            256))
 
 (def- builtin-ids
   (let ((t {}))
@@ -474,18 +465,16 @@
        (if (memq (get node 2) '(record-get record-set!))
            (record-field fc node offset)
            (guarded-primitive fc node offset)))
-      ((:make-param)
-       (let ((name (in-vreg-or-imm fc (value fc (get node 2))))
-             (init (in-vreg fc (value fc (get node 3))))
-             (r (vreg! fc)))
-         (ccall! fc h-make-param [name init] r offset)
-         r))
       ((:evaluator)
        (let ((r (vreg! fc)))
          (ccall! fc h-evaluator [(constant fc (unit-namespace (fc-u fc)))] r offset)
          r))
-      ((:class-object) (constant fc (%native-object-class)))
-      ((:call :gcall :bcall)
+      ((:bcall)
+       (let ((ops (map (fn (op) (in-vreg-or-imm fc op)) (arguments fc (get node 3))))
+             (r (vreg! fc)))
+         (builtin-ccall! fc (get node 2) ops r offset)
+         r))
+      ((:call :gcall)
        (let ((r (vreg! fc)))
          (call fc node r #f)
          r))
@@ -553,8 +542,8 @@
          (effect fc (get nodes i)))
        (tail fc (get nodes (- (length nodes) 1)) target)))
     ((:let) (bind-let fc node) (tail fc (get node 4) target))
-    ((:call :gcall :bcall)
-     (if (and (nil? target) (tail-call? node))
+    ((:call :gcall)
+     (if (and (nil? target) (get node 4))
          (call fc node nil #t)
          (let ((r (vreg! fc)))
            (call fc node r #f)
@@ -564,8 +553,6 @@
     ((:while) (while-loop fc node) (deliver fc [:imm word-nil] target))
     ((:try) (deliver fc (try-form fc node) target))
     ((:cleanup) (deliver fc (cleanup-form fc node) target))
-    ((:handlers) (deliver fc (handlers-form fc node) target))
-    ((:params) (deliver fc (params-form fc node) target))
     ((:restarts) (deliver fc (restarts-form fc node) target))
     (else (deliver fc (value fc node) target))))
 
@@ -973,18 +960,22 @@
 
 ;; Arguments are evaluated left to right; a global callee is read after them.
 (def (call fc node dst tail)
-  (let ((offset (node-offset node))
-        (u (fc-u fc)))
+  (let ((offset (node-offset node)))
     (case (get node 0)
       ((:call)
        (let ((f (in-vreg fc (value fc (get node 2)))))
          (let ((args (arguments fc (get node 3)))) (emit! fc [:call :value f args dst tail (fc-handlers fc) offset]))))
-      ((:gcall)
-       (when (get node 5) (global-ref fc (get node 2) offset))
-       (let ((args (arguments fc (get node 3))))
-         (emit! fc [:call :cell (cell! u (get node 2)) args dst tail (fc-handlers fc) offset (get node 6)])))
-      (else (let ((args (arguments fc (get node 3))))
-              (emit! fc [:call :imm (get node 2) args dst tail (fc-handlers fc) offset (get node 6)]))))))
+      (else (when (get node 5) (global-ref fc (get node 2) offset))
+            (let ((args (arguments fc (get node 3))))
+              (emit! fc
+                     [:call
+                      :cell (cell! (fc-u fc) (get node 2))
+                      args
+                      dst
+                      tail
+                      (fc-handlers fc)
+                      offset
+                      (get node 6)]))))))
 
 ;; A call to a builtin of locked core: the arguments go to native.args and
 ;; a helper runs the builtin, skipping the call_other stub and dispatch. The
@@ -1372,17 +1363,12 @@
   (let ((u (fc-u fc)))
     (when (> (length ops) (or (unit-max-args u) 0)) (set-unit-max-args! u (length ops)))
     (store-args fc ops)
-    (ccall! fc h-builtin [[:imm (builtin-id (symbol->string name))] [:imm (length ops)]] r offset)))
+    (ccall! fc h-builtin [[:imm (builtin-id name)] [:imm (length ops)]] r offset)))
 
 ;; get, put! and length's slow path, when the global is locked core's, calls
 ;; the builtin directly.
 (def (direct-slow-path? node)
   (and (%native-core-cell? (get node 3)) (%core-locked?) (options/enabled? "direct")))
-
-;; Builtins the compiler calls itself, and core builtins convert marked, keep
-;; their caller's frame, so errors point at the call.
-(def (tail-call? node)
-  (and (not (eq? (get node 0) :bcall)) (get node 4)))
 
 (def (arguments fc nodes)
   (let ((ops []))
@@ -1521,28 +1507,6 @@
     (emit! fc [:mov a [:state sf-args]])
     (for ((i :range (length values)))
       (emit! fc [:mov [:mem a (* 8 i)] (get values i)]))))
-
-(def (handlers-form fc node)
-  (let ((offset (node-offset node))
-        (values []))
-    (for ((pair :in (get node 2)))
-      (push! values (in-vreg fc (value fc (get pair 0))))
-      (push! values (in-vreg fc (value fc (get pair 1)))))
-    (let ((n (length (get node 2))))
-      (store-args fc values)
-      (ccall! fc h-handlers [[:imm n]] (vreg! fc) offset)
-      (let ((r (fresh-copy fc (value fc (get node 3)))))
-        (ccall! fc h-unhandlers [[:imm n]] (vreg! fc) offset)
-        r))))
-
-(def (params-form fc node)
-  (let ((offset (node-offset node)))
-    (for ((pair :in (get node 2)))
-      (let ((p (in-vreg fc (value fc (get pair 0)))))
-        (let ((v (in-vreg fc (value fc (get pair 1))))) (ccall! fc h-bind-param [p v] (vreg! fc) offset))))
-    (let ((r (fresh-copy fc (value fc (get node 3)))))
-      (ccall! fc h-unbind-params [[:imm (length (get node 2))]] (vreg! fc) offset)
-      r)))
 
 (def (restarts-form fc node)
   (let ((offset (node-offset node))

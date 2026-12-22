@@ -5,13 +5,12 @@
 static const oti_builtin_def oti_core_builtins[];
 
 static const oti_builtin_def* const builtin_modules[] = {
-    oti_core_builtins,       oti_bytes_builtins,      oti_class_builtins,
-    oti_collection_builtins, oti_condition_builtins,  oti_dev_builtins,
-    oti_filesystem_builtins, oti_foreign_builtins,    oti_instance_builtins,
-    oti_numeric_builtins,    oti_port_builtins,       oti_process_builtins,
-    oti_record_builtins,     oti_reflection_builtins, oti_restart_builtins,
-    oti_string_builtins,     oti_support_builtins,    oti_table_builtins,
-    oti_time_builtins,       oti_codegen_builtins,    oti_thread_builtins,
+    oti_core_builtins,      oti_bytes_builtins,   oti_class_builtins,      oti_collection_builtins,
+    oti_condition_builtins, oti_dev_builtins,     oti_filesystem_builtins, oti_foreign_builtins,
+    oti_instance_builtins,  oti_param_builtins,   oti_numeric_builtins,    oti_port_builtins,
+    oti_process_builtins,   oti_record_builtins,  oti_reflection_builtins, oti_restart_builtins,
+    oti_string_builtins,    oti_support_builtins, oti_table_builtins,      oti_time_builtins,
+    oti_codegen_builtins,   oti_thread_builtins,
 };
 
 #define BUILTIN_MODULES (sizeof(builtin_modules) / sizeof(*builtin_modules))
@@ -475,7 +474,7 @@ static const oti_builtin_def oti_core_builtins[] = {
     {B_SIGNAL, "signal", oti_signal},
     {B_EXIT, "exit", exit_builtin},
     {B_READER_TOKENS, "otium.reader/tokens", oti_tokens},
-    {B_QQ_APPEND, NULL, quasi_append},
+    {B_QQ_APPEND, "%qq-append", quasi_append},
     {B_EVAL_IN_NAMESPACE, NULL, eval_in_namespace},
     {0, NULL, NULL},
 };

@@ -370,7 +370,6 @@ enum {
   B_NATIVE_CORE_CELL,
   B_CORE_LOCKED,
   B_NATIVE_BUILTIN,
-  B_NATIVE_OBJECT_CLASS,
   B_READ_FORMS,
   B_SET_NAMESPACE,
   B_SYMBOL_SERIAL,
@@ -401,8 +400,14 @@ enum {
   B_THREAD_WATCHDOG,
   B_THREAD_IDLE_MS,
   B_THREAD_WAITING,
-  /* Compiler-only helpers have no name, so they aren't globals. */
+  /* Calls the compiler makes. */
   B_QQ_APPEND,
+  B_MAKE_PARAM,
+  B_BIND_PARAM,
+  B_UNBIND_PARAMS,
+  B_BIND_HANDLERS,
+  B_UNBIND_HANDLERS,
+  /* These have no name, so they aren't globals. */
   B_EVAL_IN_NAMESPACE,
   B_TABLE_SCAN,
   B_TEXT_CHUNK,
@@ -450,11 +455,6 @@ typedef enum {
   OP_RESTARTS,
   OP_RESULT,
   OP_END_RESTARTS,
-  OP_BIND_HANDLERS,
-  OP_UNBIND_HANDLERS,
-  OP_MAKE_PARAM,
-  OP_BIND_PARAM,
-  OP_UNBIND_PARAMS,
   OP_ADD,
   OP_SUB,
   OP_MUL,
@@ -1704,10 +1704,10 @@ static inline ot_value oti_cdr(ot_value pair) { return oti_as_pair(pair)->cdr; }
 /* Builtin tables, one per module. */
 extern const oti_builtin_def oti_bytes_builtins[], oti_class_builtins[], oti_collection_builtins[],
     oti_condition_builtins[], oti_dev_builtins[], oti_filesystem_builtins[], oti_foreign_builtins[],
-    oti_codegen_builtins[], oti_thread_builtins[], oti_instance_builtins[], oti_numeric_builtins[],
-    oti_port_builtins[], oti_process_builtins[], oti_record_builtins[], oti_reflection_builtins[],
-    oti_restart_builtins[], oti_string_builtins[], oti_support_builtins[], oti_table_builtins[],
-    oti_time_builtins[];
+    oti_codegen_builtins[], oti_param_builtins[], oti_thread_builtins[], oti_instance_builtins[],
+    oti_numeric_builtins[], oti_port_builtins[], oti_process_builtins[], oti_record_builtins[],
+    oti_reflection_builtins[], oti_restart_builtins[], oti_string_builtins[],
+    oti_support_builtins[], oti_table_builtins[], oti_time_builtins[];
 
 /* Plain helpers other modules use in place of calling a builtin. */
 ot_value oti_table_new(ot_state* rt);

@@ -289,7 +289,7 @@
        (typed st 0 node)))
     ((:while) (walk-while st node env))
     ((:try) (walk-try st node env))
-    ((:unbound :evaluator :class-object :gref) (typed st t-any node))
+    ((:unbound :evaluator :gref) (typed st t-any node))
     (else (walk-opaque st node env))))
 
 (def (walk-let st node env)

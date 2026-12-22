@@ -134,16 +134,16 @@
     (fn f
       :self f.1
       (a.2 &optional (b.3 a.2) (c.4 :k))
-      (handlers ((otium.core/error? (fn nil
-                                      (e.5)
-                                      e.5)))
-                (with-params ((otium.core/list b.3))
-                  (restarts (((quote use)
-                              "doc"
-                              (fn nil
-                                x.6
-                                x.6)))
-                            (call :tail f.1 c.4)))))
+      (begin
+        (bcall "%bind-handlers" otium.core/error? (fn nil
+                                                    (e.5)
+                                                    e.5))
+        (restarts (((quote use)
+                    "doc"
+                    (fn nil
+                      x.6
+                      x.6)))
+                  (call :tail f.1 c.4))))
     (fn nil
       (a.1 . r.2)
       (try
@@ -158,7 +158,7 @@
                   (cleanup :outcome (fn nil
                                       (o.6)
                                       o.6)
-                           (bcall :tail-position "list" (unbound) (class-object))))))
+                           (bcall "list" (unbound) a.1)))))
     (fn nil
       (x.1)
       (loop l.2
@@ -173,7 +173,7 @@
                                  (fn nil
                                    ()
                                    (checked x.1))))
-                  (gcall :check user/ir-check-x (make-param (quote p) nil))))))))
+                  (gcall :check user/ir-check-x (bcall "%make-param" (quote p) nil))))))))
 
 (def (good)
   (for ((text :in good-texts))

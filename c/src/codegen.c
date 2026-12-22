@@ -162,23 +162,15 @@ static ot_value codegen_core_locked(ot_state* rt, size_t first, size_t count) {
   return ot_bool(rt->core_locked);
 }
 
-/* The machine word of a builtin, by name; "qq-append" is the compiler's
- * unnamed append for quasiquote. */
+/* The machine word of a builtin, by name. */
 static ot_value codegen_builtin(ot_state* rt, size_t first, size_t count) {
   if (!oti_check_arity(rt, "%native-builtin", count, 1, 1)) return 0;
   if (!oti_kind(rt->stack[first], K_STRING))
     return oti_fail_type(rt, "%native-builtin", "a name string", rt->stack[first]);
   size_t length;
-  const char* text = oti_text_bytes(rt->stack[first], &length);
-  int id = length == 9 && !memcmp(text, "qq-append", 9) ? B_QQ_APPEND : oti_builtin_index(text);
+  int id = oti_builtin_index(oti_text_bytes(rt->stack[first], &length));
   if (id < 0) return oti_fail(rt, "%native-builtin: no such builtin");
   return ot_int((intptr_t)(((ot_value)id << 8) | TAG_BUILTIN));
-}
-
-static ot_value codegen_object_class(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "%native-object-class", count, 0, 0) || !oti_classes_init(rt)) return 0;
-  return rt->classes[C_OBJECT];
 }
 
 /* Every form in a string, as located data, the way the evaluator reads a
@@ -370,7 +362,7 @@ static bool bytecode_builtin(ot_state* rt, ot_value name, ot_value* out) {
   const char* text = oti_text_bytes(name, &length);
   char* copy = oti_strndup(rt, text, length);
   if (!copy) return false;
-  int id = !strcmp(copy, "qq-append") ? B_QQ_APPEND : oti_builtin_index(copy);
+  int id = oti_builtin_index(copy);
   free(copy);
   if (id < 0) return oti_errorf(rt, "bytecode unit: no builtin %.*s", (int)length, text);
   *out = ((ot_value)id << 8) | TAG_BUILTIN;
@@ -442,7 +434,6 @@ const oti_builtin_def oti_codegen_builtins[] = {
     {B_NATIVE_CORE_CELL, "%native-core-cell?", codegen_core_cell},
     {B_CORE_LOCKED, "%core-locked?", codegen_core_locked},
     {B_NATIVE_BUILTIN, "%native-builtin", codegen_builtin},
-    {B_NATIVE_OBJECT_CLASS, "%native-object-class", codegen_object_class},
     {B_NATIVE_INSTALL, "%native-install", codegen_install},
     {B_NATIVE_CELL, "%native-cell", codegen_cell},
     {B_NATIVE_CELL_BUILTIN, "%native-cell-builtin", codegen_cell_builtin},

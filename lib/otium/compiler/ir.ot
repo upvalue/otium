@@ -13,17 +13,15 @@
 ;;   (if test then else)  (begin e ...)  (let ((x.1 init) ...) body)
 ;;   (call [:tail] f a ...)        [:call off f args tail?]
 ;;   (gcall [:tail] [:check] [:tail-position] ns/f a ...)
-;;   (bcall [:tail] [:check] [:tail-position] "name" a ...)
-;;                                 [:gcall off cell args tail? check? tail-position?],
-;;                                 and :bcall with a builtin for the cell
+;;                                 [:gcall off cell args tail? check? tail-position?]
+;;   (bcall "name" a ...)          [:bcall off builtin-name args]
 ;;   (prim name a ...)  (gprim name ns/f a ...)  (known [:tail] name ns/f a ...)
 ;;                                 prim's names include the types pass's
 ;;                                 unchecked %car, %cdr, %fx+, %fx<, ...
 ;;   (loop name.1 ((i.2 init) ...) body)  (recur name.1 a ...)  (while test body)
 ;;   (try body condition.1 (catch x.2 body) (catch-if pred x.3 body) ...)
-;;   (cleanup [:outcome] f body)   (handlers ((pred handler) ...) body)
-;;   (with-params ((param value) ...) body)  (restarts ((name doc f) ...) body)
-;;   (make-param name init)  (evaluator)  (unbound)  (class-object)
+;;   (cleanup [:outcome] f body)   (restarts ((name doc f) ...) body)
+;;   (evaluator)  (unbound)
 ;;
 ;; Constants that evaluate to themselves (numbers, strings, characters,
 ;; keywords, booleans, nil) print as they are, others quoted. A function,
@@ -111,8 +109,7 @@
     ((:call) (append (list 'call) (flags node [4] [:tail]) (list (operand p (get node 2))) (texts p (get node 3))))
     ((:gcall)
      (append (list 'gcall) (flags node [4 5 6] call-flags) (list (global (get node 2))) (texts p (get node 3))))
-    ((:bcall)
-     (append (list 'bcall) (flags node [4 5 6] call-flags) (list (builtin-name (get node 2))) (texts p (get node 3))))
+    ((:bcall) (cons 'bcall (cons (get node 2) (texts p (get node 3)))))
     ((:prim) (cons 'prim (cons (get node 2) (texts p (get node 3)))))
     ((:gprim) (append (list 'gprim (get node 2) (global (get node 3))) (texts p (get node 4))))
     ((:known)
@@ -140,18 +137,10 @@
                     (array-to-list (get node 4))))))
     ((:cleanup)
      (append (list 'cleanup) (flags node [3] [:outcome]) (list (operand p (get node 2)) (node->text p (get node 4)))))
-    ((:handlers :params)
-     (list (if (eq? (get node 0) :handlers)
-               'handlers
-               'with-params)
-           (map (fn (pair) (texts p pair)) (array-to-list (get node 2)))
-           (node->text p (get node 3))))
     ((:restarts)
      (list 'restarts (map (fn (clause) (texts p clause)) (array-to-list (get node 2))) (node->text p (get node 3))))
-    ((:make-param) (list 'make-param (node->text p (get node 2)) (node->text p (get node 3))))
     ((:evaluator) (list 'evaluator))
     ((:unbound) (list 'unbound))
-    ((:class-object) (list 'class-object))
     (else (error "tree IR: unknown node" (get node 0)))))
 
 (def (function->text p info)
@@ -170,12 +159,6 @@
                         (list :self self)
                         '())
                     (list (fold-right cons rest items) (node->text p (cv/fn-body info))))))))))
-
-;; Builtins the compiler calls by value print by name.
-(def- builtin-names '("qq-append" "%define-class" "%define-method" "%define-generic" "array" "list"))
-
-(def (builtin-name value)
-  (or (find (fn (name) (eq? (%native-builtin name) value)) builtin-names) value))
 
 ;; --- Parsing -----------------------------------------------------------------
 
@@ -298,23 +281,20 @@
          (let ((rest (get split 1)))
            (unless (pair? rest) (parse-fail "call needs a function" x))
            [:call off (parse-node p (car rest) f) (parse-nodes p (cdr rest) f) (flag (get split 0) :tail)])))
-      ((gcall bcall)
+      ((bcall)
+       (unless (and (pair? args) (string? (car args))) (parse-fail "bcall needs a builtin's name" x))
+       [:bcall off (car args) (parse-nodes p (cdr args) f)])
+      ((gcall)
        (let ((split (take-flags args '(:tail :check :tail-position))))
          (let ((found (get split 0))
                (rest (get split 1)))
            (unless (pair? rest) (parse-fail "call needs a callee" x))
-           (let ((callee (if (eq? (car x) 'gcall)
-                             (cell-of (car rest))
-                             (builtin-value (car rest)))))
-             [(if (eq? (car x) 'gcall)
-                  :gcall
-                  :bcall)
-              off
-              callee
-              (parse-nodes p (cdr rest) f)
-              (flag found :tail)
-              (flag found :check)
-              (flag found :tail-position)]))))
+           [:gcall off
+            (cell-of (car rest))
+            (parse-nodes p (cdr rest) f)
+            (flag found :tail)
+            (flag found :check)
+            (flag found :tail-position)])))
       ((prim)
        (unless (and (pair? args) (symbol? (car args))) (parse-fail "prim needs a name" x))
        [:prim off (car args) (parse-nodes p (cdr args) f)])
@@ -345,31 +325,16 @@
          (let ((rest (get split 1)))
            (expect rest 2)
            [:cleanup off (parse-node p (car rest) f) (flag (get split 0) :outcome) (parse-node p (car (cdr rest)) f)])))
-      ((handlers with-params restarts)
+      ((restarts)
        (expect x 3)
        (unless (proper-list? (car args)) (parse-fail "malformed clauses" x))
        (let ((clauses (list-to-array (map (fn (c)
-                                            (expect c
-                                                    (if (eq? (car x) 'restarts)
-                                                        3
-                                                        2))
+                                            (expect c 3)
                                             (parse-nodes p c f))
                                           (car args)))))
-         [(get {'handlers :handlers 'with-params :params 'restarts :restarts} (car x))
-          off
-          clauses
-          (parse-node p (car (cdr args)) f)]))
-      ((make-param) (expect x 3) [:make-param off (parse-node p (car args) f) (parse-node p (car (cdr args)) f)])
-      ((evaluator unbound class-object)
-       (expect x 1)
-       [(get {'evaluator :evaluator 'unbound :unbound 'class-object :class-object} (car x)) off])
+         [:restarts off clauses (parse-node p (car (cdr args)) f)]))
+      ((evaluator unbound) (expect x 1) [(get {'evaluator :evaluator 'unbound :unbound} (car x)) off])
       (else (parse-fail "unknown form" x)))))
-
-(def (builtin-value x)
-  (cond
-    ((int? x) x)
-    ((string? x) (%native-builtin x))
-    (else (parse-fail "expected a builtin name" x))))
 
 (def (parse-loop p x f off)
   (expect x 4)
@@ -550,7 +515,7 @@
     (verify-fail "expected a node" nil node))
   (case (get node 0)
     ((:const) (shape node 3))
-    ((:unbound :evaluator :class-object) (shape node 2))
+    ((:unbound :evaluator) (shape node 2))
     ((:lref) (shape node 4) (check-flag node 3) (use-var! v (get node 2) node))
     ((:lset) (shape node 4) (check v (get node 3) f '()) (use-var! v (get node 2) node))
     ((:gref) (shape node 3) (check-cell node 2))
@@ -588,9 +553,12 @@
     ((:fn) (shape node 3) (verify-function v (get node 2) f))
     ((:call) (shape node 5) (check-flag node 4) (check v (get node 2) f '()) (check-nodes v (get node 3) node f))
     ;; convert leaves out a :gcall's last flag when it is false.
-    ((:gcall :bcall)
-     (unless (or (= (length node) 7) (and (eq? (get node 0) :gcall) (= (length node) 6)))
-       (verify-fail "wrong number of fields" node (length node)))
+    ((:bcall)
+     (shape node 4)
+     (unless (string? (get node 2)) (verify-fail "expected a builtin's name" node (get node 2)))
+     (check-nodes v (get node 3) node f))
+    ((:gcall)
+     (unless (or (= (length node) 7) (= (length node) 6)) (verify-fail "wrong number of fields" node (length node)))
      (check-cell node 2)
      (check-flag node 4)
      (check-flag node 5)
@@ -647,19 +615,13 @@
        (unbind! v (get clause 1)))
      (unbind! v (get node 3)))
     ((:cleanup) (shape node 5) (check-flag node 3) (check v (get node 2) f '()) (check v (get node 4) f '()))
-    ((:handlers :params :restarts)
+    ((:restarts)
      (shape node 4)
      (unless (array? (get node 2)) (verify-fail "expected clauses" node nil))
      (for ((clause :in (get node 2)))
-       (unless (and (array? clause)
-                    (= (length clause)
-                       (if (eq? (get node 0) :restarts)
-                           3
-                           2)))
-         (verify-fail "malformed clause" node nil))
+       (unless (and (array? clause) (= (length clause) 3)) (verify-fail "malformed clause" node nil))
        (check-nodes v clause node f))
      (check v (get node 3) f '()))
-    ((:make-param) (shape node 4) (check v (get node 2) f '()) (check v (get node 3) f '()))
     (else (verify-fail "unknown node" node nil))))
 
 ;; --- Copying -----------------------------------------------------------------
@@ -709,7 +671,7 @@
   (let ((kind (get node 0))
         (off (get node 1)))
     (case kind
-      ((:const :gref :unbound :evaluator :class-object) (copy node))
+      ((:const :gref :unbound :evaluator) (copy node))
       ((:lref) [:lref off (renamed c (get node 2)) (get node 3)])
       ((:lset) (let ((value (copy-tree c (get node 3) owner))) [:lset off (renamed c (get node 2)) value]))
       ((:gset :gdef) [kind off (get node 2) (copy-tree c (get node 3) owner)])
@@ -767,10 +729,8 @@
                                     [pred bound (copy-tree c (get clause 2) owner)])))
                               (array-to-list (get node 4))))]))
       ((:cleanup) [:cleanup off (copy-tree c (get node 2) owner) (get node 3) (copy-tree c (get node 4) owner)])
-      ((:handlers :params :restarts)
-       [kind
-        off
+      ((:restarts)
+       [:restarts off
         (list-to-array (map (fn (clause) (copy-array c clause owner)) (array-to-list (get node 2))))
         (copy-tree c (get node 3) owner)])
-      ((:make-param) [:make-param off (copy-tree c (get node 2) owner) (copy-tree c (get node 3) owner)])
       (else (error "tree IR: unknown node" kind)))))

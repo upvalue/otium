@@ -167,7 +167,8 @@ def interrupt(t):
     t.check_in(':state :paused', replacement.response(8))
     replacement.send(9, 'abort')
     replacement.response(9)
-    replacement.send(10, 'eval', code='cleaned')
+    # The reply to abort comes before the evaluation has unwound.
+    replacement.send(10, 'eval', code='(begin (dotimes (i 500) (unless cleaned (otium.thread/sleep 0.01))) cleaned)')
     t.check_in(':value "#t"', replacement.response(10))
 
 

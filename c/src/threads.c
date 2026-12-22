@@ -2,6 +2,11 @@
 
 /* Green threads: many threads of Otium code on one native thread.
  *
+ * Both engines share the scheduler and differ in how a switched thread goes
+ * on. On the VM, whose execution state is all in the exec block, the
+ * outermost run loop (oti_drive) carries on with whichever exec the
+ * scheduler leaves in place. Native code is jumped into, as follows.
+ *
  * Native code runs on Otium stacks, one per thread, and all C runs on the
  * one C stack (native.c). A thread is switched only when it has no C frames
  * of its own: when a builtin it called parks, at a poll, or when it
@@ -26,18 +31,34 @@
  * OTIUM_SCHED=seed[:slice] the scheduler is deterministic instead, for
  * tests: every poll counts towards a slice of that many polls (random from
  * the seed when not given), the next thread is chosen at random, and time
- * is virtual, jumping to the next deadline when nothing can run. */
-
-#ifdef OTIUM_NATIVE
+ * is virtual, jumping to the next deadline when nothing can run. Builds
+ * without native threads have no ticker, and count polls the same way, a
+ * long slice at a time. */
 
 #include <errno.h>
-#include <poll.h>
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <time.h>
-#include <unistd.h>
+
+#if !defined(OTIUM_FREESTANDING) && !defined(__EMSCRIPTEN__)
+#define OTI_TICKER 1
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#else
+/* No descriptor is ever ready here, so polling is only waiting. */
+struct pollfd {
+  int fd;
+  short events, revents;
+};
+
+typedef size_t nfds_t;
+
+enum { POLLIN = 1, POLLOUT = 4, POLLERR = 8, POLLHUP = 16, POLLNVAL = 32 };
+#endif
+
+/* Polls in a slice where there's no ticker. */
+#define POLL_SLICE 2000
 
 typedef enum { T_RUNNABLE, T_RUNNING, T_WAITING, T_DONE, T_FAILED, T_KILLED } oti_thread_state;
 
@@ -128,7 +149,9 @@ struct oti_threads {
    * Otium state, or nil. */
   ot_value exit_hook;
   _Atomic sig_atomic_t preempt;
+#ifdef OTI_TICKER
   pthread_t ticker;
+#endif
   _Atomic bool stop;
   bool ticking;
   /* The deterministic test scheduler. */
@@ -166,8 +189,31 @@ static uint64_t now(const oti_threads* ts) {
 }
 
 static void pause_for(uint64_t ns) {
+#ifdef OTI_TICKER
   struct timespec pause = {(time_t)(ns / 1000000000u), (long)(ns % 1000000000u)};
   nanosleep(&pause, NULL);
+#else
+  for (uint64_t end = now(NULL) + ns; now(NULL) < end;) {}
+#endif
+}
+
+#ifndef OTI_TICKER
+static int poll(struct pollfd* fds, nfds_t count, int timeout_ms) {
+  for (nfds_t i = 0; i < count; i++) fds[i].revents = 0;
+  /* Short, so the caller sees an interrupt. */
+  if (timeout_ms) pause_for(timeout_ms > 0 && timeout_ms < 10 ? timeout_ms * 1000000ull : 10000000);
+  return 0;
+}
+#endif
+
+/* Whether every poll counts towards a slice, rather than a ticker's. */
+static bool counts_polls(const oti_threads* ts) {
+#ifdef OTI_TICKER
+  return ts->test;
+#else
+  (void)ts;
+  return true;
+#endif
 }
 
 /* A deadline seconds from now, or 0 for none (nil or #f). now() is never 0,
@@ -209,7 +255,7 @@ static bool deadline_arg(ot_state* rt, const char* who, ot_value v, uint64_t* de
 
 /* --- Queues -------------------------------------------------------------- */
 
-static void enqueue(oti_waitq* q, oti_thread* t) {
+static void queue_add(oti_waitq* q, oti_thread* t) {
   t->next = NULL;
   t->prev = q->tail;
   if (q->tail) q->tail->next = t;
@@ -299,14 +345,14 @@ static void wake(ot_state* rt, oti_thread* t, ot_value value) {
   }
   t->wake_value = value;
   t->state = T_RUNNABLE;
-  enqueue(&ts->run, t);
+  queue_add(&ts->run, t);
 }
 
 /* --- Thread objects and the registry -------------------------------------- */
 
 static oti_thread_obj* as_thread(ot_value v) { return OTI_CAST(oti_thread_obj, K_THREAD, v); }
 
-static ot_value keyword(ot_state* rt, const char* name) {
+static ot_value thread_keyword(ot_state* rt, const char* name) {
   return oti_intern(rt, K_KEYWORD, name, strlen(name));
 }
 
@@ -367,6 +413,7 @@ static void unregister(oti_threads* ts, oti_thread* t) {
 
 /* The ticker trips the poll limit every millisecond. Only the runtime
  * thread reads scheduler queues; the pthread touches atomic words only. */
+#ifdef OTI_TICKER
 static void* ticker(void* data) {
   ot_state* rt = data;
   oti_threads* ts = rt->threads;
@@ -377,10 +424,16 @@ static void* ticker(void* data) {
   }
   return NULL;
 }
+#endif
 
 static bool start_ticker(ot_state* rt) {
   oti_threads* ts = rt->threads;
-  if (ts->test || ts->ticking) return true;
+  if (counts_polls(ts)) {
+    __atomic_store_n(&rt->poll_limit, UINTPTR_MAX, __ATOMIC_RELAXED);
+    return true;
+  }
+#ifdef OTI_TICKER
+  if (ts->ticking) return true;
   sigset_t all, previous;
   sigfillset(&all);
   int error = pthread_sigmask(SIG_BLOCK, &all, &previous);
@@ -389,6 +442,7 @@ static bool start_ticker(ot_state* rt) {
   pthread_sigmask(SIG_SETMASK, &previous, NULL);
   if (error) return oti_error(rt, "cannot start thread ticker");
   ts->ticking = true;
+#endif
   return true;
 }
 
@@ -404,6 +458,7 @@ static uint64_t next_random(oti_threads* ts) {
 
 static void new_slice(oti_threads* ts) {
   if (ts->test) ts->budget = ts->slice ? ts->slice : 1 + next_random(ts) % 50;
+  else ts->budget = POLL_SLICE;
 }
 
 /* The scheduler and the primordial thread's record, made on first use, so a
@@ -411,7 +466,6 @@ static void new_slice(oti_threads* ts) {
  * first spawn. */
 static bool setup(ot_state* rt) {
   if (rt->threads) return true;
-  if (!rt->native_mode) return oti_error(rt, "threads need native code (run without --c.vm)");
   oti_threads* ts = calloc(1, sizeof(*ts));
   oti_thread* primordial = calloc(1, sizeof(*primordial));
   if (!ts || !primordial) {
@@ -450,10 +504,11 @@ static bool setup(ot_state* rt) {
   as_thread(object)->result = as_thread(object)->status = OT_NIL;
   as_thread(object)->thread = primordial;
   primordial->object = object;
-  ot_value name = keyword(rt, ":main");
+  ot_value name = thread_keyword(rt, ":main");
   if (!name) return false;
   as_thread(primordial->object)->name = name;
-  if (!(ts->deadlock = keyword(rt, ":deadlock")) || !(ts->timeout = keyword(rt, ":timeout")))
+  if (!(ts->deadlock = thread_keyword(rt, ":deadlock")) ||
+      !(ts->timeout = thread_keyword(rt, ":timeout")))
     return false;
   return true;
 }
@@ -462,7 +517,9 @@ void oti_threads_destroy(ot_state* rt) {
   oti_threads* ts = rt->threads;
   if (!ts) return;
   ts->stop = true;
+#ifdef OTI_TICKER
   if (ts->ticking) pthread_join(ts->ticker, NULL);
+#endif
   /* The running thread's exec is rt->exec, which the runtime frees. */
   for (size_t i = 0; i < ts->count; i++) {
     oti_thread* t = ts->all[i];
@@ -508,9 +565,10 @@ bool oti_threads_grow_args(ot_state* rt) {
 
 /* --- Switching ------------------------------------------------------------ */
 
-/* Whether the running thread can be switched out: native code is running
- * and C isn't waiting on Otium code it called. */
+/* Whether the running thread can be switched out: C isn't waiting on Otium
+ * code it called. */
 static bool can_switch(ot_state* rt) {
+  if (!rt->native_mode) return rt->vm_depth == 1 && rt->vm_driving;
   return rt->native_c_base && rt->native_c_sp == rt->native_c_base;
 }
 
@@ -673,7 +731,17 @@ static bool checks(ot_state* rt, oti_thread* t) {
   return true;
 }
 
-static _Noreturn void finish(ot_state* rt, ot_value result);
+/* What to do next: the scheduler's own steps, then the ways to go on with
+ * the thread it settled on. */
+typedef enum {
+  GO_SCHEDULE,
+  GO_ENTER,
+  GO_FINISH,
+  GO_BEGIN,
+  GO_REDISPATCH,
+  GO_RETURN,
+  GO_RAISE
+} oti_go;
 
 /* An interrupt has its own native stack but retains the thread identity.
  * Saving execution state instead of a C continuation lets the thunk park;
@@ -690,7 +758,7 @@ static bool exec_init(ot_state* rt, oti_exec* x) {
   x->source = OTI_NO_SOURCE;
   /* As much room for arguments as every other thread has. */
   size_t capacity = rt->native.args_capacity;
-  x->native.args = malloc(capacity * sizeof(ot_value));
+  x->native.args = malloc((capacity ? capacity : 1) * sizeof(ot_value));
   x->params = rt->param_count ? malloc(2 * rt->param_count * sizeof(ot_value)) : NULL;
   if (!x->native.args || (rt->param_count && !x->params))
     return oti_error(rt, "out of host memory");
@@ -701,11 +769,47 @@ static bool exec_init(ot_state* rt, oti_exec* x) {
   return true;
 }
 
+/* Native code needs a stack to start on; the VM makes its own as it goes. */
+static bool new_stack(ot_state* rt, oti_exec* x) {
+#ifdef OTIUM_NATIVE
+  if (rt->native_mode) return oti_native_stack_new(rt, &x->native);
+#endif
+  (void)rt;
+  (void)x;
+  return true;
+}
+
+/* Put t's entry and arguments where the engine starts them from. */
+static bool place_entry(ot_state* rt, oti_thread* t) {
+  size_t argc = 0;
+  for (ot_value p = t->args; oti_kind(p, K_PAIR); p = oti_cdr(p)) argc++;
+  ot_value* to;
+#ifdef OTIUM_NATIVE
+  if (rt->native_mode) {
+    if (!oti_native_args(rt, argc)) return false;
+    rt->native.callee = t->entry;
+    rt->native.argc = argc;
+    to = rt->native.args;
+    /* As oti_native_invoke counts entries for try and cleanup records. */
+    rt->frame_count = 1;
+  } else
+#endif
+  {
+    if (!oti_stack(rt, argc + 1)) return false;
+    rt->stack[0] = t->entry;
+    rt->sp = argc + 1;
+    to = rt->stack + 1;
+  }
+  for (ot_value p = t->args; oti_kind(p, K_PAIR); p = oti_cdr(p)) *to++ = oti_car(p);
+  t->entry = t->args = OT_NIL;
+  return true;
+}
+
 static bool start_interruption(ot_state* rt, oti_thread* t) {
   oti_interruption* saved = calloc(1, sizeof(*saved));
   oti_exec fresh = {0};
   if (!saved) return oti_error(rt, "out of host memory");
-  if (!oti_native_stack_new(rt, &fresh.native)) {
+  if (!new_stack(rt, &fresh)) {
     free(saved);
     return false;
   }
@@ -734,38 +838,26 @@ static bool start_interruption(ot_state* rt, oti_thread* t) {
 }
 
 /* Continue t, whose exec is now rt->exec. */
-static _Noreturn void enter(ot_state* rt, oti_thread* t) {
+static oti_go enter(ot_state* rt, oti_thread* t) {
   if (interrupt_ready(t) && !rt->atomic && !t->kill_pending && !rt->exit_pending) {
     if (!start_interruption(rt, t)) {
       oti_ports_abandon(rt, t->object);
-      if (t->resume == R_BEGIN) finish(rt, 0);
-      oti_native_raise(rt);
+      return t->resume == R_BEGIN ? GO_FINISH : GO_RAISE;
     }
   }
   if (t->resume == R_BEGIN) {
     if (t->kill_pending) {
       rt->interrupted = true;
-      finish(rt, 0);
+      return GO_FINISH;
     }
-    size_t argc = 0;
-    for (ot_value p = t->args; oti_kind(p, K_PAIR); p = oti_cdr(p)) argc++;
-    if (!oti_native_args(rt, argc)) finish(rt, 0);
-    size_t i = 0;
-    for (ot_value p = t->args; oti_kind(p, K_PAIR); p = oti_cdr(p))
-      rt->native.args[i++] = oti_car(p);
-    rt->native.callee = t->entry;
-    rt->native.argc = argc;
-    t->entry = t->args = OT_NIL;
+    if (!place_entry(rt, t)) return GO_FINISH;
     t->resume = R_RETURN;
-    /* As oti_native_invoke counts entries for try and cleanup records. */
-    rt->frame_count = 1;
-    oti_native_resume(rt, rt->native.stack_top, (uintptr_t)oti_thread_begin,
-                      oti_native_entry_of(rt, rt->native.callee));
+    return GO_BEGIN;
   }
   /* The checks can run Otium code, whose calls go through native.callee and
    * native.args, so a parked call waits on the value stack meanwhile. */
   size_t base = rt->sp, argc = rt->native.args_live;
-  bool parked = t->resume == R_REDISPATCH && oti_stack(rt, base + argc + 1);
+  bool parked = rt->native_mode && t->resume == R_REDISPATCH && oti_stack(rt, base + argc + 1);
   if (parked) {
     rt->stack[base] = rt->native.callee;
     memcpy(rt->stack + base + 1, rt->native.args, argc * sizeof(ot_value));
@@ -784,25 +876,25 @@ static _Noreturn void enter(ot_state* rt, oti_thread* t) {
     oti_ports_abandon(rt, t->object);
     rt->sp = base;
     rt->native.args_live = 0;
-    oti_native_raise(rt);
+    return GO_RAISE;
   }
   if (t->resume == R_REDISPATCH) {
     t->woken = true;
-    /* Nothing collects between here and dispatch copying them. */
-    rt->native.args_live = 0;
-    oti_native_resume(rt, rt->native.sp, oti_native_redispatch(rt), 0);
+    return GO_REDISPATCH;
   }
-  oti_native_resume(rt, rt->native_c_sp, (uintptr_t)oti_c_resume, OT_NIL);
+  return GO_RETURN;
 }
 
 /* Run something else: the running thread has been queued to run again,
  * parked, or (current NULL) finished. Sleeps when only timers can make
  * progress. With nothing runnable and nothing timed, the primordial thread,
  * which is then waiting, wakes with :deadlock. */
-static _Noreturn void schedule(ot_state* rt) {
+static oti_thread* schedule(ot_state* rt) {
   oti_threads* ts = rt->threads;
   if (ts->current) {
-    oti_native_stack_trim(rt, &rt->native);
+#ifdef OTIUM_NATIVE
+    if (rt->native_mode) oti_native_stack_trim(rt, &rt->native);
+#endif
     ts->current->exec = rt->exec;
   }
   for (;;) {
@@ -820,9 +912,11 @@ static _Noreturn void schedule(ot_state* rt) {
       if (limit != UINTPTR_MAX)
         __atomic_compare_exchange_n(&rt->poll_limit, &limit, rt->native.base_limit, false,
                                     __ATOMIC_RELAXED, __ATOMIC_RELAXED);
-      /* Under the test scheduler every poll counts. */
-      if (ts->test) __atomic_store_n(&rt->poll_limit, UINTPTR_MAX, __ATOMIC_RELAXED);
-      enter(rt, next);
+      if (counts_polls(ts)) __atomic_store_n(&rt->poll_limit, UINTPTR_MAX, __ATOMIC_RELAXED);
+      /* Limits are the runtime's, and may have changed since it last ran. */
+      if (rt->frame_capacity > rt->frame_limit) rt->frame_capacity = rt->frame_limit;
+      rt->stack_room = rt->stack_capacity < rt->stack_limit ? rt->stack_capacity : rt->stack_limit;
+      return next;
     }
     if (ts->fd_waiters && !(ts->test && ts->timer_count)) {
       /* Under the test scheduler, time jumps to the next deadline instead,
@@ -845,10 +939,72 @@ static _Noreturn void schedule(ot_state* rt) {
   }
 }
 
+static oti_go finish(ot_state* rt, ot_value result);
+
+/* Take the scheduler's steps from go until there's a thread to go on with. */
+static oti_go settle(ot_state* rt, oti_go go, ot_value result) {
+  for (;;) switch (go) {
+      case GO_SCHEDULE:
+        schedule(rt);
+        go = GO_ENTER;
+        break;
+      case GO_ENTER: go = enter(rt, rt->threads->current); break;
+      case GO_FINISH:
+        go = finish(rt, result);
+        result = 0;
+        break;
+      default: return go;
+    }
+}
+
+#ifdef OTIUM_NATIVE
+/* Native code: jump into the thread, leaving this C stack behind. */
+static _Noreturn void jump(ot_state* rt, oti_go go, ot_value result) {
+  switch (settle(rt, go, result)) {
+    case GO_BEGIN:
+      oti_native_resume(rt, rt->native.stack_top, (uintptr_t)oti_thread_begin,
+                        oti_native_entry_of(rt, rt->native.callee));
+    case GO_REDISPATCH:
+      /* Nothing collects between here and dispatch copying them. */
+      rt->native.args_live = 0;
+      oti_native_resume(rt, rt->native.sp, oti_native_redispatch(rt), 0);
+    case GO_RETURN: oti_native_resume(rt, rt->native_c_sp, (uintptr_t)oti_c_resume, OT_NIL);
+    default: oti_native_raise(rt);
+  }
+}
+
 _Noreturn void oti_thread_wait(ot_state* rt) {
   rt->threads->current->resume = R_REDISPATCH;
   rt->native.args_live = rt->native.argc;
-  schedule(rt);
+  jump(rt, GO_SCHEDULE, 0);
+}
+
+_Noreturn void oti_thread_yield(ot_state* rt) { jump(rt, GO_SCHEDULE, 0); }
+
+/* A thread's run ended with result, or 0 after it failed or was killed.
+ * Called on the C stack, by oti_thread_end. */
+_Noreturn void oti_thread_finished(ot_state* rt, ot_value result) { jump(rt, GO_FINISH, result); }
+#endif
+
+/* The VM: oti_drive carries on with whatever rt->exec holds afterwards. */
+static void go_on(ot_state* rt, oti_go go, ot_value result) {
+  switch (settle(rt, go, result)) {
+    case GO_BEGIN: oti_apply(rt, 0, rt->sp - 1, false); break;
+    case GO_REDISPATCH: oti_vm_redispatch(rt); break;
+    default: break;
+  }
+}
+
+void oti_thread_vm_switch(ot_state* rt, oti_vm_event event) {
+  if (event == VM_PARKED) rt->threads->current->resume = R_REDISPATCH;
+  go_on(rt, GO_SCHEDULE, 0);
+}
+
+void oti_thread_vm_finished(ot_state* rt, ot_value result) { go_on(rt, GO_FINISH, result); }
+
+bool oti_thread_home(const ot_state* rt) {
+  const oti_threads* ts = rt->threads;
+  return !ts || (ts->current == ts->primordial && !ts->current->interruptions);
 }
 
 /* Wait until deadline with the whole process, polling for interrupts. False
@@ -889,7 +1045,7 @@ static ot_value wait_on(ot_state* rt, oti_waitq* q, ot_value owner, uint64_t dea
   if (q) {
     me->queue = q;
     me->queue_object = owner;
-    enqueue(q, me);
+    queue_add(q, me);
   }
   if (deadline) {
     me->deadline = deadline;
@@ -927,38 +1083,35 @@ bool oti_thread_foreground(ot_state* rt) {
   return false;
 }
 
-/* The poll found its limit tripped: yield when the ticker or the test
- * scheduler's slice says so and the thread can be switched. */
+/* Yield when the ticker or the test scheduler's slice says so and the thread
+ * can be switched. */
 bool oti_thread_poll(ot_state* rt) {
   oti_threads* ts = rt->threads;
-  if (ts->test) {
+  if (counts_polls(ts)) {
     /* Every poll counts; keep the limit tripped so the next one does too. */
     __atomic_store_n(&rt->poll_limit, UINTPTR_MAX, __ATOMIC_RELAXED);
-    if (ts->budget && --ts->budget) return true;
+    if (ts->budget && --ts->budget) return false;
     ts->preempt = 1;
   }
-  if (!ts->preempt || rt->atomic || !can_switch(rt)) return true;
+  if (!ts->preempt || rt->atomic || !can_switch(rt)) return false;
   ts->preempt = 0;
   if (!ts->run.head && !ts->timer_count && !ts->fd_waiters && !ts->current->watchdog_at &&
       !interrupt_ready(ts->current))
-    return true;
+    return false;
   oti_thread* me = ts->current;
   me->state = T_RUNNABLE;
-  enqueue(&ts->run, me);
+  queue_add(&ts->run, me);
   me->resume = R_RETURN;
-  schedule(rt);
+  return true;
 }
 
 /* --- Starting and finishing threads -------------------------------------- */
 
 static void run_exit_hook(ot_state* rt, oti_thread* me);
 
-/* A thread's run ended with result, or 0 after it failed or was killed.
- * Called on the C stack, by oti_thread_end, or by enter for a thread killed
- * before it started. */
-_Noreturn void oti_thread_finished(ot_state* rt, ot_value result) { finish(rt, result); }
-
-static _Noreturn void finish(ot_state* rt, ot_value result) {
+/* The running thread's run ended with result, or 0 after it failed or was
+ * killed, which may be before it started. */
+static oti_go finish(ot_state* rt, ot_value result) {
   oti_threads* ts = rt->threads;
   oti_thread* me = ts->current;
 again:
@@ -989,10 +1142,10 @@ again:
       oti_ports_abandon(rt, me->object);
       if (me->resume == R_BEGIN) goto again;
       rt->native.args_live = 0;
-      oti_native_raise(rt);
+      return GO_RAISE;
     }
     oti_release_error(&error);
-    enter(rt, me);
+    return GO_ENTER;
   }
   rt->frame_count = 0;
   me->entry = me->args = OT_NIL;
@@ -1016,7 +1169,7 @@ again:
   }
   oti_ports_abandon(rt, me->object);
   me->state = end;
-  ot_value status = keyword(rt, state_name(me->state));
+  ot_value status = thread_keyword(rt, state_name(me->state));
   as_thread(me->object)->status = status;
   as_thread(me->object)->thread = NULL;
   while (me->joiners.head) wake(rt, me->joiners.head, OT_TRUE);
@@ -1035,7 +1188,7 @@ again:
   memset(&rt->exec, 0, sizeof(rt->exec));
   free_thread(me);
   ts->current = NULL;
-  schedule(rt);
+  return GO_SCHEDULE;
 }
 
 /* Call the exit hook, if Otium set one, with a thread that ended holding
@@ -1052,10 +1205,8 @@ static void run_exit_hook(ot_state* rt, oti_thread* me) {
   rt->interrupted = rt->signaled = rt->raised = false;
   rt->condition_values[0] = OT_NIL;
   rt->atomic = 0;
-  if (oti_native_args(rt, 1)) {
-    rt->native.args[0] = me->object;
-    oti_native_invoke(rt, ts->exit_hook, 1);
-  }
+  ot_value args = oti_cons(rt, me->object, OT_EMPTY);
+  if (args) oti_call_list(rt, ts->exit_hook, args);
   oti_clear_error(rt);
   rt->interrupted = rt->signaled = rt->raised = false;
   rt->exit_pending = exiting;
@@ -1076,12 +1227,12 @@ static ot_value spawn_builtin(ot_state* rt, size_t first, size_t count) {
   t->object = t->entry = t->args = t->wake_value = t->kill_reason = t->watchdog = t->queue_object =
       OT_NIL;
   t->resume = R_BEGIN;
-  if (!oti_native_stack_new(rt, &t->exec.native)) {
+  if (!new_stack(rt, &t->exec)) {
     free(t);
     return 0;
   }
   if (!oti_grow(rt, (void**)&ts->all, &ts->capacity, ts->count + 1, sizeof(oti_thread*))) {
-    oti_native_stack_free(rt, &t->exec.native);
+    oti_exec_free(rt, &t->exec);
     free_thread(t);
     return 0;
   }
@@ -1092,7 +1243,7 @@ static ot_value spawn_builtin(ot_state* rt, size_t first, size_t count) {
   ot_value object = oti_alloc(rt, K_THREAD, 4, OTI_BYTES(oti_thread_obj, 4));
   if (!object) {
     unregister(ts, t);
-    oti_native_stack_free(rt, &t->exec.native);
+    oti_exec_free(rt, &t->exec);
     free_thread(t);
     return 0;
   }
@@ -1107,7 +1258,7 @@ static ot_value spawn_builtin(ot_state* rt, size_t first, size_t count) {
     return 0;
   }
   t->state = T_RUNNABLE;
-  enqueue(&ts->run, t);
+  queue_add(&ts->run, t);
   return object;
 }
 
@@ -1132,7 +1283,7 @@ static ot_value yield_builtin(ot_state* rt, size_t first, size_t count) {
   if (!can_switch(rt) || rt->atomic || (!ts->run.head && !ts->timer_count && !ts->fd_waiters))
     return OT_NIL;
   ts->current->state = T_RUNNABLE;
-  enqueue(&ts->run, ts->current);
+  queue_add(&ts->run, ts->current);
   return OTI_PARKED;
 }
 
@@ -1245,7 +1396,7 @@ static ot_value status_builtin(ot_state* rt, size_t first, size_t count) {
   ot_value v = thread_value(rt, rt->stack[first], "thread/status");
   if (!v) return 0;
   oti_thread* t = as_thread(v)->thread;
-  return t ? keyword(rt, state_name(t->state)) : as_thread(v)->status;
+  return t ? thread_keyword(rt, state_name(t->state)) : as_thread(v)->status;
 }
 
 static ot_value result_builtin(ot_state* rt, size_t first, size_t count) {
@@ -1320,10 +1471,10 @@ static ot_value interrupt_builtin(ot_state* rt, size_t first, size_t count) {
   if (t == rt->threads->current) {
     if (retried(rt, NULL)) return OT_TRUE;
     if (!can_switch(rt) || rt->atomic)
-      return oti_native_invoke(rt, rt->stack[first + 1], 0) ? OT_TRUE : 0;
+      return oti_call_list(rt, rt->stack[first + 1], OT_EMPTY) ? OT_TRUE : 0;
     if (!push_interrupt(rt, t, rt->stack[first + 1])) return 0;
     t->state = T_RUNNABLE;
-    enqueue(&rt->threads->run, t);
+    queue_add(&rt->threads->run, t);
     return OTI_PARKED;
   }
   if (!push_interrupt(rt, t, rt->stack[first + 1])) return 0;
@@ -1554,7 +1705,7 @@ static ot_value waiting_builtin(ot_state* rt, size_t first, size_t count) {
     if (!until) goto done;
     rt->stack[base + 2] = until;
   }
-  ot_value name = keyword(rt, kind);
+  ot_value name = thread_keyword(rt, kind);
   if (!name) goto done;
   rt->stack[base] = name;
   result = oti_array_from(rt, base, 3);
@@ -1563,121 +1714,31 @@ done:
   return result;
 }
 
-#define THREAD_BUILTIN(id, name, fn) {id, name, fn},
-#else
-#define THREAD_BUILTIN(id, name, fn) {id, name, no_threads},
-
-void oti_visit_threads(ot_state* rt, oti_root_visitor visit, void* context) {
-  (void)rt;
-  (void)visit;
-  (void)context;
-}
-
-void oti_threads_destroy(ot_state* rt) { (void)rt; }
-
-bool oti_threads_grow_args(ot_state* rt) {
-  (void)rt;
-  return true;
-}
-
-size_t oti_thread_count(ot_state* rt) {
-  (void)rt;
-  return 1;
-}
-
-bool oti_thread_foreground(ot_state* rt) {
-  (void)rt;
-  return true;
-}
-
-ot_value oti_thread_current(ot_state* rt) {
-  (void)rt;
-  return OT_NIL;
-}
-
-ot_value oti_thread_name(ot_value thread) {
-  (void)thread;
-  return OT_NIL;
-}
-
-bool oti_thread_can_wait(ot_state* rt) {
-  (void)rt;
-  return false;
-}
-
-bool oti_thread_parked(ot_state* rt) {
-  (void)rt;
-  return false;
-}
-
-void oti_thread_io_retry(ot_state* rt) { (void)rt; }
-
-ot_value oti_thread_make_waitq(ot_state* rt) {
-  (void)rt;
-  return 0;
-}
-
-void oti_thread_io_wake(ot_state* rt, ot_value queue) {
-  (void)rt;
-  (void)queue;
-}
-
-ot_value oti_thread_io_wait(ot_state* rt, ot_value queue, int fd, bool writing, uint64_t delay_ns) {
-  (void)rt;
-  (void)queue;
-  (void)fd;
-  (void)writing;
-  (void)delay_ns;
-  return 0;
-}
-
-static ot_value no_threads(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  (void)count;
-  return oti_fail(rt, "threads need native code, which this build lacks");
-}
-
-/* With no other threads, yielding has nothing to do and nothing is due. */
-static ot_value yield_builtin(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "%yield", count, 0, 0)) return 0;
-  return OT_NIL;
-}
-
-static ot_value idle_ms_builtin(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "%thread-idle-ms", count, 0, 0)) return 0;
-  return OT_NIL;
-}
-#endif
-
-/* clang-format off */
 const oti_builtin_def oti_thread_builtins[] = {
-    THREAD_BUILTIN(B_SPAWN, "%spawn", spawn_builtin)
-    THREAD_BUILTIN(B_SELF, "%self", self_builtin)
+    {B_SPAWN, "%spawn", spawn_builtin},
+    {B_SELF, "%self", self_builtin},
     {B_YIELD, "%yield", yield_builtin},
-    THREAD_BUILTIN(B_SLEEP, "%sleep", sleep_builtin)
-    THREAD_BUILTIN(B_THREAD_JOIN, "%thread-join", join_builtin)
-    THREAD_BUILTIN(B_THREAD_STATUS, "%thread-status", status_builtin)
-    THREAD_BUILTIN(B_THREAD_RESULT, "%thread-result", result_builtin)
-    THREAD_BUILTIN(B_THREAD_NAME, "%thread-name", name_builtin)
-    THREAD_BUILTIN(B_THREADS, "%threads", threads_builtin)
-    THREAD_BUILTIN(B_THREAD_DAEMON, "%thread-daemon", daemon_builtin)
-    THREAD_BUILTIN(B_THREAD_KILL, "%thread-kill", kill_builtin)
-    THREAD_BUILTIN(B_MAKE_WAITQ, "%make-waitq", make_waitq_builtin)
-    THREAD_BUILTIN(B_PARK, "%park", park_builtin)
-    THREAD_BUILTIN(B_WAKE_ONE, "%wake-one", wake_one_builtin)
-    THREAD_BUILTIN(B_WAKE_ALL, "%wake-all", wake_all_builtin)
-    THREAD_BUILTIN(B_ATOMIC, "%atomic", atomic_builtin)
-    THREAD_BUILTIN(B_THREAD_DATA, "otium.thread/%thread-data", data_builtin)
-    THREAD_BUILTIN(B_THREAD_EXIT_HOOK, "otium.thread/%thread-exit-hook", exit_hook_builtin)
-    THREAD_BUILTIN(B_THREAD_DEADLINE, "%thread-deadline", deadline_builtin)
-    THREAD_BUILTIN(B_SCHEDULER_CLOCK, "%scheduler-clock", clock_builtin)
-    THREAD_BUILTIN(B_THREAD_INTERRUPT, "%thread-interrupt", interrupt_builtin)
-    THREAD_BUILTIN(B_THREAD_WATCHDOG, "%thread-watchdog", watchdog_builtin)
-    THREAD_BUILTIN(B_WAIT_FDS, "%wait-fds", wait_fds_builtin)
+    {B_SLEEP, "%sleep", sleep_builtin},
+    {B_THREAD_JOIN, "%thread-join", join_builtin},
+    {B_THREAD_STATUS, "%thread-status", status_builtin},
+    {B_THREAD_RESULT, "%thread-result", result_builtin},
+    {B_THREAD_NAME, "%thread-name", name_builtin},
+    {B_THREADS, "%threads", threads_builtin},
+    {B_THREAD_DAEMON, "%thread-daemon", daemon_builtin},
+    {B_THREAD_KILL, "%thread-kill", kill_builtin},
+    {B_MAKE_WAITQ, "%make-waitq", make_waitq_builtin},
+    {B_PARK, "%park", park_builtin},
+    {B_WAKE_ONE, "%wake-one", wake_one_builtin},
+    {B_WAKE_ALL, "%wake-all", wake_all_builtin},
+    {B_ATOMIC, "%atomic", atomic_builtin},
+    {B_THREAD_DATA, "otium.thread/%thread-data", data_builtin},
+    {B_THREAD_EXIT_HOOK, "otium.thread/%thread-exit-hook", exit_hook_builtin},
+    {B_THREAD_DEADLINE, "%thread-deadline", deadline_builtin},
+    {B_SCHEDULER_CLOCK, "%scheduler-clock", clock_builtin},
+    {B_THREAD_INTERRUPT, "%thread-interrupt", interrupt_builtin},
+    {B_THREAD_WATCHDOG, "%thread-watchdog", watchdog_builtin},
+    {B_WAIT_FDS, "%wait-fds", wait_fds_builtin},
     {B_THREAD_IDLE_MS, "%thread-idle-ms", idle_ms_builtin},
-    THREAD_BUILTIN(B_THREAD_WAITING, "%thread-waiting", waiting_builtin)
+    {B_THREAD_WAITING, "%thread-waiting", waiting_builtin},
     {0, NULL, NULL},
 };
-/* clang-format on */

@@ -487,6 +487,8 @@ typedef enum {
   OP_BR_PAIR,
   /* Branch on rA being the constant K[bc]. */
   OP_BR_EQK,
+  /* Not in units: where a cleanup run while unwinding returns to. */
+  OP_UNWIND,
   OP_COUNT
 } oti_opcode;
 
@@ -705,10 +707,11 @@ typedef struct {
 
 #define OTI_ERROR_VALUE 3
 
-/* What native unwinding had in flight while a cleanup runs (native.c). */
+/* What unwinding had in flight while a cleanup runs (cleanup.c). */
 typedef struct {
-  /* The cleanup stub's stack pointer: unwinding past it drops the save. */
-  uintptr_t sp;
+  /* Where it runs: in native code its stub's stack pointer, on the VM the
+   * number of frames under it. Unwinding past that drops the save. */
+  uintptr_t place;
   oti_error_record error;
   ot_value condition, transfer[2];
   int status;
@@ -790,6 +793,10 @@ typedef struct {
   size_t expansion_calls, eval_depth;                                                                \
   /* Nesting of sections no other thread may preempt. */                                             \
   size_t atomic;                                                                                     \
+  /* The VM's parked builtin call: its slot in stack, its argument count and                       \
+   * whether it was a tail call. */ \
+  size_t park_call, park_argc;                                                                       \
+  bool park_tail;                                                                                    \
   oti_unwind_save* unwinds;                                                                          \
   size_t unwind_count, unwind_capacity;
 
@@ -883,6 +890,12 @@ struct ot_state {
    * outermost one. While they differ, C is waiting on Otium code it called
    * (a callback), and threads don't switch. */
   uintptr_t native_c_sp, native_c_base;
+  /* How deep calls from C into the VM nest, and whether the outermost one is
+   * in its run loop: only there can the VM switch threads. vm_event is why
+   * the loop was left to do so (oti_vm_event). */
+  size_t vm_depth;
+  bool vm_driving;
+  uint8_t vm_event;
   /* Green threads, once one is spawned (threads.c). */
   oti_threads* threads;
   /* What the host named the text it gives ot_eval (ot_set_source_path). */
@@ -1187,9 +1200,11 @@ ot_value oti_thread_make_waitq(ot_state* rt);
  * delay_ns also ends the wait after that long. */
 ot_value oti_thread_io_wait(ot_state* rt, ot_value queue, int fd, bool writing, uint64_t delay_ns);
 void oti_thread_io_wake(ot_state* rt, ot_value queue);
-/* A poll found the stack limit tripped while threads exist: yield when it's
- * time to. False when the thread must unwind. */
+/* A poll found the limit tripped while threads exist. True when the running
+ * thread should let another run: it's been queued to go on later. */
 bool oti_thread_poll(ot_state* rt);
+/* Run the scheduler after that, in native code. */
+_Noreturn void oti_thread_yield(ot_state* rt);
 /* Whether the running thread should take a pending interrupt now. */
 bool oti_thread_foreground(ot_state* rt);
 /* Continue native code on stack sp at pc with value in R0. */
@@ -1210,6 +1225,24 @@ uintptr_t oti_native_redispatch(ot_state* rt);
 #define OTI_PARKED ((ot_value)34)
 _Noreturn void oti_thread_wait(ot_state* rt);
 _Noreturn void oti_thread_finished(ot_state* rt, ot_value result);
+
+/* The VM's side of a switch. dispatch leaves an event for oti_drive: the
+ * builtin call in park_call parked, or a poll queued the thread to let
+ * another run. The functions run the scheduler and leave rt->exec that of
+ * the thread to go on with, holding an error when it must unwind. */
+typedef enum { VM_NONE, VM_PARKED, VM_YIELDED } oti_vm_event;
+
+void oti_thread_vm_switch(ot_state* rt, oti_vm_event event);
+void oti_thread_vm_finished(ot_state* rt, ot_value result);
+/* Whether rt->exec is the execution C started, not another thread's or an
+ * interrupt thunk's. */
+bool oti_thread_home(const ot_state* rt);
+/* Make the parked builtin call again, and finish it if it doesn't park. */
+void oti_vm_redispatch(ot_state* rt);
+/* Call the innermost cleanup while unwinding on the VM. */
+void oti_vm_cleanup(ot_state* rt);
+/* Unwinding on the VM goes on from the frame number frames. */
+void oti_vm_unwound(ot_state* rt, size_t frames);
 /* Grow every thread's native.args to the running thread's capacity. */
 bool oti_threads_grow_args(ot_state* rt);
 /* Live threads, counting the running one; 1 before any is spawned. */
@@ -1279,7 +1312,14 @@ bool oti_install_restarts(ot_state* rt, size_t first, size_t count, size_t targe
 void oti_restore_restarts(ot_state* rt, size_t scopes);
 bool oti_resume_restart(ot_state* rt, size_t stop_frames);
 bool oti_install_cleanup(ot_state* rt, bool outcome);
-bool oti_run_cleanup(ot_state* rt, bool unwinding);
+/* Start the innermost cleanup while unwinding: save what is in flight and put
+ * the state back as it was when the cleanup was made, which is left in
+ * rt->cleanups[rt->cleanup_count]. outcome is what a cleanup that wants one is
+ * told: the condition, :quit or nil. False when there was no memory to, and
+ * unwinding goes on with that error. oti_end_cleanup puts the save back. */
+bool oti_begin_cleanup(ot_state* rt, uintptr_t place, ot_value* outcome);
+void oti_end_cleanup(ot_state* rt);
+void oti_drop_unwinds(ot_state* rt, size_t count);
 void oti_restore_cleanups(ot_state* rt, size_t count);
 ot_value oti_io_error(ot_state* rt, const char* reason);
 

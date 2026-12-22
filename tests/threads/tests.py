@@ -1,5 +1,4 @@
-"""Green threads and actors. They need native code: on the VM only the error
-is checked."""
+"""Green threads and actors, on the engine the suite runs and on the VM."""
 import os
 import select
 import signal
@@ -13,17 +12,25 @@ VM = bool(os.environ.get('OTIUM_VM'))
 SEEDS = ['1', '2', '3', '17', '99', '5:1', '6:3', '7:1000']
 
 
-def native(t):
-    if VM:
-        raise Skip('threads need native code')
-
-
-def threads_test(name):
+def threads_test(name, native_only=None):
+    """Register a test to run on the suite's engine, and on the VM as well.
+    native_only says why it can't run there."""
     def register(function):
         def run(t):
-            native(t)
+            if VM and native_only:
+                raise Skip(native_only)
             function(t)
-        return test(name)(run)
+
+        def run_on_vm(t):
+            if VM:
+                raise Skip('the suite already runs on the VM')
+            os.environ['OTIUM_VM'] = '1'
+            function(t)
+
+        test(name)(run)
+        if not native_only:
+            test(name + ' vm')(run_on_vm)
+        return function
     return register
 
 
@@ -51,7 +58,7 @@ threads_test('actors')(seeded('tests/threads/actors.ot'))
 threads_test('actors real scheduler')(real('tests/threads/actors.ot'))
 threads_test('threads wait queue memory')(seeded('tests/threads/waitq-memory.ot'))
 threads_test('threads mailbox drain')(real('tests/threads/mailbox-drain.ot'))
-threads_test('stack segments')(real('tests/threads/segments.ot'))
+threads_test('stack segments', native_only='the VM has no stack segments')(real('tests/threads/segments.ot'))
 threads_test('threads shared reader')(seeded('tests/threads/shared-reader.ot'))
 
 
@@ -81,12 +88,6 @@ def exit_tells_monitors(t):
 def report(t):
     t.expect(t.otium('tests/threads/report.ot'), stdout=':failed\n',
              stderr=['error: worker broke', 'report.ot:5:3', '(error "worker broke")'])
-
-
-@test('threads on the vm')
-def on_vm(t):
-    t.expect(t.otium('--c.vm', 'tests/threads/vm.ot'), status=None,
-             stderr=['threads need native code'])
 
 
 @threads_test('threads interrupt')

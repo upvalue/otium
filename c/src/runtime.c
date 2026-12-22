@@ -335,6 +335,8 @@ void oti_set_global(ot_state* rt, uint32_t cell, ot_value value) {
 }
 
 void oti_visit_exec(ot_state* rt, oti_exec* x, oti_root_visitor visit, void* context) {
+  /* Slots above sp aren't visited, so a collection leaves them invalid. */
+  if (x->stack_stale > x->sp) x->stack_stale = x->sp;
   for (size_t i = 0; i < x->sp; i++) visit(context, &x->stack[i]);
   for (size_t i = 0; i < 2 * x->handler_count; i++) visit(context, &x->handlers[i]);
   for (size_t i = 0; i < x->restart_count; i++) visit(context, &x->restarts[i]);

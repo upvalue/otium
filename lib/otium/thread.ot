@@ -22,8 +22,8 @@
 ;;   (send counter {:op :add :n 2})
 ;;   (thread/call counter {:op :get})   ; => 2
 ;;
-;; Threads need native code: on the VM (--c.vm) these raise an error, apart
-;; from yield and idle-ms, which have nothing to do there.
+;; They run on both engines. Builds without an operating system, or for the
+;; web, have threads too, but no descriptors to wait for.
 
 (ns otium.thread)
 

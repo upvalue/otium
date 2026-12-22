@@ -1405,8 +1405,8 @@ typedef uintptr_t W;
 /* Drop cleanup saves whose stubs lie below sp, which unwinding is about to
  * leave: a cleanup that raised never came back for its save. */
 static void drop_unwinds(ot_state* rt, uintptr_t sp) {
-  while (rt->unwind_count && rt->unwinds[rt->unwind_count - 1].sp < sp)
-    oti_release_error(&rt->unwinds[--rt->unwind_count].error);
+  while (rt->unwind_count && rt->unwinds[rt->unwind_count - 1].place < sp)
+    oti_drop_unwinds(rt, rt->unwind_count - 1);
 }
 
 static _Noreturn void resume(ot_state* rt, uintptr_t sp, uintptr_t pc, ot_value value) {
@@ -1426,55 +1426,12 @@ static _Noreturn void fail_to_entry(ot_state* rt) {
  * which puts the save back and goes on unwinding. So a cleanup has no C
  * frames under it, and its thread can wait for others. */
 static _Noreturn void unwind_cleanup(ot_state* rt) {
-  size_t index = rt->cleanup_count - 1;
-  oti_cleanup cleanup = rt->cleanup_states[index];
-  rt->native.callee = rt->cleanups[index];
-  oti_restore_cleanups(rt, index);
   uintptr_t sp = call_sp(rt->native.sp);
-  if (!oti_grow(rt, (void**)&rt->unwinds, &rt->unwind_capacity, rt->unwind_count + 1,
-                sizeof(oti_unwind_save))) {
-    /* Out of memory: skip the cleanup and keep unwinding with that error. */
-    oti_native_raise(rt);
-  }
-  oti_unwind_save* u = &rt->unwinds[rt->unwind_count++];
-  *u = (oti_unwind_save){sp,
-                         rt->error,
-                         rt->condition_values[0],
-                         {rt->restart_transfer[0], rt->restart_transfer[1]},
-                         rt->exit_status,
-                         rt->raised,
-                         rt->signaled,
-                         rt->restart_pending,
-                         rt->exit_pending,
-                         rt->interrupted};
-  rt->error = (oti_error_record){.slots = {OT_NIL, OT_NIL, OT_NIL, OT_NIL}};
-  bool error = !u->restart && !u->exiting && !u->interrupted;
-  rt->frame_count = cleanup.state.frames;
-  rt->try_count = cleanup.tries;
-  rt->sp = cleanup.state.sp;
-  oti_restore_params(rt, cleanup.state.params);
-  oti_restore_handlers(rt, cleanup.state.handlers, cleanup.state.handler_top);
-  oti_restore_restarts(rt, cleanup.state.restarts);
-  rt->raised = rt->signaled = rt->restart_pending = rt->exit_pending = rt->interrupted = false;
-  rt->condition_values[0] = OT_NIL;
-  rt->restart_transfer[0] = rt->restart_transfer[1] = OT_NIL;
-  ot_value outcome = OT_NIL;
-  if (error) {
-    /* The cleanup sees the condition, and unwinding goes on raising it. */
-    u = &rt->unwinds[rt->unwind_count - 1];
-    ot_value condition = u->raised ? u->condition : oti_condition_of(rt, &u->error);
-    if (!condition) {
-      rt->unwind_count--;
-      oti_native_raise(rt);
-    }
-    u = &rt->unwinds[rt->unwind_count - 1];
-    u->condition = outcome = condition;
-    u->raised = true;
-  } else if (u->exiting || u->interrupted) {
-    outcome = oti_intern(rt, K_KEYWORD, ":quit", 5);
-    if (!outcome) oti_native_raise(rt);
-  }
-  rt->native.argc = cleanup.outcome ? 1 : 0;
+  bool takes_outcome = rt->cleanup_states[rt->cleanup_count - 1].outcome;
+  ot_value outcome;
+  if (!oti_begin_cleanup(rt, sp, &outcome)) oti_native_raise(rt);
+  rt->native.callee = rt->cleanups[rt->cleanup_count];
+  rt->native.argc = takes_outcome ? 1 : 0;
   rt->native.args[0] = outcome;
   resume(rt, sp, rt->native_runtime->stubs[STUB_UNWIND], 0);
 }
@@ -1484,18 +1441,7 @@ static _Noreturn void unwind_cleanup(ot_state* rt) {
 static _Noreturn void unwind(ot_state* rt, size_t stop);
 
 static W h_continue_unwind(ot_state* rt) {
-  oti_unwind_save u = rt->unwinds[--rt->unwind_count];
-  oti_clear_error(rt);
-  rt->error = u.error;
-  rt->raised = u.raised;
-  rt->signaled = u.signaled;
-  rt->condition_values[0] = u.condition;
-  rt->restart_pending = u.restart;
-  rt->restart_transfer[0] = u.transfer[0];
-  rt->restart_transfer[1] = u.transfer[1];
-  rt->interrupted = u.interrupted;
-  rt->exit_pending = u.exiting;
-  rt->exit_status = u.status;
+  oti_end_cleanup(rt);
   unwind(rt, rt->frame_count - 1);
 }
 
@@ -1696,7 +1642,7 @@ static W h_poll(ot_state* rt) {
   if (__atomic_load_n(&rt->poll_limit, __ATOMIC_RELAXED) != rt->native.base_limit) {
     __atomic_store_n(&rt->poll_limit, rt->native.base_limit, __ATOMIC_RELAXED);
     if (!oti_interrupt_point(rt)) oti_native_raise(rt);
-    if (rt->threads && !oti_thread_poll(rt)) oti_native_raise(rt);
+    if (rt->threads && oti_thread_poll(rt)) oti_thread_yield(rt);
   }
   return OT_NIL;
 }

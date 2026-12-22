@@ -86,6 +86,13 @@ void oti_trace_error(ot_state* rt) {
     unsigned op = pc < fn->count ? fn->code[pc].op : OP_COUNT;
     bool tail = i == rt->frame_count - 1 && (op == OP_TAIL_CALL || op == OP_TAIL_CALL_GLOBAL);
     oti_trace_place(e, fn->source, point_offset(fn, pc), fn->name, tail);
+    /* A thread's only frame may be left out as a tail call's, so note where
+     * it was too. */
+    if (!e->frame_count && !e->located && e->set) {
+      e->source = fn->source;
+      e->offset = point_offset(fn, pc);
+      e->located = true;
+    }
   }
 }
 

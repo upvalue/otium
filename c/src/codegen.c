@@ -307,7 +307,7 @@ static bool bytecode_function(ot_state* rt, ot_value d, oti_function* f, const o
     oti_instruction in = {p[0], p[1], (uint16_t)(p[2] | p[3] << 8), (uint16_t)(p[4] | p[5] << 8),
                           (uint16_t)(p[6] | p[7] << 8)};
     uint32_t bc = oti_instruction_bc(in);
-    if (in.op >= OP_COUNT) return bytecode_malformed(rt);
+    if (in.op >= OP_UNWIND) return bytecode_malformed(rt);
     if (in.op == OP_CONST || in.op == OP_BR_EQK) {
       if (bc >= m->constant_count) return bytecode_malformed(rt);
       bc = m->constants[bc];

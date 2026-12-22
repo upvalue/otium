@@ -139,12 +139,12 @@ bool oti_resume_restart(ot_state* rt, size_t stop_frames) {
   oti_restart_scope scope = rt->restart_scopes[scope_index - 1];
   if (rt->cleanup_count > scope.state.cleanups) {
     if (rt->cleanup_states[rt->cleanup_count - 1].state.frames <= stop_frames) return false;
-    oti_run_cleanup(rt, true);
+    oti_vm_cleanup(rt);
     return true;
   }
   if (scope.state.frames <= stop_frames) return false;
   oti_restore_restarts(rt, scope_index);
-  rt->frame_count = scope.state.frames;
+  oti_vm_unwound(rt, scope.state.frames);
   rt->try_count = scope.tries;
   oti_restore_params(rt, scope.state.params);
   oti_restore_handlers(rt, scope.state.handlers, scope.state.handler_top);

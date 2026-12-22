@@ -22,6 +22,8 @@
 
 static void vm_height(ot_state* rt, size_t sp) { rt->sp = sp; }
 
+static bool vm_park(ot_state* rt, size_t call, size_t argc, bool tail);
+
 /* Make stack[from, to) valid before a frame takes it without writing it. */
 static inline void vm_fresh(ot_state* rt, ot_value* stack, size_t from, size_t to) {
   size_t stale = rt->stack_stale;
@@ -154,6 +156,7 @@ bool oti_apply(ot_state* rt, size_t call, size_t argc, bool tail) {
   ot_value target = rt->stack[call];
   if (oti_primitive_value(target)) {
     ot_value answer = oti_call_primitive(rt, call, argc);
+    if (answer == OTI_PARKED) return vm_park(rt, call, argc, tail);
     if (!answer || oti_failed(rt)) return false;
     if (tail) return oti_leave(rt, answer);
     rt->stack[call] = answer;
@@ -186,9 +189,11 @@ bool oti_invoke(ot_state* rt, size_t argc, ot_value* result) {
     *result = answer;
     return true;
   } else if (!oti_enter(rt, 0, argc, false)) return false;
-  if (!oti_drive(rt, 0)) return false;
-  *result = rt->stack[0];
-  return true;
+  rt->vm_depth++;
+  bool ok = oti_drive(rt, 0);
+  rt->vm_depth--;
+  if (ok) *result = rt->stack[0];
+  return ok;
 }
 
 /* Call a builtin with operands copied above the frame, as the slow path of an
@@ -295,6 +300,42 @@ static unsigned vm_builtin_id(unsigned op) {
   }
 }
 
+/* An interrupt or a switch was asked for. False when dispatch must return:
+ * to unwind, or to run another thread (vm_event). */
+static bool vm_poll(ot_state* rt) {
+  __atomic_store_n(&rt->poll_limit, rt->native.base_limit, __ATOMIC_RELAXED);
+  if (!oti_interrupt_point(rt)) return false;
+  if (!rt->threads || !oti_thread_poll(rt)) return true;
+  rt->vm_event = VM_YIELDED;
+  return false;
+}
+
+/* The builtin called from stack[call] parked the thread; oti_drive runs
+ * another. */
+static bool vm_park(ot_state* rt, size_t call, size_t argc, bool tail) {
+  rt->park_call = call;
+  rt->park_argc = argc;
+  rt->park_tail = tail;
+  rt->vm_event = VM_PARKED;
+  return false;
+}
+
+void oti_vm_redispatch(ot_state* rt) {
+  size_t call = rt->park_call;
+  ot_value result = oti_call_primitive(rt, call, rt->park_argc);
+  if (result == OTI_PARKED) {
+    rt->vm_event = VM_PARKED;
+    return;
+  }
+  if (!result || oti_failed(rt)) return;
+  if (rt->park_tail) {
+    oti_leave(rt, result);
+    return;
+  }
+  rt->stack[call] = result;
+  vm_height(rt, rt->frame_count ? vm_top(&rt->frames[rt->frame_count - 1]) : call + 1);
+}
+
 static bool dispatch(ot_state* rt, size_t stop_frames) {
   /* A failed transfer (such as a restart applied to bad arguments) leaves its
    * error pending for the unwinding loop. */
@@ -334,11 +375,19 @@ static bool dispatch(ot_state* rt, size_t stop_frames) {
   } while (0)
 #define SAFEPOINT()                                                                                \
   do {                                                                                             \
-    if (VM_UNLIKELY(rt->interrupt_flag && *rt->interrupt_flag)) {                                  \
+    if (VM_UNLIKELY(__atomic_load_n(&rt->poll_limit, __ATOMIC_RELAXED) == UINTPTR_MAX ||           \
+                    (rt->interrupt_flag && *rt->interrupt_flag))) {                                \
       SAVE_IP();                                                                                   \
-      if (!oti_interrupt_point(rt)) return false;                                                  \
+      if (!vm_poll(rt)) return false;                                                              \
       RELOAD();                                                                                    \
     }                                                                                              \
+  } while (0)
+  /* After a call that may have been to a builtin: only a closure's entry is a
+   * safepoint, as in native code. Library code relies on no other thread
+   * running between two builtin calls. */
+#define ENTRY_SAFEPOINT()                                                                          \
+  do {                                                                                             \
+    if (pc == code) SAFEPOINT();                                                                   \
   } while (0)
 #define TARGET(word) (code + oti_instruction_bc(word))
   /* Loops are made of backward jumps, so those check for interrupts. */
@@ -416,6 +465,7 @@ static bool dispatch(ot_state* rt, size_t stop_frames) {
       [OP_BR_NULL] = &&L_OP_BR_NULL,
       [OP_BR_PAIR] = &&L_OP_BR_PAIR,
       [OP_BR_EQK] = &&L_OP_BR_EQK,
+      [OP_UNWIND] = &&L_OP_UNWIND,
   };
 #define CASE(op) L_##op:
 #define NEXT()                                                                                     \
@@ -595,16 +645,16 @@ next:
     } else if ((v & 255) == TAG_BUILTIN && v != VM_APPLY) {
       SAVE_IP();
       v = oti_builtin(rt, (unsigned)(v >> 8), base + ins.a + 1, argc);
+      if (VM_UNLIKELY(v == OTI_PARKED)) return vm_park(rt, base + ins.a, argc, false);
       if (!v || oti_failed(rt)) return false;
       RELOAD();
       R[ins.a] = v;
-      SAFEPOINT();
       NEXT();
     }
     SAVE_IP();
     if (!oti_apply(rt, base + ins.a, argc, false)) return false;
     RELOAD();
-    SAFEPOINT();
+    ENTRY_SAFEPOINT();
     NEXT();
   }
   CASE(OP_TAIL_CALL_GLOBAL) {
@@ -634,6 +684,7 @@ next:
     } else if ((v & 255) == TAG_BUILTIN && v != VM_APPLY) {
       SAVE_IP();
       v = oti_builtin(rt, (unsigned)(v >> 8), base + ins.a + 1, argc);
+      if (VM_UNLIKELY(v == OTI_PARKED)) return vm_park(rt, base + ins.a, argc, true);
       if (!v || oti_failed(rt)) return false;
       RELOAD();
       goto return_value;
@@ -642,7 +693,7 @@ next:
     if (!oti_apply(rt, base + ins.a, argc, true)) return false;
     if (rt->frame_count <= stop_frames) return true;
     RELOAD();
-    SAFEPOINT();
+    ENTRY_SAFEPOINT();
     NEXT();
   }
   CASE(OP_RETURN_IMM) {
@@ -699,10 +750,27 @@ next:
     NEXT();
   }
   CASE(OP_RUN_CLEANUP) {
+    /* The body is done: call its cleanup, above the frame, where the result
+     * is dropped. */
+    size_t call = rt->sp, index = rt->cleanup_count - 1;
     SAVE_IP();
-    if (!oti_run_cleanup(rt, false)) return false;
+    if (!rt->cleanup_count) {
+      oti_error(rt, "invalid cleanup stack");
+      return false;
+    }
+    argc = rt->cleanup_states[index].outcome;
+    if (!oti_stack(rt, call + 2)) return false;
+    rt->stack[call] = rt->cleanups[index];
+    rt->stack[call + 1] = OT_NIL;
+    oti_restore_cleanups(rt, index);
+    vm_height(rt, call + 1 + argc);
+    if (!oti_apply(rt, call, argc, false)) return false;
     RELOAD();
     NEXT();
+  }
+  CASE(OP_UNWIND) {
+    oti_end_cleanup(rt);
+    return false;
   }
   CASE(OP_RESTARTS) {
     /* Restart triples are copied above the frame top, where a transfer leaves
@@ -863,6 +931,7 @@ next:
 #undef RELOAD
 #undef FAIL
 #undef SAFEPOINT
+#undef ENTRY_SAFEPOINT
 #undef TARGET
 #undef LOAD_GLOBAL
 #undef JUMP_TO
@@ -877,43 +946,96 @@ next:
 #undef ins
 }
 
-bool oti_drive(ot_state* rt, size_t stop_frames) {
-  while (!dispatch(rt, stop_frames)) {
-    if (!rt->try_count) oti_trace_error(rt);
-    if (!rt->interrupted && !rt->exit_pending && !rt->restart_pending && !rt->signaled)
-      oti_signal_error(rt);
-    if (rt->restart_pending) {
-      if (!oti_resume_restart(rt, stop_frames)) return false;
-      continue;
-    }
-    size_t target_cleanups = !rt->interrupted && !rt->exit_pending && rt->try_count
-                                 ? rt->tries[rt->try_count - 1].cleanups
-                                 : 0;
-    if (rt->cleanup_count > target_cleanups) {
-      if (rt->cleanup_states[rt->cleanup_count - 1].state.frames <= stop_frames) return false;
-      oti_run_cleanup(rt, true);
-      continue;
-    }
-    if (rt->interrupted || rt->exit_pending || !rt->try_count ||
-        rt->tries[rt->try_count - 1].frames <= stop_frames)
-      return false;
-    oti_try_frame handler = rt->tries[--rt->try_count];
-    rt->frame_count = handler.frames;
-    oti_restore_restarts(rt, handler.restarts);
-    oti_restore_params(rt, handler.params);
-    oti_restore_handlers(rt, handler.handlers, handler.handler_top);
-    vm_height(rt, handler.sp);
-    ot_value condition = oti_error_condition(rt);
-    if (!condition) continue;
-    oti_clear_error(rt);
-    rt->raised = false;
-    rt->signaled = false;
-    rt->stack[handler.slot] = condition;
-    rt->condition_values[0] = OT_NIL;
-    oti_frame* frame = &rt->frames[rt->frame_count - 1];
-    frame->pc = frame->fn->code + handler.target;
+void oti_vm_unwound(ot_state* rt, size_t frames) {
+  /* Saves made in this frame or above it belong to cleanups that raised. */
+  while (rt->unwind_count && rt->unwinds[rt->unwind_count - 1].place >= frames)
+    oti_drop_unwinds(rt, rt->unwind_count - 1);
+  rt->frame_count = frames;
+}
+
+void oti_vm_cleanup(ot_state* rt) {
+  static const oti_instruction unwind[] = {{.op = OP_UNWIND}};
+  const oti_cleanup* cleanup = &rt->cleanup_states[rt->cleanup_count - 1];
+  size_t argc = cleanup->outcome, frames = cleanup->state.frames;
+  ot_value outcome;
+  oti_vm_unwound(rt, frames);
+  if (!oti_begin_cleanup(rt, frames, &outcome)) return;
+  /* The call goes above the frame that made the cleanup, which carries on by
+   * going back to unwinding. */
+  size_t call = rt->sp;
+  rt->frames[frames - 1].pc = unwind;
+  if (!oti_stack(rt, call + 2)) return;
+  rt->stack[call] = rt->cleanups[rt->cleanup_count];
+  rt->stack[call + 1] = outcome;
+  vm_height(rt, call + 1 + argc);
+  oti_apply(rt, call, argc, false);
+}
+
+/* Unwind one step after an error: run the innermost cleanup, move to a
+ * restart, or enter a catch. False when nothing above stop_frames is left
+ * to run. */
+static bool vm_unwind(ot_state* rt, size_t stop_frames) {
+  if (!rt->try_count) oti_trace_error(rt);
+  if (!rt->interrupted && !rt->exit_pending && !rt->restart_pending && !rt->signaled)
+    oti_signal_error(rt);
+  if (rt->restart_pending) return oti_resume_restart(rt, stop_frames);
+  size_t target_cleanups = !rt->interrupted && !rt->exit_pending && rt->try_count
+                               ? rt->tries[rt->try_count - 1].cleanups
+                               : 0;
+  if (rt->cleanup_count > target_cleanups) {
+    if (rt->cleanup_states[rt->cleanup_count - 1].state.frames <= stop_frames) return false;
+    oti_vm_cleanup(rt);
+    return true;
   }
+  if (rt->interrupted || rt->exit_pending || !rt->try_count ||
+      rt->tries[rt->try_count - 1].frames <= stop_frames)
+    return false;
+  oti_try_frame handler = rt->tries[--rt->try_count];
+  oti_vm_unwound(rt, handler.frames);
+  oti_restore_restarts(rt, handler.restarts);
+  oti_restore_params(rt, handler.params);
+  oti_restore_handlers(rt, handler.handlers, handler.handler_top);
+  vm_height(rt, handler.sp);
+  ot_value condition = oti_error_condition(rt);
+  if (!condition) return true;
+  oti_clear_error(rt);
+  rt->raised = false;
+  rt->signaled = false;
+  rt->stack[handler.slot] = condition;
+  rt->condition_values[0] = OT_NIL;
+  oti_frame* frame = &rt->frames[rt->frame_count - 1];
+  frame->pc = frame->fn->code + handler.target;
   return true;
+}
+
+/* Run until the frames above stop_frames have returned, or failed. The
+ * outermost run loop also switches threads: it carries on with whichever
+ * execution the scheduler leaves in rt->exec, and returns once the one C
+ * started has finished. */
+bool oti_drive(ot_state* rt, size_t stop_frames) {
+  bool outermost = rt->vm_depth == 1, ok;
+  size_t unwinds = rt->unwind_count;
+  if (outermost) rt->vm_driving = true;
+  for (;;) {
+    bool home = oti_thread_home(rt) || !outermost;
+    size_t stop = home ? stop_frames : 0;
+    if (!rt->vm_event && dispatch(rt, stop)) {
+      ok = true;
+      if (home) break;
+      oti_thread_vm_finished(rt, rt->stack[0]);
+    } else if (rt->vm_event) {
+      oti_vm_event event = rt->vm_event;
+      rt->vm_event = VM_NONE;
+      oti_thread_vm_switch(rt, event);
+    } else if (!vm_unwind(rt, stop)) {
+      ok = false;
+      if (home) break;
+      oti_thread_vm_finished(rt, 0);
+    }
+  }
+  if (outermost) rt->vm_driving = false;
+  oti_drop_unwinds(rt, unwinds);
+  return ok;
 }
 
 /* Call back into the VM without discarding the suspended caller's roots. */
@@ -940,6 +1062,7 @@ ot_value oti_call_list(ot_state* rt, ot_value function, ot_value args) {
     return 0;
   }
   rt->callback_depth++;
+  rt->vm_depth++;
   rt->stack[base] = VM_APPLY;
   rt->stack[base + 1] = function;
   rt->stack[base + 2] = args;
@@ -955,6 +1078,7 @@ ot_value oti_call_list(ot_state* rt, ot_value function, ot_value args) {
   oti_restore_params(rt, params);
   oti_restore_handlers(rt, handlers, handler_top);
   rt->callback_depth--;
+  rt->vm_depth--;
   vm_height(rt, base);
   return result;
 }

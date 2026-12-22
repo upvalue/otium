@@ -20,70 +20,69 @@ bool oti_install_cleanup(ot_state* rt, bool outcome) {
   return true;
 }
 
-bool oti_run_cleanup(ot_state* rt, bool unwinding) {
-  if (!rt->cleanup_count) return oti_error(rt, "invalid cleanup stack");
+/* Drop the saves above count: cleanups that raised never came back for them. */
+void oti_drop_unwinds(ot_state* rt, size_t count) {
+  while (rt->unwind_count > count) oti_release_error(&rt->unwinds[--rt->unwind_count].error);
+}
+
+bool oti_begin_cleanup(ot_state* rt, uintptr_t place, ot_value* outcome) {
   size_t index = rt->cleanup_count - 1;
   oti_cleanup cleanup = rt->cleanup_states[index];
-  ot_value values[] = {rt->cleanups[index],
-                       rt->condition_values[0],
-                       rt->restart_transfer[0],
-                       rt->restart_transfer[1],
-                       OT_EMPTY,
-                       OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, values, 6);
   oti_restore_cleanups(rt, index);
-  bool restart = rt->restart_pending, exiting = rt->exit_pending, signaled = rt->signaled;
-  bool raised = rt->raised, interrupted = rt->interrupted;
-  int status = rt->exit_status;
-  oti_error_record saved;
-  oti_roots saved_roots;
-  oti_take_error(rt, &saved, &saved_roots);
-  bool error = unwinding && !restart && !exiting && !interrupted;
-  if (unwinding) {
-    rt->frame_count = cleanup.state.frames;
-    rt->try_count = cleanup.tries;
-    rt->sp = cleanup.state.sp;
-    oti_restore_params(rt, cleanup.state.params);
-    oti_restore_handlers(rt, cleanup.state.handlers, cleanup.state.handler_top);
-    oti_restore_restarts(rt, cleanup.state.restarts);
-  }
-  bool ok = true;
+  if (!oti_grow(rt, (void**)&rt->unwinds, &rt->unwind_capacity, rt->unwind_count + 1,
+                sizeof(oti_unwind_save)))
+    return false;
+  oti_unwind_save* u = &rt->unwinds[rt->unwind_count++];
+  *u = (oti_unwind_save){place,
+                         rt->error,
+                         rt->condition_values[0],
+                         {rt->restart_transfer[0], rt->restart_transfer[1]},
+                         rt->exit_status,
+                         rt->raised,
+                         rt->signaled,
+                         rt->restart_pending,
+                         rt->exit_pending,
+                         rt->interrupted};
+  rt->error = (oti_error_record){.slots = {OT_NIL, OT_NIL, OT_NIL, OT_NIL}};
+  bool error = !u->restart && !u->exiting && !u->interrupted;
+  rt->frame_count = cleanup.state.frames;
+  rt->try_count = cleanup.tries;
+  rt->sp = cleanup.state.sp;
+  oti_restore_params(rt, cleanup.state.params);
+  oti_restore_handlers(rt, cleanup.state.handlers, cleanup.state.handler_top);
+  oti_restore_restarts(rt, cleanup.state.restarts);
+  rt->raised = rt->signaled = rt->restart_pending = rt->exit_pending = rt->interrupted = false;
+  rt->condition_values[0] = OT_NIL;
+  rt->restart_transfer[0] = rt->restart_transfer[1] = OT_NIL;
+  *outcome = OT_NIL;
   if (error) {
-    values[1] = raised ? rt->condition_values[0] : oti_condition_of(rt, &saved);
-    ok = values[1] != 0;
-    raised = true;
-  }
-  if (ok) {
-    oti_clear_error(rt);
-    rt->raised = rt->signaled = rt->restart_pending = rt->exit_pending = rt->interrupted = false;
-    rt->condition_values[0] = OT_NIL;
-    rt->restart_transfer[0] = rt->restart_transfer[1] = OT_NIL;
-    if (cleanup.outcome) {
-      values[5] = error                      ? values[1]
-                  : (exiting || interrupted) ? oti_intern(rt, K_KEYWORD, ":quit", 5)
-                                             : OT_NIL;
-      values[4] = values[5] ? oti_alloc(rt, K_PAIR, 2, 0) : 0;
-      if (values[4]) {
-        oti_as_pair(values[4])->car = values[5];
-        oti_as_pair(values[4])->cdr = OT_EMPTY;
-      } else ok = false;
+    /* The cleanup sees the condition, and unwinding goes on raising it. */
+    ot_value condition = u->raised ? u->condition : oti_condition_of(rt, &u->error);
+    u = &rt->unwinds[rt->unwind_count - 1];
+    if (!condition) {
+      oti_drop_unwinds(rt, rt->unwind_count - 1);
+      return false;
     }
-    if (ok) ok = oti_call_list(rt, values[0], values[4]) != 0;
+    u->condition = *outcome = condition;
+    u->raised = true;
+  } else if (u->exiting || u->interrupted) {
+    *outcome = oti_intern(rt, K_KEYWORD, ":quit", 5);
+    if (!*outcome) return false;
   }
-  if (ok) {
-    oti_restore_error(rt, &saved, &saved_roots);
-    rt->raised = raised;
-    rt->signaled = signaled;
-    rt->condition_values[0] = values[1];
-    rt->restart_pending = restart;
-    rt->restart_transfer[0] = values[2];
-    rt->restart_transfer[1] = values[3];
-    rt->interrupted = interrupted;
-    rt->exit_pending = exiting;
-    rt->exit_status = status;
-    ok = true;
-  } else oti_drop_error(rt, &saved, &saved_roots);
-  oti_roots_pop(&rt->heap, &roots);
-  return ok;
+  return true;
+}
+
+void oti_end_cleanup(ot_state* rt) {
+  oti_unwind_save u = rt->unwinds[--rt->unwind_count];
+  oti_clear_error(rt);
+  rt->error = u.error;
+  rt->raised = u.raised;
+  rt->signaled = u.signaled;
+  rt->condition_values[0] = u.condition;
+  rt->restart_pending = u.restart;
+  rt->restart_transfer[0] = u.transfer[0];
+  rt->restart_transfer[1] = u.transfer[1];
+  rt->interrupted = u.interrupted;
+  rt->exit_pending = u.exiting;
+  rt->exit_status = u.status;
 }

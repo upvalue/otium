@@ -212,12 +212,7 @@
 ;; rather than in c/src/dev.ot, which only the development server loads.
 (ns otium.dev)
 (defonce %active #f)
-(defonce %threaded #f)
-;; When the running request or frame should pause, in %clock milliseconds; 0
-;; means never.
-(defonce %deadline-at 0)
 (def (%clock)
   "Monotonic milliseconds, the clock thread watchdogs use."
   (quotient (current-jiffy) (quotient (jiffies-per-second) 1000)))
 (def (%enabled?) %active)
-(def (%deadline value) (if (= value -1) %deadline-at (set! %deadline-at value)))

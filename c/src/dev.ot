@@ -1,12 +1,7 @@
 ;; The server's part of otium.dev, loaded after lib/otium/dev.ot when --dev
 ;; starts the server. It defines the server primitives that file uses that are
-;; simpler in Otium than in C, the interrupt handler that pauses running code
-;; for the watchdog and :interrupt requests, and the framed stdio server behind
-;; --c.server. The C primitives are in c/src/dev.c.
+;; simpler in Otium than in C, and the framed stdio server behind --c.server. The C primitives are in c/src/dev.c.
 (ns otium.dev)
-
-;; True while the break loop runs, so the interrupt handler leaves it alone.
-(defonce %busy #f)
 
 ;; Text printed outside requests, not yet sent to clients.
 (defonce %output "")
@@ -57,23 +52,17 @@
         (failure nil)
         (failed #f)
         (line 1)
-        (space (string->symbol space))
-        (busy %busy))
-    (set! %busy #f)
-    (unwind-protect
-      (with-params ((current-output-port output))
-        (try
-          (each-form code
-                     (fn (form start)
-                       (set! line start)
-                       (set! results (cons (%repr (evaluate-form space form)) results))
-                       (when %threaded (set! space (current-ns)))
-                       (when (and (pair? form) (eq? (car form) 'ns) (pair? (cdr form)) (symbol? (cadr form)))
-                         (set! space (cadr form)))))
-          (catch c
-            (set! failed #t)
-            (set! failure c))))
-      (set! %busy busy))
+        (space (string->symbol space)))
+    (with-params ((current-output-port output))
+      (try
+        (each-form code
+                   (fn (form start)
+                     (set! line start)
+                     (set! results (cons (%repr (evaluate-form space form)) results))
+                     (set! space (current-ns))))
+        (catch c
+          (set! failed #t)
+          (set! failure c))))
     {:ok (not failed)
      :value (if (null? results)
                 "nil"
@@ -84,56 +73,33 @@
                     failure)
      :output (get-output-string output)}))
 
-(def (%interrupt reason)
-  "The interrupt handler while serving: a signal interrupts, and a timer tick checks for requests and the watchdog."
-  (cond
-    ((= reason 1) #t)
-    ((or %threaded (not %active) %busy) #f)
-    (else (%flush-output!)
-          (when (or (> (%transport-poll 0) 0) (and (> %deadline-at 0) (>= (%clock) %deadline-at)))
-            (let ((abort? (begin
-                            (set! %busy #t)
-                            (unwind-protect
-                              (restart-case (break! #f (str (current-ns)))
-                                (continue () #f)
-                                (abort () #t))
-                              (set! %busy #f)))))
-              (when abort? (error "evaluation aborted"))))
-          #f)))
-
-(def (%start! path timeout threaded?)
+(def (%start! path timeout)
   "Open the development socket and copy output printed outside requests to clients."
   (listen! path timeout)
   (set! %active #t)
-  (set! %threaded threaded?)
   (let ((original (current-output-port)))
-    (when %threaded
-      (set! %output-worker
-            (thread/daemon! (thread/spawn-named :dev-output (fn ()
-                                                              (let loop ()
-                                                                (thread/receive (text (unless (eq? text :stop)
-                                                                                        (write-string text original)
-                                                                                        (flush-output-port original)
-                                                                                        (loop))))))))))
+    (set! %output-worker
+          (thread/daemon! (thread/spawn-named :dev-output (fn ()
+                                                            (let loop ()
+                                                              (thread/receive (text (unless (eq? text :stop)
+                                                                                      (write-string text original)
+                                                                                      (flush-output-port original)
+                                                                                      (loop)))))))))
     (set! %output-port
           (make-output-port "dev-output"
                             {:write (fn (bytes start end)
                                       (let ((text (utf8->string bytes start end)))
-                                        (if %threaded
-                                            (thread/send %output-worker text)
-                                            (begin
-                                              (write-bytevector bytes original start end)
-                                              (flush-output-port original)))
+                                        (thread/send %output-worker text)
                                         (set! %output (string-append %output text)))
                                       (- end start))}))
     (%set-param-default! current-output-port %output-port))
-  (when %threaded (%start-thread!)))
+  (%start-thread!))
 
 (def (%stop! &optional (cancel? #f))
   (when %active
     (%flush-output!)
-    (when (and %threaded %server) (thread/kill! %server))
-    (when (and %threaded %output-worker)
+    (when %server (thread/kill! %server))
+    (when %output-worker
       (if cancel?
           (thread/kill! %output-worker)
           (thread/send %output-worker :stop))

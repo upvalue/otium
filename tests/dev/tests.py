@@ -485,8 +485,8 @@ def live_ui(t):
     client.response(7)
     client.send(8, 'eval', code='(length (ui/windows))')
     t.check_in(':value "1"', client.response(8))
+    # Closing the last window ends the program, perhaps before it can reply.
     client.send(9, 'eval', code='(ui/close! window)')
-    client.response(9)
     out, err = server.process.communicate(timeout=5)
     t.check(server.process.returncode == 0, 'UI exited', server.process.returncode, out, err)
 
@@ -512,8 +512,6 @@ def source_forms(t):
 
 @test('dev concurrent threaded eval')
 def concurrent_threaded_eval(t):
-    if os.environ.get('OTIUM_VM'):
-        raise Skip('threads need native code')
     server = serve(t, watchdog=0)
     a, b = server.client, server.connect()
     a.send(1, 'eval', code='(require otium.thread :as thread) (thread/join (thread/spawn (fn () (thread/sleep 0.2) 42)))')
@@ -524,8 +522,6 @@ def concurrent_threaded_eval(t):
 
 @test('dev pause leaves peer running')
 def pause_leaves_peer_running(t):
-    if os.environ.get('OTIUM_VM'):
-        raise Skip('threads need native code')
     server = serve(t, watchdog=0)
     a, b = server.client, server.connect()
     a.send(1, 'eval', code='(require otium.thread :as thread) (def ticks 0) (def peer (thread/spawn (fn () (let loop () (set! ticks (+ ticks 1)) (thread/sleep 0.005) (loop))))) (let loop () (loop))')
@@ -550,8 +546,6 @@ def pause_leaves_peer_running(t):
 
 @test('dev blocked stdout stays responsive')
 def blocked_stdout(t):
-    if os.environ.get('OTIUM_VM'):
-        raise Skip('threads need native code')
     script = t.scratch / 'output.ot'
     script.write_text('(require otium.thread :as thread)\n'
                       '(write-string (string-repeat "x" 100000))\n'
@@ -576,18 +570,15 @@ def prepared_top_level_forms(t):
     t.check_in(':value "10"', c.response(1))
     c.send(2, 'eval', code='(defonce once-value 20) once-value')
     t.check_in(':value "10"', c.response(2))
-    if not os.environ.get('OTIUM_VM'):
-        # Native preparation tracks namespaces through nested begin forms.
-        c.send(3, 'eval', code='(begin (ns prepared.forms) (def a 41)) (+ a 1)')
-        t.check_in(':value "42"', c.response(3))
-        c.send(4, 'eval', code='(require otium.thread :as thread) (defmacro wait-and-return (x) `(begin (thread/join (thread/spawn (fn () (thread/sleep 0.01)))) ,x)) (wait-and-return 17)')
-        t.check_in(':value "17"', c.response(4))
+    # Native preparation tracks namespaces through nested begin forms.
+    c.send(3, 'eval', code='(begin (ns prepared.forms) (def a 41)) (+ a 1)')
+    t.check_in(':value "42"', c.response(3))
+    c.send(4, 'eval', code='(require otium.thread :as thread) (defmacro wait-and-return (x) `(begin (thread/join (thread/spawn (fn () (thread/sleep 0.01)))) ,x)) (wait-and-return 17)')
+    t.check_in(':value "17"', c.response(4))
 
 
 @test('dev eval targets are per client')
 def eval_targets_per_client(t):
-    if os.environ.get('OTIUM_VM'):
-        raise Skip('threads need native code')
     server = serve(t, watchdog=0)
     a, b = server.client, server.connect()
     for c in (a, b):
@@ -622,8 +613,6 @@ FRAME_PROGRAM = '''(require (otium.dev :as dev) (otium.thread :as thread))
 
 @test('dev evaluations land between frames')
 def evaluations_between_frames(t):
-    if os.environ.get('OTIUM_VM'):
-        raise Skip('threads need native code')
     script = t.scratch / 'frames.ot'
     script.write_text(FRAME_PROGRAM)
     server = Server(t, script, watchdog=0)

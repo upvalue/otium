@@ -23,7 +23,7 @@
   (put! latest :result [value]))
 
 (def (evaluate! state code)
-  (let ((value (dev/evaluate-form (string->symbol (state :namespace)) (read-string (str "(begin\n" code "\n)")) #t)))
+  (let ((value (dev/evaluate-form (string->symbol (state :namespace)) (read-string (str "(begin\n" code "\n)")))))
     (remember! state value)
     (put! state :namespace (str (current-ns)))
     (inspect/summary value)))

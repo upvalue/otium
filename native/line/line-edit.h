@@ -7,9 +7,6 @@
  * NULL means EOF; an interrupted read returns an empty string. */
 const char* ot_line_read(const char* prompt);
 int ot_line_interactive(void);
-/* Borrowed callback/userdata must outlive reads until replaced. Called while
- * waiting for input, never from a signal handler. Must not reenter line input. */
-void ot_line_set_service(void (*service)(void*), void* userdata);
 int ot_line_interrupted(void);
 void ot_line_close(void);
 

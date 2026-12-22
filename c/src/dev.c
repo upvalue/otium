@@ -291,23 +291,6 @@ static ot_value dev_scan_source(ot_state* rt, size_t first, size_t count) {
   }
 }
 
-/* Evaluate a datum in the named namespace, creating it if needed. A ns form
- * inside it changes the namespace only for that evaluation. */
-static ot_value dev_eval_in(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.dev/%eval-in", count, 2, 2)) return 0;
-  if (!oti_kind(rt->stack[first], K_SYMBOL))
-    return oti_fail_type(rt, "otium.dev/%eval-in", "a namespace symbol", rt->stack[first]);
-  size_t length;
-  const char* name = oti_text_bytes(rt->stack[first], &length);
-  uint32_t space = oti_namespace(rt, name, length);
-  if (space == UINT32_MAX) return 0;
-  uint32_t saved = rt->current_namespace;
-  rt->current_namespace = space;
-  ot_value result = oti_eval_value(rt, rt->stack[first + 1]);
-  rt->current_namespace = saved;
-  return result;
-}
-
 /* Compile while in C, then let Otium call the resulting thunk so eval can
  * park. Namespace/import/macro declarations finish during preparation. */
 static ot_value dev_prepare_in(ot_state* rt, size_t first, size_t count) {
@@ -343,7 +326,6 @@ const oti_builtin_def oti_dev_builtins[] = {
     {B_DEV_BINDING_VALUE, "otium.dev/%binding-value", dev_binding_value},
     {B_DEV_SCAN_SOURCE, "otium.dev/%scan-source", dev_scan_source},
     {B_DEV_PREPARE_IN, "otium.dev/%prepare-in", dev_prepare_in},
-    {B_DEV_EVAL_IN, "otium.dev/%eval-in", dev_eval_in},
     {B_DEV_SET_PARAM_DEFAULT, "otium.dev/%set-param-default!", dev_set_param_default},
     {B_DEV_OPEN, "otium.dev/%open", dev_open},
     {B_DEV_CLOSE, "otium.dev/%close", dev_close},

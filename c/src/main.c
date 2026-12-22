@@ -8,7 +8,6 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/time.h>
 #include <unistd.h>
 /* Angle brackets keep the shared native code out of the amalgamation. */
 #include <line/line-edit.h>
@@ -22,21 +21,19 @@
 /* launcher_options and launcher_help, from lib/catalog/options.json. */
 #include "options.inc"
 
-/* 1 for SIGINT and 2 for the development server's timer tick, which the
- * interrupt handler in c/src/dev.ot tells apart. */
 static volatile sig_atomic_t interrupt_requested;
 /* The runtime the handlers interrupt, once it exists. */
 static ot_state* volatile interrupt_runtime;
 
-static void request(int reason) {
-  if (interrupt_runtime) ot_request_interrupt(interrupt_runtime, reason);
-  else interrupt_requested = reason;
+static void request(void) {
+  if (interrupt_runtime) ot_request_interrupt(interrupt_runtime, 1);
+  else interrupt_requested = 1;
 }
 
 #ifndef __EMSCRIPTEN__
 static void interrupt_handler(int signal_number) {
   (void)signal_number;
-  request(1);
+  request();
 }
 #endif
 
@@ -52,13 +49,7 @@ static bool signal_stack(void) {
   return true;
 }
 
-static void tick_handler(int signal_number) {
-  (void)signal_number;
-  if (!interrupt_requested) request(2);
-}
-
 #define SOURCE_LIMIT (16u * 1024u * 1024u)
-#define TICK_MICROSECONDS 10000
 
 typedef struct {
   const char *script, *source, *project, *dev_path;
@@ -357,7 +348,7 @@ static bool load_dev(ot_state* rt) {
   return ot_eval(rt, "(ns user)", 9, &result);
 }
 
-static bool start_dev(ot_state* rt, const options* o, bool native) {
+static bool start_dev(ot_state* rt, const options* o) {
   /* The path is passed as Otium source, so write it as a string literal. */
   size_t length = strlen(o->dev_path);
   char* source = malloc(length * 2 + 64);
@@ -367,51 +358,18 @@ static bool start_dev(ot_state* rt, const options* o, bool native) {
     if (*c == '"' || *c == '\\') *p++ = '\\';
     *p++ = *c;
   }
-  sprintf(p, "\" %u %s)", o->watchdog, native ? "#t" : "#f");
+  sprintf(p, "\" %u)", o->watchdog);
   ot_value result;
   bool ok = ot_eval(rt, source, strlen(source), &result);
   free(source);
   if (!ok) return false;
-  if (!ot_set_interrupt_handler(rt, "otium.dev/%interrupt") ||
-      !ot_set_load_hook(rt, "otium.dev/record-load!"))
-    return false;
-  if (native) return true;
-  /* Under the VM a timer tick interrupts running code to service the server.
-   * It counts process CPU time, so it never interrupts a blocking call and
-   * costs nothing while waiting. */
-  struct sigaction action = {0};
-  action.sa_handler = tick_handler;
-  action.sa_flags = SA_RESTART | SA_ONSTACK;
-  if (!signal_stack()) return false;
-  sigemptyset(&action.sa_mask);
-  sigaddset(&action.sa_mask, SIGINT);
-  struct itimerval timer = {{0, TICK_MICROSECONDS}, {0, TICK_MICROSECONDS}};
-  return sigaction(SIGVTALRM, &action, NULL) == 0 && setitimer(ITIMER_VIRTUAL, &timer, NULL) == 0;
+  return ot_set_load_hook(rt, "otium.dev/record-load!");
 }
 
 static void stop_dev(ot_state* rt) {
-  struct itimerval off = {{0, 0}, {0, 0}};
-  setitimer(ITIMER_VIRTUAL, &off, NULL);
-  if (interrupt_requested == 2) interrupt_requested = 0;
   ot_value result, cancel = ot_bool(ot_interrupted(rt));
   ot_call(rt, "otium.dev/%stop!", &cancel, 1, &result);
-  ot_set_interrupt_handler(rt, NULL);
   ot_set_load_hook(rt, NULL);
-}
-
-static void dev_service(void* data) {
-  ot_state* rt = data;
-  ot_value result;
-  if (ot_call(rt, "otium.dev/service!", NULL, 0, &result)) return;
-  int status;
-  if (!ot_exit_status(rt, &status)) {
-    if (!ot_interrupted(rt)) report_error(rt, "<dev>");
-    return;
-  }
-  /* A client asked the program to exit while the REPL waited for input. */
-  stop_dev(rt);
-  ot_flush_ports(rt);
-  exit(status);
 }
 
 /* Lines from the standard input port, which the REPL shares with programs.
@@ -473,12 +431,11 @@ static ssize_t edited_line(const char* prompt, char** line, size_t* capacity) {
   return (ssize_t)(length + 1);
 }
 
-/* The line editor is used on a terminal, and with the development server so
- * requests are served while the REPL waits. Otherwise lines come from the
- * standard input port and evaluation stops at an interrupt. */
+/* The line editor is used on a terminal. Otherwise lines come from the
+ * standard input port, as they do with the development server: reading a port
+ * lets its threads run. */
 static bool repl(ot_state* rt, bool dev, bool native) {
-  bool terminal = ot_line_interactive(), editing = (terminal || dev) && !(dev && native), ok = true;
-  if (dev && !native) ot_line_set_service(dev_service, rt);
+  bool terminal = ot_line_interactive(), editing = terminal && !dev, ok = true;
 #if defined(__aarch64__)
   const char* machine = "native arm64";
 #elif defined(__x86_64__)
@@ -533,7 +490,6 @@ static bool repl(ot_state* rt, bool dev, bool native) {
         if (ot_exit_status(rt, &exit_status) || (ot_interrupted(rt) && !editing)) {
           free(line);
           free(pending);
-          if (dev) ot_line_set_service(NULL, NULL);
           return false;
         }
         if (ot_interrupted(rt)) fputs("interrupted\n", stderr);
@@ -554,7 +510,6 @@ static bool repl(ot_state* rt, bool dev, bool native) {
   free(line);
   free(pending);
   if (editing) ot_line_close();
-  if (dev) ot_line_set_service(NULL, NULL);
   return ok;
 }
 
@@ -634,7 +589,6 @@ int main(int argc, char** argv) {
   struct sigaction action = {0}, previous;
   action.sa_handler = interrupt_handler;
   sigemptyset(&action.sa_mask);
-  sigaddset(&action.sa_mask, SIGVTALRM);
   if (!signal_stack() || sigaction(SIGINT, &action, &previous)) {
     perror("sigaction");
     ot_destroy(rt);
@@ -669,7 +623,7 @@ int main(int argc, char** argv) {
     if (!ok) fprintf(stderr, "cannot load core: %s\n", ot_error(rt));
   }
   if (ok && (dev || o.server) && !(ok = load_dev(rt))) report_error(rt, "<dev>");
-  if (ok && dev && !(ok = start_dev(rt, &o, native))) {
+  if (ok && dev && !(ok = start_dev(rt, &o))) {
     int exit_status;
     if (!ot_interrupted(rt) && !ot_exit_status(rt, &exit_status)) report_error(rt, "<dev>");
     dev = false;
@@ -685,7 +639,6 @@ int main(int argc, char** argv) {
   }
   if (ok && o.server) ok = stdio_server(rt);
   if (ok && o.repl) ok = repl(rt, dev, native);
-  if (dev) ot_set_interrupt_handler(rt, NULL);
   ot_poll_interrupt(rt);
   status = ot_interrupted(rt) ? 130 : ok ? 0 : 1;
   bool exiting = ot_exit_status(rt, &status);

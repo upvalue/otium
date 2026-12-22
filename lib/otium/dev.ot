@@ -3,12 +3,6 @@
 
 (defonce pending '())
 
-(defonce paused? #f)
-
-(defonce action #f)
-
-(defonce started 0)
-
 (defonce watchdog 2000)
 
 (defonce revision 0)
@@ -76,9 +70,7 @@
     (%send 0 (%repr event))))
 
 (def (event! event)
-  (if %threaded
-      (thread/atomically (publish-event! event))
-      (publish-event! event)))
+  (thread/atomically (publish-event! event)))
 
 (def- (reply! client value)
   (if (= client -1)
@@ -111,7 +103,7 @@
    :script (process/script-name)
    :arguments (process/arguments)
    :uptime-ms (- (%clock) launched)
-   :state (if (paused-state?)
+   :state (if (exists (fn (state) (get state :paused)) (values %contexts))
               :paused
               :running)
    :event event-count})
@@ -165,13 +157,15 @@
       (loop (%next)))))
 
 (def (begin!)
-  (set-started! (%clock))
-  (%deadline (if (= watchdog 0)
-                 0
-                 (+ (request-started) watchdog))))
+  "Start timing an evaluation or a frame, for the watchdog."
+  (when %active
+    (put! (current-context) :started (%clock))
+    (%deadline (if (= watchdog 0)
+                   0
+                   (+ (get (current-context) :started) watchdog)))))
 
 (def (end!)
-  (%deadline 0))
+  (when %active (%deadline 0)))
 
 (def- (source-forms code)
   ;; Feed one byte at a time so the reader cannot read ahead past a form's line.
@@ -216,7 +210,7 @@
     (try
       (cond
         ((or (eq? op :eval) (eq? op :load))
-         (let ((old-start (request-started))
+         (let ((old-start (get (current-context) :started 0))
                (deadline (%deadline -1))
                (code (if (eq? op :load)
                          (read-file (get request :path))
@@ -240,80 +234,24 @@
                                             :condition (condition-data (get result :condition))
                                             :output (get result :output)})
                                        limit)))
-             (set-started! old-start)
+             (put! (current-context) :started old-start)
              (%deadline deadline))))
         ((eq? op :status) (reply! client {:id id :ok #t :value (status) :output ""}))
         ((eq? op :threads) (reply! client {:id id :ok #t :value (thread-listing) :output ""}))
         ((eq? op :events)
          (let ((since (get request :since 0)))
            (reply! client {:id id :ok #t :value (reverse (filter (fn (e) (> (get e :seq) since)) events)) :output ""})))
-        ((eq? op :interrupt)
-         (if %threaded
-             (interrupt-request! client request)
-             (reply! client {:id id :ok #t :value "nil" :output ""})))
-        ((or (eq? op :continue) (eq? op :abort))
-         (if %threaded
-             (resume-request! client request)
-             (begin
-               (unless paused? (error "program is not paused"))
-               (set! action op)
-               (reply! client {:id id :ok #t :value "nil" :output ""}))))
+        ((eq? op :interrupt) (interrupt-request! client request))
+        ((or (eq? op :continue) (eq? op :abort)) (resume-request! client request))
         (else (error "unknown dev operation" op)))
       (catch c (reply! client {:id id :ok #f :condition (condition-data c) :output ""})))))
 
 (def- (serve-one!)
   (let ((entry (car pending)))
     (set! pending (cdr pending))
-    (if (and %threaded (member (get (cadr entry) :op) '(:eval :load)))
+    (if (member (get (cadr entry) :op) '(:eval :load))
         (start-evaluation! (car entry) (cadr entry))
         (handle! (car entry) (cadr entry)))))
-
-(def- (legacy-service!)
-  (when (and (enabled?) (not paused?))
-    (receive!)
-    (let loop ()
-      (unless (null? pending)
-        (serve-one!)
-        (loop)))))
-
-(def- (legacy-break! force? space)
-  (receive!)
-  (let ((previous-paused paused?)
-        (previous-action action)
-        (interrupt? (exists (fn (entry) (eq? (get (cadr entry) :op) :interrupt)) pending))
-        (expired? (and (> (%deadline -1) 0) (>= (%clock) (%deadline -1)))))
-    (if (or force? interrupt? expired?)
-        (begin
-          (set! paused? #t)
-          (set! action #f)
-          (end!)
-          (event! {:event :paused
-                   :reason (if (or force? interrupt?)
-                               :interrupt
-                               :watchdog)
-                   :elapsed-ms (- (%clock) started)
-                   :ns space})
-          (let loop ()
-            (unless action
-              (if (null? pending)
-                  (begin
-                    (%poll 50)
-                    (receive!))
-                  (serve-one!))
-              (loop)))
-          (set! paused? previous-paused)
-          (event! {:event :resumed})
-          (begin!)
-          (let ((abort? (eq? action :abort)))
-            (set! action previous-action)
-            abort?))
-        #f)))
-
-(def- (legacy-run)
-  (let loop ()
-    (%poll 50)
-    (service!)
-    (loop)))
 
 (def (frame-error! c)
   (event! {:event :frame-error :condition (condition-data c)})
@@ -432,7 +370,7 @@
               (namespace-entries))
     (sort stale)))
 
-;; Native server: one transport thread, with an execution thread per eval.
+;; One thread serves the transport, with an execution thread per eval.
 (defonce %server nil)
 
 (defonce %foreground nil)
@@ -450,32 +388,9 @@
 (def- (current-context)
   (context-for (thread/self)))
 
-(def- (request-started)
-  (if %threaded
-      (get (current-context) :started 0)
-      started))
-
-(def- (set-started! value)
-  (if %threaded
-      (put! (current-context) :started value)
-      (set! started value)))
-
-(def- (paused-state?)
-  (if %threaded
-      (let ((found #f))
-        (for ((_target state :in %contexts))
-          (when (get state :paused) (set! found #t)))
-        found)
-      paused?))
-
 (def (%deadline value)
-  (cond
-    (%threaded (%thread-watchdog value
-                                 (fn ()
-                                   (when (pause-thread! (current-context) :watchdog nil)
-                                     (error "evaluation aborted")))))
-    ((= value -1) %deadline-at)
-    (else (set! %deadline-at value))))
+  "Set when the running thread should pause, in %clock milliseconds: 0 means never, and -1 asks."
+  (%thread-watchdog value (fn () (when (pause-thread! (current-context) :watchdog nil) (error "evaluation aborted")))))
 
 (def- (select-context client request paused-only?)
   (let ((wanted (get request :eval))
@@ -536,7 +451,7 @@
 
 (def (frame-loop! running?)
   "A UI loop calls this with #t as it starts and #f as it stops."
-  (when %threaded
+  (when %active
     (let ((f (frame)))
       (thread/atomically (put! f
                                :loops (+ (f :loops)
@@ -546,20 +461,19 @@
 
 (def (enter-frame!)
   "A UI loop calls this before drawing; dev evaluations wait until leave-frame!."
-  (when %threaded (frame-acquire! 1)))
+  (when %active (frame-acquire! 1)))
 
 (def (leave-frame!)
   "A UI loop calls this after drawing, however drawing exits."
-  (when %threaded (frame-release!)))
+  (when %active (frame-release!)))
 
 (def (between-frames!)
   "A UI loop calls this between frames: waiting dev evaluations run here."
-  (if %threaded
-      (let ((held (frame-lend!)))
-        ;; Run whatever release woke; it holds the lock until it finishes.
-        (thread/yield)
-        (frame-reclaim! held))
-      (legacy-service!)))
+  (when %active
+    (let ((held (frame-lend!)))
+      ;; Run whatever release woke; it holds the lock until it finishes.
+      (thread/yield)
+      (frame-reclaim! held))))
 
 (def- (pause-thread! state reason acknowledged)
   (put! state :paused #t :action #f)
@@ -623,14 +537,6 @@
                        (put! state :id (get request :id) :client client)
                        (set! %evaluations (cons state %evaluations)))))
 
-(def (service!)
-  (unless %threaded (legacy-service!)))
-
-(def (break! force? space)
-  (if %threaded
-      (and force? (pause-thread! (current-context) :interrupt nil))
-      (legacy-break! force? space)))
-
 (def- (server-loop)
   (let loop ()
     (when %active
@@ -648,22 +554,19 @@
   (set! %server (thread/daemon! (thread/spawn-named :dev-server server-loop))))
 
 (def (run)
-  (if %threaded
-      (thread/join %server)
-      (legacy-run)))
+  (thread/join %server))
 
 ;; Shared local evaluation; returns the actual value without printing or a socket.
-(def (evaluate-form space form &optional (native? %threaded))
+(def (evaluate-form space form)
   (cond
-    ((not native?) (%eval-in space form))
     ((and (pair? form) (eq? (car form) 'begin))
      (let ((result nil))
        (for ((child :in (cdr form)))
-         (set! result (evaluate-form space child native?))
+         (set! result (evaluate-form space child))
          (set! space (current-ns)))
        result))
     (else (let ((prepared (%prepare-in space form)))
             (cond
               ((= (get prepared 0) 1) ((get prepared 1)))
-              ((= (get prepared 0) 2) (evaluate-form space (get prepared 1) native?))
+              ((= (get prepared 0) 2) (evaluate-form space (get prepared 1)))
               (else (get prepared 1)))))))

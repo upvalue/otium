@@ -118,6 +118,7 @@ static inline oti_pointer_obj* pointer_obj(ot_value v) {
   return OTI_CAST(oti_pointer_obj, K_POINTER, v);
 }
 
+/* What was being checked: which argument, and the name of the type it needs. */
 typedef struct {
   size_t argument;
   const char* expected;
@@ -178,6 +179,19 @@ static bool pointer(ot_state* rt, ot_value value, oti_pointer* out) {
   for (oti_memory* m = out->owner; m; m = m->parent)
     if (m->released) return oti_ffi_errorf(rt, "released", "released pointer");
   return true;
+}
+
+/* The first of count unused places in values, or 0. */
+static size_t free_slots(ot_state* rt, size_t count) {
+  oti_foreign_state* state = rt->foreign;
+  size_t slot = 1;
+  for (size_t i = 1; i < state->roots.count && i < slot + count; i++)
+    if (state->values[i] != OT_NIL) slot = i + 1;
+  if (!oti_grow(rt, (void**)&state->values, &state->value_capacity, slot + count, sizeof(ot_value)))
+    return 0;
+  state->roots.slots = state->values;
+  while (state->roots.count < slot + count) state->values[state->roots.count++] = OT_NIL;
+  return slot;
 }
 
 /* Record a new foreign object, or return 0 if there is no room to. */
@@ -514,7 +528,7 @@ static ot_value from_foreign(ot_state* rt, const oti_scalar* type, oti_foreign_s
   return 0;
 }
 
-static ot_value foreign_result(ot_state* rt, ot_value result, const char* op);
+static bool raise_failure(ot_state* rt, const char* op, const oti_foreign_error* at);
 
 static void callback_entry(ffi_cif* cif, void* result, void** arguments, void* context) {
   oti_callback* cb = context;
@@ -556,7 +570,7 @@ static void callback_entry(ffi_cif* cif, void* result, void** arguments, void* c
     if (rt->restart_pending) {
       oti_clear_pending(rt);
       oti_ffi_error(rt, "callback", "escape", "restart escapes a foreign callback");
-    } else foreign_result(rt, 0, "callback");
+    } else raise_failure(rt, "callback", &(oti_foreign_error){SIZE_MAX, NULL});
     if (!rt->exit_pending && !rt->interrupted && !rt->signaled) oti_signal_error(rt);
     if (rt->restart_pending) {
       oti_clear_pending(rt);
@@ -610,12 +624,8 @@ BUILTIN(foreign_callback) {
   for (size_t i = 0; i < sig->count; i++)
     if (!sig->arguments[i] || sig->arguments[i] >= 22)
       return ffi_failure(rt, "signature", "invalid callback argument");
-  size_t slot = 1;
-  while (slot < state->roots.count && state->values[slot] != OT_NIL) slot++;
-  if (!oti_grow(rt, (void**)&state->values, &state->value_capacity, slot + 1, sizeof(ot_value)))
-    return 0;
-  state->roots.slots = state->values;
-  if (slot == state->roots.count) state->values[state->roots.count++] = OT_NIL;
+  size_t slot = free_slots(rt, 1);
+  if (!slot) return 0;
   oti_callback* cb = calloc(1, sizeof(*cb));
   if (!cb) return ffi_failure(rt, "allocation", "out of host memory");
   cb->runtime = rt;
@@ -649,8 +659,7 @@ static ot_value allocate_memory(ot_state* rt, size_t size, const void* initial);
 static bool access_memory(ot_state* rt, oti_pointer p, size_t offset, size_t bytes,
                           size_t alignment);
 
-static ot_value foreign_call(ot_state* rt, size_t callable, size_t first, size_t count,
-                             size_t* failed_argument, unsigned* expected_type) {
+static ot_value foreign_call(ot_state* rt, size_t callable, size_t first, size_t count) {
   oti_foreign_binding* binding = function_obj(rt->stack[callable])->binding;
   oti_signature* s = binding->signature;
   if (count != s->count) return ffi_failure(rt, "arity", "wrong number of arguments");
@@ -660,8 +669,8 @@ static ot_value foreign_call(ot_state* rt, size_t callable, size_t first, size_t
   for (size_t i = 0; i < count; i++) copies[i] = NULL;
   bool ok = true;
   for (size_t i = 0; i < count; i++) {
-    *failed_argument = i;
-    *expected_type = s->arguments[i];
+    argument_context(
+        rt, i, s->arguments[i] == AGGREGATE ? NULL : oti_foreign_scalars[s->arguments[i]].name);
     ot_value value = rt->stack[first + i];
     if (s->arguments[i] == AGGREGATE) {
       oti_pointer p;
@@ -714,10 +723,7 @@ static ot_value foreign_call(ot_state* rt, size_t callable, size_t first, size_t
       break;
     }
   }
-  if (ok) {
-    *failed_argument = SIZE_MAX;
-    *expected_type = UINT_MAX;
-  }
+  if (ok) argument_context(rt, SIZE_MAX, NULL);
   ot_value value = 0, aggregate_result = OT_NIL;
   oti_roots result_roots;
   oti_roots_push(&rt->heap, &result_roots, &aggregate_result, 1);
@@ -781,7 +787,7 @@ static ot_value foreign_call(ot_state* rt, size_t callable, size_t first, size_t
           }
         }
       if (ok) {
-        *expected_type = s->result;
+        argument_context(rt, SIZE_MAX, oti_foreign_scalars[s->result].name);
         value = from_foreign(rt, &oti_foreign_scalars[s->result], result);
       }
     }
@@ -865,6 +871,22 @@ static bool access_memory(ot_state* rt, oti_pointer p, size_t offset, size_t byt
     return oti_ffi_errorf(rt, "bounds", "memory access out of bounds");
   if ((p.address + offset) % alignment) return oti_ffi_errorf(rt, "alignment", "unaligned access");
   return true;
+}
+
+/* Check argument i of a builtin, noting which it is in case that fails. */
+static bool pointer_argument(ot_state* rt, size_t first, size_t i, oti_pointer* out) {
+  argument_context(rt, i, "pointer");
+  return pointer(rt, rt->stack[first + i], out);
+}
+
+static bool size_argument(ot_state* rt, size_t first, size_t i, size_t* out) {
+  argument_context(rt, i, "size-t");
+  return nonnegative(rt, rt->stack[first + i], out);
+}
+
+static bool memory_argument(ot_state* rt, size_t i, oti_pointer p, size_t offset, size_t bytes) {
+  argument_context(rt, i, "pointer");
+  return access_memory(rt, p, offset, bytes, 1);
 }
 
 /* Use the declared C type's representation, not a prefix of ForeignSlot.
@@ -965,21 +987,6 @@ BUILTIN(foreign_layout) {
   return result;
 }
 
-BUILTIN(foreign_fail) {
-  const char *op = c_string(rt, rt->stack[first]), *reason = c_string(rt, rt->stack[first + 1]),
-             *message = c_string(rt, rt->stack[first + 2]);
-  return op && reason && message ? oti_ffi_error(rt, op, reason, message) : 0;
-}
-
-BUILTIN(foreign_error_field) {
-  const char* field = c_string(rt, rt->stack[first + 1]);
-  if (!field) return 0;
-  if (!oti_kind(rt->stack[first], K_TABLE)) return OT_FALSE;
-  oti_span parts[] = {{":", 1}, {field, strlen(field)}};
-  ot_value key = oti_intern_join(rt, K_KEYWORD, parts, 2);
-  return key ? oti_table_get(rt, rt->stack[first], key, OT_FALSE) : 0;
-}
-
 BUILTIN(foreign_raw_null) { return rt->constants[rt->foreign->null_constant]; }
 
 BUILTIN(foreign_loader_error) {
@@ -1044,11 +1051,8 @@ BUILTIN(foreign_raw_ref) {
   size_t offset;
   argument_context(rt, 1, NULL);
   int type = oti_foreign_scalar_code(rt, rt->stack[first + 1], true);
-  if (type < 0) return 0;
-  argument_context(rt, 0, "pointer");
-  if (!pointer(rt, rt->stack[first], &p)) return 0;
-  argument_context(rt, 2, "size-t");
-  if (!nonnegative(rt, rt->stack[first + 2], &offset)) return 0;
+  if (type < 0 || !pointer_argument(rt, first, 0, &p) || !size_argument(rt, first, 2, &offset))
+    return 0;
   const oti_scalar* s = &oti_foreign_scalars[type];
   argument_context(rt, 0, "pointer");
   if (!access_memory(rt, p, offset, s->size, s->alignment)) return 0;
@@ -1063,36 +1067,26 @@ BUILTIN(foreign_raw_ref) {
 BUILTIN(foreign_copy) {
   oti_pointer dest, src;
   size_t bytes;
-  argument_context(rt, 0, "pointer");
-  if (!pointer(rt, rt->stack[first], &dest)) return 0;
-  argument_context(rt, 1, "pointer");
-  if (!pointer(rt, rt->stack[first + 1], &src)) return 0;
-  argument_context(rt, 2, "size-t");
-  if (!nonnegative(rt, rt->stack[first + 2], &bytes)) return 0;
-  argument_context(rt, 0, "pointer");
-  if (!access_memory(rt, dest, 0, bytes, 1)) return 0;
-  argument_context(rt, 1, "pointer");
-  if (!access_memory(rt, src, 0, bytes, 1)) return 0;
+  if (!pointer_argument(rt, first, 0, &dest) || !pointer_argument(rt, first, 1, &src) ||
+      !size_argument(rt, first, 2, &bytes) || !memory_argument(rt, 0, dest, 0, bytes) ||
+      !memory_argument(rt, 1, src, 0, bytes))
+    return 0;
   memmove((void*)dest.address, (const void*)src.address, bytes);
   return OT_FALSE;
 }
 
 BUILTIN(foreign_write_bytes) {
   oti_pointer dest;
-  argument_context(rt, 0, "pointer");
-  if (!pointer(rt, rt->stack[first], &dest)) return 0;
+  if (!pointer_argument(rt, first, 0, &dest)) return 0;
   argument_context(rt, 1, NULL);
   if (!oti_kind(rt->stack[first + 1], K_BYTEVECTOR))
     return ffi_failure(rt, "type", "expected bytevector");
   size_t length = oti_bytes_length(rt->stack[first + 1]), start = 0, end = length;
-  argument_context(rt, 2, "size-t");
-  if (count > 2 && !nonnegative(rt, rt->stack[first + 2], &start)) return 0;
+  if (count > 2 && !size_argument(rt, first, 2, &start)) return 0;
   if (start > length) return ffi_failure(rt, "range", "invalid bytevector start");
-  argument_context(rt, 3, "size-t");
-  if (count > 3 && !nonnegative(rt, rt->stack[first + 3], &end)) return 0;
+  if (count > 3 && !size_argument(rt, first, 3, &end)) return 0;
   if (start > end || end > length) return ffi_failure(rt, "range", "invalid bytevector end");
-  argument_context(rt, 0, "pointer");
-  if (!access_memory(rt, dest, 0, end - start, 1)) return 0;
+  if (!memory_argument(rt, 0, dest, 0, end - start)) return 0;
   memcpy((void*)dest.address, oti_bytes_data(rt->stack[first + 1]) + start, end - start);
   return OT_FALSE;
 }
@@ -1102,12 +1096,9 @@ BUILTIN(foreign_read_bytes) {
   bool text = self->op;
   oti_pointer src;
   size_t bytes;
-  argument_context(rt, 0, "pointer");
-  if (!pointer(rt, rt->stack[first], &src)) return 0;
-  argument_context(rt, 1, "size-t");
-  if (!nonnegative(rt, rt->stack[first + 1], &bytes)) return 0;
-  argument_context(rt, 0, "pointer");
-  if (!access_memory(rt, src, 0, bytes, 1)) return 0;
+  if (!pointer_argument(rt, first, 0, &src) || !size_argument(rt, first, 1, &bytes) ||
+      !memory_argument(rt, 0, src, 0, bytes))
+    return 0;
   if (text) {
     if (!oti_utf8_valid((const unsigned char*)src.address, bytes))
       return ffi_failure(rt, "encoding", "invalid UTF-8");
@@ -1126,21 +1117,13 @@ bool oti_foreign_owned(ot_value value) {
 
 BUILTIN(foreign_own) {
   oti_pointer p;
-  argument_context(rt, 0, "pointer");
-  if (!pointer(rt, rt->stack[first], &p)) return 0;
+  if (!pointer_argument(rt, first, 0, &p)) return 0;
   argument_context(rt, 1, NULL);
   if (!oti_procedure(rt->stack[first + 1]))
     return ffi_failure(rt, "type", "expected release procedure");
   oti_foreign_state* state = rt->foreign;
-  size_t slot = 1;
-  while (slot + 1 < state->roots.count &&
-         (state->values[slot] != OT_NIL || state->values[slot + 1] != OT_NIL))
-    slot++;
-  size_t needed = slot + 2;
-  if (!oti_grow(rt, (void**)&state->values, &state->value_capacity, needed, sizeof(ot_value)))
-    return 0;
-  state->roots.slots = state->values;
-  while (state->roots.count < needed) state->values[state->roots.count++] = OT_NIL;
+  size_t slot = free_slots(rt, 2);
+  if (!slot) return 0;
   oti_memory* m = calloc(1, sizeof(*m));
   if (!m) return ffi_failure(rt, "allocation", "out of host memory");
   m->address = p.address;
@@ -1236,14 +1219,9 @@ BUILTIN(foreign_pointer_eq) {
 BUILTIN(foreign_view) {
   oti_pointer p;
   size_t offset, bytes;
-  argument_context(rt, 0, "pointer");
-  if (!pointer(rt, rt->stack[first], &p)) return 0;
-  argument_context(rt, 1, "size-t");
-  if (!nonnegative(rt, rt->stack[first + 1], &offset)) return 0;
-  argument_context(rt, 2, "size-t");
-  if (!nonnegative(rt, rt->stack[first + 2], &bytes)) return 0;
-  argument_context(rt, 0, "pointer");
-  if (!access_memory(rt, p, offset, bytes, 1)) return 0;
+  if (!pointer_argument(rt, first, 0, &p) || !size_argument(rt, first, 1, &offset) ||
+      !size_argument(rt, first, 2, &bytes) || !memory_argument(rt, 0, p, offset, bytes))
+    return 0;
   p.address += offset;
   p.length = bytes;
   p.bounded = true;
@@ -1254,33 +1232,15 @@ BUILTIN(foreign_view) {
 BUILTIN(foreign_read_utf8) {
   oti_pointer p;
   size_t limit;
-  argument_context(rt, 0, "pointer");
-  if (!pointer(rt, rt->stack[first], &p)) return 0;
-  argument_context(rt, 1, "size-t");
-  if (!nonnegative(rt, rt->stack[first + 1], &limit)) return 0;
-  argument_context(rt, 0, "pointer");
-  if (!access_memory(rt, p, 0, limit, 1)) return 0;
+  if (!pointer_argument(rt, first, 0, &p) || !size_argument(rt, first, 1, &limit) ||
+      !memory_argument(rt, 0, p, 0, limit))
+    return 0;
   const char* s = (const char*)p.address;
   const char* end = memchr(s, 0, limit);
   if (!end) return ffi_failure(rt, "bounds", "missing string terminator");
   if (!oti_utf8_valid((const unsigned char*)s, (size_t)(end - s)))
     return ffi_failure(rt, "encoding", "invalid UTF-8");
   return oti_text(rt, K_STRING, s, (size_t)(end - s));
-}
-
-static bool new_ffi_error(ot_state* rt) {
-  return !rt->raised && !rt->exit_pending && !rt->interrupted && !rt->restart_pending &&
-         rt->error.set && rt->error.ffi_reason;
-}
-
-static ot_value foreign_result(ot_state* rt, ot_value result, const char* op) {
-  if (result || !new_ffi_error(rt)) return result;
-  oti_error_record e;
-  oti_roots roots;
-  oti_take_error(rt, &e, &roots);
-  ot_value condition = oti_ffi_error(rt, op, e.ffi_reason, e.message);
-  oti_drop_error(rt, &e, &roots);
-  return condition;
 }
 
 static bool condition_field(ot_state* rt, const char* name, ot_value value) {
@@ -1304,59 +1264,58 @@ static bool library_context(ot_state* rt, ot_value library, ot_value symbol) {
   return ok;
 }
 
-ot_value oti_foreign_call(ot_state* rt, size_t callable, size_t first, size_t count) {
-  size_t argument = SIZE_MAX;
-  unsigned expected = UINT_MAX;
-  ot_value result = foreign_call(rt, callable, first, count, &argument, &expected);
-  bool context = !result && new_ffi_error(rt);
-  result = foreign_result(rt, result, "call");
-  if (!context || !rt->raised) return result;
-  ot_value function = rt->stack[callable];
-  if (!library_context(rt, function_obj(function)->library, function_obj(function)->symbol))
-    return 0;
-  if (argument != SIZE_MAX && !condition_field(rt, ":argument", ot_int((intptr_t)argument)))
-    return 0;
-  ot_value type = OT_FALSE;
-  if (expected < AGGREGATE)
-    type = oti_intern(rt, K_SYMBOL, oti_foreign_scalars[expected].name,
-                      strlen(oti_foreign_scalars[expected].name));
-  else if (expected == AGGREGATE) {
-    type = oti_alloc(rt, K_FOREIGN_LAYOUT, 2, 0);
-    if (type) {
-      function = rt->stack[callable];
-      foreign_layout_obj(type)->detached = OT_FALSE;
-      foreign_layout_obj(type)->description =
-          argument == SIZE_MAX ? function_obj(function)->result
-                               : list_item(function_obj(function)->arguments, argument);
-    }
+/* Raise the pending FFI error, if that is what failed, as an ffi-error
+ * condition from op that says what was being checked. */
+static bool raise_failure(ot_state* rt, const char* op, const oti_foreign_error* at) {
+  if (rt->raised || rt->exit_pending || rt->interrupted || rt->restart_pending || !rt->error.set ||
+      !rt->error.ffi_reason)
+    return false;
+  oti_error_record e;
+  oti_roots roots;
+  oti_take_error(rt, &e, &roots);
+  oti_ffi_error(rt, op, e.ffi_reason, e.message);
+  oti_drop_error(rt, &e, &roots);
+  if (rt->raised && at->argument != SIZE_MAX)
+    condition_field(rt, ":argument", ot_int((intptr_t)at->argument));
+  if (rt->raised && at->expected) {
+    ot_value type = oti_intern(rt, K_SYMBOL, at->expected, strlen(at->expected));
+    if (type) condition_field(rt, ":expected-type", type);
   }
-  if (type) condition_field(rt, ":expected-type", type);
+  return rt->raised;
+}
+
+ot_value oti_foreign_call(ot_state* rt, size_t callable, size_t first, size_t count) {
+  oti_foreign_error at = {SIZE_MAX, NULL}, *previous = rt->foreign->error_context;
+  rt->foreign->error_context = &at;
+  ot_value result = foreign_call(rt, callable, first, count);
+  rt->foreign->error_context = previous;
+  if (result) return result;
+  if (!raise_failure(rt, "call", &at)) return 0;
+  ot_value function = rt->stack[callable];
+  library_context(rt, function_obj(function)->library, function_obj(function)->symbol);
+  if (at.argument != SIZE_MAX && !at.expected) {
+    ot_value type = oti_alloc(rt, K_FOREIGN_LAYOUT, 2, 0);
+    if (!type) return 0;
+    foreign_layout_obj(type)->detached = OT_FALSE;
+    foreign_layout_obj(type)->description =
+        list_item(function_obj(rt->stack[callable])->arguments, at.argument);
+    condition_field(rt, ":expected-type", type);
+  }
   return 0;
 }
 
-/* Runs an FFI builtin, turning an FFI error into an ffi-error condition
- * named after op and annotated with the argument context the builtin left. */
+/* Runs an FFI builtin, raising what goes wrong as an ffi-error condition
+ * named after it. */
 BUILTIN(foreign_run) {
-  const char* op = foreign_operation(self);
-  oti_foreign_error context = {SIZE_MAX, NULL};
-  oti_foreign_error* previous = rt->foreign->error_context;
-  rt->foreign->error_context = &context;
+  oti_foreign_error at = {SIZE_MAX, NULL}, *previous = rt->foreign->error_context;
+  rt->foreign->error_context = &at;
   ot_value result = count < self->min || count > self->max
                         ? ffi_failure(rt, "arity", "wrong number of arguments")
                         : self->inner(rt, self, first, count);
   rt->foreign->error_context = previous;
-  bool annotate = !result && new_ffi_error(rt);
-  result = foreign_result(rt, result, op);
-  if (annotate && rt->raised) {
-    if (self->inner == bind_function && count >= 2)
-      library_context(rt, rt->stack[first], rt->stack[first + 1]);
-    if (context.argument != SIZE_MAX)
-      condition_field(rt, ":argument", ot_int((intptr_t)context.argument));
-    if (context.expected) {
-      ot_value type = oti_intern(rt, K_SYMBOL, context.expected, strlen(context.expected));
-      if (type) condition_field(rt, ":expected-type", type);
-    }
-  }
+  if (!result && raise_failure(rt, foreign_operation(self), &at) && self->inner == bind_function &&
+      count >= 2)
+    library_context(rt, rt->stack[first], rt->stack[first + 1]);
   return result;
 }
 
@@ -1439,8 +1398,6 @@ const oti_builtin_def oti_foreign_builtins[] = {
     FFI("%alloc", 2, 2, foreign_raw_alloc, 0),
     FFI("%ref", 3, 3, foreign_raw_ref, false),
     FFI("%set!", 4, 4, foreign_raw_ref, true),
-    FFI("%fail", 3, 3, foreign_fail, 0),
-    FFI("%error-field", 2, 2, foreign_error_field, 0),
     FFI("%layout", 1, 1, foreign_layout, false),
     FFI("%layout-data", 1, 1, foreign_layout, true),
     {0},

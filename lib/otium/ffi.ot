@@ -1,14 +1,24 @@
 (def null (%null))
 
-(def- (%fail-at op reason message argument expected)
-  (handler-bind ((error? (fn (condition)
-                           (put! condition :argument argument)
-                           (put! condition :expected-type expected))))
-    (%fail op reason message)))
+;; Raise an ffi-error condition, naming the argument at fault and the type it
+;; needed when those are known.
+(def- (%fail op reason message &optional (argument #f) (expected #f))
+  (handler-bind (((fn (_condition) #t)
+                  (fn (condition)
+                    (for ((k v
+                             :in {:type 'ffi-error
+                                  :operation (symbol op)
+                                  :reason (symbol reason)
+                                  :library #f
+                                  :symbol #f
+                                  :argument argument
+                                  :expected-type expected}))
+                      (put! condition k v)))))
+    (error message)))
 
 (def- (%count op n &optional (argument #f))
-  (unless (and (integer? n) (exact? n)) (%fail-at op "type" "expected exact integer" argument 'size-t))
-  (when (< n 0) (%fail-at op "range" "expected nonnegative integer" argument 'size-t))
+  (unless (and (integer? n) (exact? n)) (%fail op "type" "expected exact integer" argument 'size-t))
+  (when (< n 0) (%fail op "range" "expected nonnegative integer" argument 'size-t))
   n)
 
 ;; The largest integer bounds every size.
@@ -16,7 +26,7 @@
 
 (def- (%mul op a b &optional (argument #f))
   (if (and (> b 0) (> a (quotient SIZE_LIMIT b)))
-      (%fail-at op "range" "size overflow" argument 'size-t)
+      (%fail op "range" "size overflow" argument 'size-t)
       (* a b)))
 
 (def- (%add op a b)
@@ -95,18 +105,18 @@
 
 (def- (%describe t op &optional (argument #f))
   (cond
-    ((symbol? t) (or (%scalar-description t) (%fail-at op (%signature-error op) "unknown scalar type" argument #f)))
+    ((symbol? t) (or (%scalar-description t) (%fail op (%signature-error op) "unknown scalar type" argument)))
     ((%layout-data t))
     ((and (list? t) (= (length t) 3) (eq? (car t) 'array))
      (let ((element (%memory (cadr t) op argument))
            (count (%count op (caddr t) argument)))
        (list KIND_ARRAY (%mul op (cadr element) count) (caddr element) (list element count))))
-    (else (%fail-at op (%signature-error op) "invalid foreign type" argument #f))))
+    (else (%fail op (%signature-error op) "invalid foreign type" argument))))
 
 (def- (%memory t op &optional (argument #f))
   (let ((d (%describe t op argument)))
     (if (or (= (car d) KIND_VOID) (= (car d) KIND_UTF8))
-        (%fail-at op "type" "not a memory type" argument #f)
+        (%fail op "type" "not a memory type" argument)
         d)))
 
 (def (sizeof t)
@@ -121,7 +131,7 @@
 (def- (%scalar-memory t op)
   (let ((d (%memory t op 1)))
     (if (>= (car d) KIND_STRUCT)
-        (%fail-at op "type" "use fields or views for aggregate memory" 1 #f)
+        (%fail op "type" "use fields or views for aggregate memory" 1)
         d)))
 
 (def (ref p t index)
@@ -165,19 +175,19 @@
            (element (car (cadddr d)))
            (count (cadr (cadddr d))))
        (if (>= index count)
-           (%fail-at "field" "bounds" "array field index out of bounds" argument #f)
+           (%fail "field" "bounds" "array field index out of bounds" argument)
            (%path element (cdr path) (%add "field" offset (%mul "field" index (cadr element))) argument))))
     ((or (= (car d) KIND_STRUCT) (= (car d) KIND_UNION))
      (let ((f (assq (car path) (cadddr d))))
        (if f
            (%path (cadr f) (cdr path) (%add "field" offset (caddr f)) argument)
-           (%fail-at "field" "type" "unknown field" argument #f))))
-    (else (%fail-at "field" "type" "field path descends into scalar" argument #f))))
+           (%fail "field" "type" "unknown field" argument))))
+    (else (%fail "field" "type" "field path descends into scalar" argument))))
 
 (def- (%resolve t path &optional (type-argument 1) (path-argument 2))
   (if (list? path)
       (%path (%memory t "field" type-argument) path 0 path-argument)
-      (%fail-at "field" "type" "expected field path list" path-argument #f)))
+      (%fail "field" "type" "expected field path list" path-argument)))
 
 (defmacro %as-operation (operation . body)
   #`(handler-bind ((error? (fn (condition#) (put! condition# :operation ,operation)))) ,@body))
@@ -192,14 +202,14 @@
   (%as-operation 'field-ref
                  (let ((f (%resolve t path)))
                    (if (>= (car (car f)) KIND_STRUCT)
-                       (%fail-at "field-ref" "type" "field is aggregate" 2 #f)
+                       (%fail "field-ref" "type" "field is aggregate" 2)
                        (%ref p (car (car f)) (cadr f))))))
 
 (def (field-set! p t path value)
   (%as-operation 'field-set!
                  (let ((f (%resolve t path)))
                    (if (>= (car (car f)) KIND_STRUCT)
-                       (%fail-at "field-set!" "type" "field is aggregate" 2 #f)
+                       (%fail "field-set!" "type" "field is aggregate" 2)
                        (%set! p (car (car f)) (cadr f) value)))))
 
 (def- (%call-type t result?)
@@ -212,10 +222,10 @@
 
 (def (bind library name arguments result collect-safe?)
   (unless (or (eq? collect-safe? #t) (eq? collect-safe? #f))
-    (%fail-at "bind" "type" "expected collection safety boolean" 4 'bool))
+    (%fail "bind" "type" "expected collection safety boolean" 4 'bool))
   (if (list? arguments)
       (%bind library name (map (fn (t) (%call-type t #f)) arguments) (%call-type result #t) collect-safe?)
-      (%fail-at "bind" "signature" "expected argument type list" 2 #f)))
+      (%fail "bind" "signature" "expected argument type list" 2)))
 
 (def- (%callback-type t result?)
   (let ((k (car (%describe t "callback"))))
@@ -226,7 +236,7 @@
 (def (callback arguments result proc)
   (if (list? arguments)
       (%callback (map (fn (t) (%callback-type t #f)) arguments) (%callback-type result #t) proc)
-      (%fail-at "callback" "signature" "expected argument type list" 0 #f)))
+      (%fail "callback" "signature" "expected argument type list" 0)))
 
 (def- (%try-open names diagnostics)
   (if (null? names)
@@ -239,34 +249,34 @@
 (def (open-library names)
   (if (and (list? names) (pair? names))
       (%try-open names "could not load library:\n")
-      (%fail-at "open-library" "type" "expected nonempty list of library names" 0 #f)))
+      (%fail "open-library" "type" "expected nonempty list of library names" 0)))
 
 ;; lint: allow(shadowed-core-name) the FFI API names it ffi/error?; in this file it means FFI errors
 (def (error? c)
-  (eq? (%error-field c "type") 'ffi-error))
+  (and (table? c) (eq? (get c :type) 'ffi-error)))
 
 (def- (%error-access c field)
   (if (error? c)
-      (%error-field c field)
-      (%fail-at "error-accessor" "type" "expected FFI condition" 0 #f)))
+      (get c field #f)
+      (%fail "error-accessor" "type" "expected FFI condition" 0)))
 
 (def (error-reason c)
-  (%error-access c "reason"))
+  (%error-access c :reason))
 
 (def (error-operation c)
-  (%error-access c "operation"))
+  (%error-access c :operation))
 
 (def (error-library c)
-  (%error-access c "library"))
+  (%error-access c :library))
 
 (def (error-symbol c)
-  (%error-access c "symbol"))
+  (%error-access c :symbol))
 
 (def (error-argument c)
-  (%error-access c "argument"))
+  (%error-access c :argument))
 
 (def (error-expected-type c)
-  (%error-access c "expected-type"))
+  (%error-access c :expected-type))
 
 (def- (%binding-name declaration)
   (if (pair? (car declaration))

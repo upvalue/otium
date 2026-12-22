@@ -287,7 +287,7 @@
 (def (if-form form args site off)
   (if (or (null? args) (null? (cdr args)) (and (pair? (cdr (cdr args))) (pair? (cdr (cdr (cdr args))))))
       (fail "if needs two or three operands" form off)
-      (let ((test (expression (car args) (non-tail site) off))
+      (let ((test (test-expression (car args) (non-tail site) off))
             (then (expression (car (cdr args)) (with-site site :definitions #f) off))
             (alt (if (pair? (cdr (cdr args)))
                      (expression (car (cdr (cdr args))) (with-site site :definitions #f) off)
@@ -314,9 +314,29 @@
                     [(expression (car clause) (non-tail site) off)]
                     [:if off [:lref off var #f] [:lref off var #f] (walk (cdr cs))]]))
                 (else [:if off
-                       (expression (car clause) (non-tail site) off)
+                       (test-expression (car clause) (non-tail site) off)
                        (body-forms (cdr clause) (with-site site :definitions #f) off)
                        (walk (cdr cs))])))))))
+
+;; An if's test, where only truth matters: and and or are ifs that need no
+;; variable for the value, so what each part proves is known in the next.
+(def (test-expression form site off)
+  (if (and (pair? form) (memq (car form) '(and or)) (pair? (cdr form)) (pair? (cdr (cdr form))) (not (improper? form)))
+      (let ((off (offset-of form off))
+            (and? (eq? (car form) 'and)))
+        (let next ((parts (cdr form)))
+          (let ((test (test-expression (car parts) site off)))
+            (if (null? (cdr parts))
+                test
+                [:if off
+                 test
+                 (if and?
+                     (next (cdr parts))
+                     (literal #t off))
+                 (if and?
+                     (literal #f off)
+                     (next (cdr parts)))]))))
+      (expression form site off)))
 
 (def (logic-form head args site off)
   (cond
@@ -620,7 +640,7 @@
   (if (null? args)
       (fail "while needs a condition" form off)
       [:while off
-       (expression (car args) (non-tail site) off)
+       (test-expression (car args) (non-tail site) off)
        (body-forms (cdr args) (with-site (scope (non-tail site)) :definitions #t) off)]))
 
 ;; --- Calls ----------------------------------------------------------------

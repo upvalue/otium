@@ -469,8 +469,8 @@
 ;; --- Branches ---------------------------------------------------------------
 
 ;; convert makes (and a b) (let ((v a)) (if v b v)) and (or a b), and a cond
-;; clause of only a test, (let ((v a)) (if v v b)). Those are [:and a b] and
-;; [:or a b] here, when nothing else uses v; else nil.
+;; clause of only a test, (let ((v a)) (if v v b)). Those are [:and a b] and [:or a b] here, when
+;; nothing else uses v; else nil.
 (def- (logic node)
   (when (and (eq? (get node 0) :let) (= (length (get node 2)) 1))
     (let ((v (get (get node 2) 0))
@@ -480,6 +480,15 @@
           ((and (var-ref? (get body 4) v) (not (uses? (get body 3) v))) [:and (get (get node 3) 0) (get body 3)])
           ((and (var-ref? (get body 3) v) (not (uses? (get body 4) v))) [:or (get (get node 3) 0) (get body 4)])
           (else nil))))))
+
+;; The same for an if used as a test, which convert makes and and or there.
+(def- (test-logic node)
+  (let ((then (get node 3))
+        (otherwise (get node 4)))
+    (cond
+      ((and (eq? (get then 0) :const) (eq? (get then 2) #t)) [:or (get node 2) otherwise])
+      ((and (eq? (get otherwise 0) :const) (eq? (get otherwise 2) #f)) [:and (get node 2) then])
+      (else nil))))
 
 (def- (var-ref? node v)
   (and (eq? (get node 0) :lref) (eq? (get node 2) v) (not (get node 3))))
@@ -501,7 +510,9 @@
 
 (def- (branch-node! c node truth jumps)
   (let ((kind (get node 0))
-        (l (logic node)))
+        (l (if (eq? (get node 0) :if)
+               (test-logic node)
+               (logic node))))
     (cond
       ((eq? kind :const)
        (when (eq? (not (or (nil? (get node 2)) (eq? (get node 2) #f))) truth) (push! jumps (emit-bc! c op-jump 0 0))))

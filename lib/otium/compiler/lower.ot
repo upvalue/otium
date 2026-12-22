@@ -599,12 +599,16 @@
 
 ;; --- Primitives ----------------------------------------------------------------
 
-(def (pair-check fc x slow)
+;; Jump to otherwise unless x is an object of kind.
+(def (kind-check fc x kind otherwise)
   (let ((k (raw! fc)))
     (emit! fc [:op2u :and :zero x [:imm 7]])
-    (emit! fc [:jcond :nonzero slow])
+    (emit! fc [:jcond :nonzero otherwise])
     (emit! fc [:load8 k [:mem x offset-kind]])
-    (emit! fc [:cmpj :ne k [:imm kind-pair] slow])))
+    (emit! fc [:cmpj :ne k [:imm kind] otherwise])))
+
+(def (pair-check fc x slow)
+  (kind-check fc x kind-pair slow))
 
 (def (both-fixnums fc a b slow)
   (cond
@@ -661,11 +665,7 @@
       (push! cold ins))))
 
 (def (float-check fc x otherwise)
-  (let ((k (raw! fc)))
-    (emit! fc [:op2u :and :zero x [:imm 7]])
-    (emit! fc [:jcond :nonzero otherwise])
-    (emit! fc [:load8 k [:mem x offset-kind]])
-    (emit! fc [:cmpj :ne k [:imm kind-float] otherwise])))
+  (kind-check fc x kind-float otherwise))
 
 ;; The slow path of arithmetic on two registers: doubles inline when both are
 ;; floats, the builtin for anything else.
@@ -804,15 +804,11 @@
         (join (label! fc))
         (slow (label! fc)))
     (let ((a (get args 0))
-          (g (raw! fc))
-          (k (raw! fc)))
+          (g (raw! fc)))
       (unless (and (%native-core-cell? (get node 3)) (%core-locked?))
         (emit! fc [:mov g [:cell j 0]])
         (emit! fc [:cmpj :ne g [:imm (%native-builtin (symbol->string name))] slow]))
-      (emit! fc [:op2u :and :zero a [:imm 7]])
-      (emit! fc [:jcond :nonzero slow])
-      (emit! fc [:load8 k [:mem a offset-kind]])
-      (emit! fc [:cmpj :ne k [:imm kind-array] slow])
+      (kind-check fc a kind-array slow)
       (if (eq? name 'length)
           (let ((n (raw! fc)))
             (emit! fc [:mov n [:mem a offset-array-length]])
@@ -855,13 +851,9 @@
         (join (label! fc))
         (slow (label! fc)))
     (let ((a (get args 0))
-          (k (raw! fc))
           (t (raw! fc))
           (at (+ offset-record-values (* 8 (get entry 1)))))
-      (emit! fc [:op2u :and :zero a [:imm 7]])
-      (emit! fc [:jcond :nonzero slow])
-      (emit! fc [:load8 k [:mem a offset-kind]])
-      (emit! fc [:cmpj :ne k [:imm kind-record] slow])
+      (kind-check fc a kind-record slow)
       (emit! fc [:mov t [:cell (cell! (fc-u fc) (get entry 0)) 0]])
       (emit! fc [:cmpj :ne t [:mem a offset-record-type] slow])
       (if (eq? (get node 2) 'record-get)
@@ -1046,11 +1038,7 @@
          (emit! fc [:jcond :nonzero yes])
          (float-check fc x otherwise)
          (emit! fc [:label yes])))
-      (else (let ((k (raw! fc)))
-              (emit! fc [:op2u :and :zero x [:imm 7]])
-              (emit! fc [:jcond :nonzero otherwise])
-              (emit! fc [:load8 k [:mem x offset-kind]])
-              (emit! fc [:cmpj :ne k [:imm test] otherwise]))))))
+      (else (kind-check fc x test otherwise)))))
 
 ;; push! of one value onto an array with room for it, inline: a store and the
 ;; length. The builtin grows a full array.
@@ -1061,13 +1049,9 @@
         (slow (label! fc)))
     (let ((a (get ops 0))
           (v (get ops 1))
-          (k (raw! fc))
           (n (raw! fc))
           (at (raw! fc)))
-      (emit! fc [:op2u :and :zero a [:imm 7]])
-      (emit! fc [:jcond :nonzero slow])
-      (emit! fc [:load8 k [:mem a offset-kind]])
-      (emit! fc [:cmpj :ne k [:imm kind-array] slow])
+      (kind-check fc a kind-array slow)
       (emit! fc [:mov n [:mem a offset-array-length]])
       (emit! fc [:cmpj :ge n [:mem a offset-array-capacity] slow])
       (emit! fc [:op2 :shl 0 at n [:imm 3]])
@@ -1076,12 +1060,7 @@
       (emit! fc [:op2 :add 0 n n [:imm 1]])
       (emit! fc [:mov [:mem a offset-array-length] n])
       (emit! fc [:mov r a]))
-    (emit! fc [:label join])
-    (in-cold fc
-             (fn ()
-               (emit! fc [:label slow])
-               (builtin-ccall! fc 'push! ops r offset)
-               (emit! fc [:jump join])))
+    (or-builtin fc 'push! ops r offset slow join)
     r))
 
 ;; An array of the values, [a b c], allocated inline: the items' storage,
@@ -1120,12 +1099,7 @@
               b
               join])
       (emit! fc [:mov r b]))
-    (emit! fc [:label join])
-    (in-cold fc
-             (fn ()
-               (emit! fc [:label slow])
-               (builtin-ccall! fc name ops r offset)
-               (emit! fc [:jump join])))
+    (or-builtin fc name ops r offset slow join)
     r))
 
 ;; Emit the end of an inline builtin: where its fast path joins, and the call
@@ -1249,12 +1223,8 @@
         (r (vreg! fc))
         (join (label! fc))
         (slow (label! fc)))
-    (let ((x (get ops 0))
-          (k (raw! fc)))
-      (emit! fc [:op2u :and :zero x [:imm 7]])
-      (emit! fc [:jcond :nonzero slow])
-      (emit! fc [:load8 k [:mem x offset-kind]])
-      (emit! fc [:cmpj :ne k [:imm kind-bytevector] slow])
+    (let ((x (get ops 0)))
+      (kind-check fc x kind-bytevector slow)
       (if (eq? name 'bytevector-length)
           (let ((n (raw! fc)))
             (emit! fc [:mov n [:mem x offset-bytes-length]])
@@ -1282,12 +1252,7 @@
                   (emit! fc [:cmpj :ge b [:imm 256] slow])
                   (emit! fc [:store8 [:mem at offset-bytes-data] b])
                   (emit! fc [:mov r [:imm word-nil]]))))))
-    (emit! fc [:label join])
-    (in-cold fc
-             (fn ()
-               (emit! fc [:label slow])
-               (builtin-ccall! fc name ops r offset)
-               (emit! fc [:jump join])))
+    (or-builtin fc name ops r offset slow join)
     r))
 
 ;; bitwise-and, -ior, -xor, -not and -arithmetic-shift of fixnums, inline. A
@@ -1333,12 +1298,7 @@
                 (emit! fc [:op2 :sub 0 k [:imm 0] k])
                 (emit! fc [:op2 :ashr 0 t a k])
                 (emit! fc [:op2 :or 0 r t [:imm 1]])))))
-    (emit! fc [:label join])
-    (in-cold fc
-             (fn ()
-               (emit! fc [:label slow])
-               (builtin-ccall! fc name ops r offset)
-               (emit! fc [:jump join])))
+    (or-builtin fc name ops r offset slow join)
     r))
 
 ;; set-car! and set-cdr! of a pair, inline: one store, and the pair back.
@@ -1360,12 +1320,7 @@
                       offset-cdr)]
             v])
     (emit! fc [:mov r x])
-    (emit! fc [:label join])
-    (in-cold fc
-             (fn ()
-               (emit! fc [:label slow])
-               (builtin-ccall! fc name [x v] r offset)
-               (emit! fc [:jump join])))))
+    (or-builtin fc name [x v] r offset slow join)))
 
 (def (builtin-ccall! fc name ops r offset)
   (let ((u (fc-u fc)))

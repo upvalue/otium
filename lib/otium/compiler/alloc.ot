@@ -1,8 +1,8 @@
 ;; alloc.ot -- register allocation for the native compiler.
 ;;
-;; Linear scan over one function's virtual code (lower.ot). Liveness is
-;; computed per block, a block ending at every branch, label and call, and a
-;; call inside a try or restart-case also leading to its landing labels.
+;; Linear scan over one function's virtual code (lower.ot), from what is live
+;; at each label. A call inside a try or restart-case also leads to its
+;; landing labels.
 ;; Each register's interval spans every point where it is live, so a value
 ;; stays in one place for its whole life: one of ten registers, or a spill
 ;; slot when they run out. Calls don't split intervals: emit saves the
@@ -42,19 +42,19 @@
 ;; Helpers that never return.
 (def- noreturn-helpers {h-arity #t h-unbound #t h-uninitialized #t h-raise #t h-proof-failed #t})
 
-;; --- Bit sets, 60 bits to a fixnum ---------------------------------------------
+;; --- Bit sets, 32 bits to a fixnum ---------------------------------------------
 
-(def- bits 60)
+(def- bits 32)
 
 (def (set-add! s n)
-  (let ((w (quotient n bits))) (put! s w (bitwise-ior (get s w) (bitwise-arithmetic-shift 1 (remainder n bits))))))
+  (let ((w (quotient n 32))) (put! s w (bitwise-ior (get s w) (bitwise-arithmetic-shift 1 (remainder n 32))))))
 
 (def (set-remove! s n)
-  (let ((w (quotient n bits)))
-    (put! s w (bitwise-and (get s w) (bitwise-not (bitwise-arithmetic-shift 1 (remainder n bits)))))))
+  (let ((w (quotient n 32)))
+    (put! s w (bitwise-and (get s w) (bitwise-not (bitwise-arithmetic-shift 1 (remainder n 32)))))))
 
 (def (set-has? s n)
-  (not (= 0 (bitwise-and (get s (quotient n bits)) (bitwise-arithmetic-shift 1 (remainder n bits))))))
+  (not (= 0 (bitwise-and (get s (quotient n 32)) (bitwise-arithmetic-shift 1 (remainder n 32))))))
 
 ;; dst := dst | src; true when dst changed.
 (def (set-union! dst src)
@@ -84,15 +84,27 @@
       (put! t (bitwise-arithmetic-shift 1 b) b))
     t))
 
-;; The members in increasing order. Each step takes the lowest set bit.
+(def (set-clear! s)
+  (dotimes (w (length s))
+    (put! s w 0)))
+
+(def (set-copy! dst src)
+  (dotimes (w (length dst))
+    (put! dst w (get src w))))
+
+;; Call f with each member in word w of a set, lowest first.
+(def (each-member word w f)
+  (let next ((word word))
+    (unless (= word 0)
+      (let ((low (bitwise-and word (- word))))
+        (f (+ (* w bits) (get bit-index low)))
+        (next (bitwise-xor word low))))))
+
+;; The members in increasing order.
 (def (set-members s)
   (let ((out []))
     (dotimes (w (length s))
-      (let next ((word (get s w)))
-        (unless (= word 0)
-          (let ((low (bitwise-and word (- word))))
-            (push! out (+ (* w bits) (get bit-index low)))
-            (next (bitwise-xor word low))))))
+      (each-member (get s w) w (fn (v) (push! out v))))
     out))
 
 ;; --- Uses and definitions ---------------------------------------------------------
@@ -160,189 +172,119 @@
 (def (safepoint? ins)
   (or (and (eq? (get ins 0) :call) (not (get ins 5))) (eq? (get ins 0) :ccall)))
 
-;; --- Blocks -----------------------------------------------------------------
-
-;; Instructions after which a block ends.
-(def- block-enders {:jump #t :cmpj #t :jcond #t :ret #t :call #t :ccall #t :poll #t :fcmpj #t})
-
-(def (ends-block? ins)
-  (get block-enders (get ins 0)))
-
-;; Successor instruction indices of the last instruction of a block.
-(def (successors ins i labels n)
-  (let ((out []))
-    (let ((target! (fn (l) (push! out (get labels l))))
-          (next! (fn () (when (< (+ i 1) n) (push! out (+ i 1))))))
-      (case (get ins 0)
-        ((:jump) (target! (get ins 1)))
-        ((:cmpj :fcmpj) (target! (get ins 4)) (next!))
-        ((:jcond) (target! (get ins 2)) (next!))
-        ((:poll) (target! (get ins 1)) (next!))
-        ((:ret) nil)
-        ((:call)
-         (unless (get ins 5)
-           (next!)
-           (for-each target! (get ins 6))))
-        ((:ccall) (unless (get noreturn-helpers (get ins 1)) (next!)) (for-each target! (get ins 4)))
-        (else (next!))))
-    out))
-
-;; Blocks of a function's code: where each starts and ends, the block each
-;; instruction is in, and the blocks each can go to.
-(defrecord Blocks (starts ends of succ))
-
-(def (find-blocks code labels)
-  (let ((n (length code))
-        (starts [])
-        (of []))
-    (dotimes (i n)
-      (when (or (= i 0) (eq? (get (get code i) 0) :label) (ends-block? (get code (- i 1)))) (push! starts i))
-      (push! of (- (length starts) 1)))
-    (let ((nb (length starts)))
-      (let ((ends (map (fn (b)
-                         (if (< (+ b 1) nb)
-                             (- (get starts (+ b 1)) 1)
-                             (- n 1)))
-                       (range nb))))
-        (make-blocks :starts starts
-                     :ends ends
-                     :of of
-                     :succ (map (fn (e) (map (fn (i) (get of i)) (successors (get code e) e labels n))) ends))))))
-
 ;; --- Liveness -------------------------------------------------------------------
 
-;; The registers live out of each block, given each instruction's uses and
-;; definitions.
-(def (live-out blocks uses-of defs-of words)
-  (let ((starts (blocks-starts blocks))
-        (ends (blocks-ends blocks))
-        (succ (blocks-succ blocks))
-        (gen [])
-        (kill [])
-        (live-in [])
-        (live-out []))
-    (let ((nb (length starts)))
-      ;; Per-block uses before definitions, and definitions.
-      (dotimes (b nb)
-        (let ((g (set-new words))
-              (k (set-new words)))
-          (for ((i :range (get starts b) (+ (get ends b) 1)))
-            (for ((u :in (get uses-of i)))
-              (unless (set-has? k u) (set-add! g u)))
+;; What's live after ins, in place: live is what's live before the next
+;; instruction, and at-label what's live at each label, nil where it isn't
+;; known yet.
+(def (live-after! live ins at-label)
+  (def (jumps-to! label)
+    (let ((s (get at-label label))) (when s (set-union! live s))))
+  (case (get ins 0)
+    ((:cmpj :fcmpj) (jumps-to! (get ins 4)))
+    ((:jcond) (jumps-to! (get ins 2)))
+    ((:poll) (jumps-to! (get ins 1)))
+    ((:jump) (set-clear! live) (jumps-to! (get ins 1)))
+    ((:ret) (set-clear! live))
+    ;; A tail call leaves the function. Any other can also raise to a label.
+    ((:call)
+     (if (get ins 5)
+         (set-clear! live)
+         (for-each jumps-to! (get ins 6))))
+    ((:ccall) (when (get noreturn-helpers (get ins 1)) (set-clear! live)) (for-each jumps-to! (get ins 4)))
+    (else nil)))
+
+;; The registers live at each label. Scans the code backward until nothing
+;; changes: a jump back, as loops and slow paths make, reads a label the scan
+;; hasn't reached.
+(def (live-at-labels code uses-of defs-of labels words)
+  (let ((at-label (filled labels nil))
+        (live (set-new words)))
+    (let again ()
+      (let ((changed #f))
+        (set-clear! live)
+        (for ((i :range (- (length code) 1) -1 -1))
+          (let ((ins (get code i)))
+            (live-after! live ins at-label)
             (for ((d :in (get defs-of i)))
-              (set-add! k d)))
-          (push! gen g)
-          (push! kill k)
-          (push! live-in (copy g))
-          (push! live-out (set-new words))))
-      ;; Backward dataflow over a worklist, last block first. A block whose
-      ;; live-in changes puts its predecessors back on.
-      (let ((preds (filled nb '()))
-            (work [])
-            (queued (filled nb #t)))
-        (dotimes (b nb)
-          (for ((s :in (get succ b)))
-            (put! preds s (cons b (get preds s))))
-          (push! work b))
-        (while (> (length work) 0)
-          (let ((b (pop! work)))
-            (put! queued b #f)
-            (let ((out (get live-out b))
-                  (in (get live-in b))
-                  (k (get kill b))
-                  (g (get gen b))
-                  (changed #f))
-              (for ((s :in (get succ b)))
-                (set-union! out (get live-in s)))
-              ;; in = gen | (out - kill)
-              (dotimes (w words)
-                (let ((new (bitwise-ior (get g w) (bitwise-and (get out w) (bitwise-not (get k w))))))
-                  (unless (= new (get in w))
-                    (put! in w new)
-                    (set! changed #t))))
-              (when changed
-                (for ((p :in (get preds b)))
-                  (unless (get queued p)
-                    (put! queued p #t)
-                    (push! work p))))))))
-      live-out)))
+              (set-remove! live d))
+            (for ((u :in (get uses-of i)))
+              (set-add! live u))
+            (when (eq? (get ins 0) :label)
+              (let ((s (get at-label (get ins 1))))
+                (if s
+                    (when (set-union! s live) (set! changed #t))
+                    (begin
+                      (put! at-label (get ins 1) (copy live))
+                      (set! changed #t)))))))
+        (when changed (again))))
+    at-label))
 
 ;; Live ranges, half open [from to), and the registers live across each
-;; safepoint and into each landing, into fc.
-(def (live-ranges! fc blocks live-out uses-of defs-of)
+;; safepoint and into each landing, into fc. until holds the end of the
+;; range each live register is in. The scan goes backward, so ranges are
+;; found last to first.
+(def (live-ranges! fc at-label uses-of defs-of words)
   (let ((code (fc-code fc))
-        (starts (blocks-starts blocks))
-        (ends (blocks-ends blocks))
         (ranges (filled (fc-next fc) nil))
+        (until (filled (fc-next fc) 0))
+        (now (set-new words))
+        (before (set-new words))
         (live {}))
-    ;; Blocks go last to first, so a definition trims only ranges from
-    ;; its own block and later ones.
-    (for ((b :range (- (length starts) 1) -1 -1))
-      (let ((from (get starts b))
-            (to (+ (get ends b) 1))
-            (now (copy (get live-out b))))
-        (for ((v :in (set-members now)))
-          (add-range! ranges v from to))
-        (for ((i :range (get ends b) (- from 1) -1))
-          (let ((ins (get code i)))
-            (for ((d :in (get defs-of i)))
-              (set-remove! now d)
-              (start-range! ranges d i))
-            (when (or (safepoint? ins) (eq? (get ins 0) :landing)) (put! live i (set-members now)))
-            (for ((u :in (get uses-of i)))
-              (set-add! now u)
-              (add-range! ranges u from (+ i 1)))))))
+    (for ((i :range (- (length code) 1) -1 -1))
+      (let ((ins (get code i)))
+        (when (get control (get ins 0))
+          (set-copy! before now)
+          (live-after! now ins at-label)
+          (dotimes (w words)
+            (let ((was (get before w))
+                  (is (get now w)))
+              (unless (= was is)
+                (each-member (bitwise-and was (bitwise-not is)) w (fn (v) (add-range! ranges v (+ i 1) (get until v))))
+                (each-member (bitwise-and is (bitwise-not was)) w (fn (v) (put! until v (+ i 1))))))))
+        (for ((d :in (get defs-of i)))
+          ;; One with no later use still occupies its own instruction.
+          (add-range! ranges
+                      d
+                      i
+                      (if (set-has? now d)
+                          (get until d)
+                          (+ i 1)))
+          (set-remove! now d))
+        (when (or (safepoint? ins) (eq? (get ins 0) :landing)) (put! live i (set-members now)))
+        (for ((u :in (get uses-of i)))
+          (unless (set-has? now u)
+            (put! until u (+ i 1))
+            (set-add! now u)))))
+    (for ((v :in (set-members now)))
+      (add-range! ranges v 0 (get until v)))
     (set-fc-live! fc live)
     (set-fc-ranges! fc ranges)))
+
+;; Instructions that can go somewhere other than the next one.
+(def- control {:jump #t :cmpj #t :jcond #t :ret #t :call #t :ccall #t :poll #t :fcmpj #t})
+
+;; Add a range before the ones found so far, joining it to one it touches.
+;; They overlap where an instruction reads the register it writes.
+(def (add-range! ranges v from to)
+  (let ((rs (or (get ranges v) '())))
+    (if (and (pair? rs) (>= to (get (car rs) 0)))
+        (put! (car rs) 0 from)
+        (put! ranges v (cons [from to] rs)))))
 
 ;; --- Allocation -----------------------------------------------------------------
 
 (def (allocate fc)
-  (let ((code (fc-code fc)))
+  (let ((code (fc-code fc))
+        (words (+ 1 (quotient (fc-next fc) 32))))
     (for ((ins :in (fc-cold fc)))
       (push! code ins))
     (set-fc-cold! fc [])
-    (let ((labels (filled (unit-labels (fc-u fc)) nil))
-          (words (+ 1 (quotient (fc-next fc) bits)))
-          (uses-of (map uses code))
+    (let ((uses-of (map uses code))
           (defs-of (map (fn (ins) (defs ins fc)) code)))
-      (dotimes (i (length code))
-        (when (eq? (get (get code i) 0) :label) (put! labels (get (get code i) 1) i)))
-      (let ((blocks (find-blocks code labels)))
-        (live-ranges! fc blocks (live-out blocks uses-of defs-of words) uses-of defs-of)
+      (let ((at-label (live-at-labels code uses-of defs-of (unit-labels (fc-u fc)) words)))
+        (live-ranges! fc at-label uses-of defs-of words)
         (assign fc (fc-ranges fc))))))
-
-;; Ranges of a register, as a list of [from to] sorted by from. Blocks are
-;; walked in order and each backwards, so ranges arrive mostly in order.
-(def (add-range! ranges v from to)
-  (put! ranges v (insert-range (or (get ranges v) '()) from to)))
-
-(def (insert-range rs from to)
-  (cond
-    ((null? rs) (list [from to]))
-    ((< to (get (car rs) 0)) (cons [from to] rs))
-    ((> from (get (car rs) 1)) (cons (car rs) (insert-range (cdr rs) from to)))
-    (else
-      ;; Overlapping or touching: merge, then with any later ones it reaches.
-      (let ((merged [(min from (get (car rs) 0)) (max to (get (car rs) 1))]))
-        (let absorb ((rest (cdr rs)))
-          (if (and (pair? rest) (<= (get (car rest) 0) (get merged 1)))
-              (begin
-                (put! merged 1 (max (get merged 1) (get (car rest) 1)))
-                (absorb (cdr rest)))
-              (cons merged rest)))))))
-
-;; A definition at i starts the range that covers i; one with no later use
-;; still occupies its own instruction.
-(def (start-range! ranges v i)
-  (let ((rs (get ranges v)))
-    (if (nil? rs)
-        (put! ranges v (list [i (+ i 1)]))
-        (let find-it ((r rs))
-          (cond
-            ((null? r) (put! ranges v (insert-range rs i (+ i 1))))
-            ((and (<= (get (car r) 0) i) (< i (get (car r) 1))) (put! (car r) 0 i))
-            (else (find-it (cdr r))))))))
 
 (def (overlap? a b)
   (cond

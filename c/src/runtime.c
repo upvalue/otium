@@ -814,8 +814,6 @@ ot_state* ot_create(size_t bytes, size_t stack_limit) {
   rt->stack_limit = stack_limit;
   rt->frame_limit = SIZE_MAX;
   rt->interrupt_flag = &rt->interrupt_word;
-  const char* stress = getenv("OTIUM_GC_STRESS");
-  rt->stress_gc = stress && *stress && strcmp(stress, "0");
   const char* verify = getenv("OTIUM_GC_VERIFY");
   rt->heap.verify = verify && *verify && strcmp(verify, "0");
   rt->required_namespace = UINT32_MAX;

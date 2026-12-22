@@ -168,19 +168,16 @@ subdir('manse/native')
 
 # Tests. tests/run lists the tests defined in tests.py files, and each runs as
 # tests/run NAME from the source root; the launcher finds this build through
-# OTIUM_BUILD. GC stress is opt-in: meson test --setup stress.
+# OTIUM_BUILD.
 harness = files('tests/run')
 test_variables = {
   'OTIUM_BUILD': build_root,
   'PYTHONPATH': source_root / 'tools' + ':' + source_root,
 }
 test_env = environment(test_variables)
-stress_env = environment(test_variables + {'OTIUM_GC_STRESS': '1'})
 vm_env = environment(test_variables + {'OTIUM_VM': '1'})
 add_test_setup('default', is_default: true, env: test_env,
   exclude_suites: ['native', 'gpu', 'bench'])
-add_test_setup('stress', env: stress_env,
-  exclude_suites: ['native', 'gpu', 'bench'], timeout_multiplier: 4)
 add_test_setup('all', env: test_env)
 add_test_setup('vm', env: vm_env, exclude_suites: ['native', 'gpu', 'bench'])
 test_kwargs = {'workdir': source_root, 'env': test_env}

@@ -153,8 +153,8 @@ def server(t):
 def server_interrupt(t):
     process = t.spawn([OTIUM, '--no-project', '--c.server'])
     # A deadline, not a latency bound: the server shares the machine with the
-    # other tests, and collecting at every allocation is much slower.
-    limit = 30 if t.stress else 10
+    # other tests.
+    limit = 10
     running = t.scratch / 'running'
     marker = json.dumps(str(running))
 

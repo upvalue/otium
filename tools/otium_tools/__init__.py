@@ -18,12 +18,10 @@ def command(*arguments, isolated=True, executable=None):
     return prefix + (['--no-project'] if isolated else []) + list(map(str, arguments))
 
 
-def environment(*, stress=False, overrides=None):
+def environment(*, overrides=None):
     env = dict(os.environ)
     # Lets a window manager keep test windows out of the way; see ui/window.ot.
     env.setdefault('OTIUM_UI_APP_ID', 'sh.otium.test')
-    if stress:
-        env['OTIUM_GC_STRESS'] = '1'
     if overrides:
         env.update(overrides)
     return env
@@ -39,7 +37,7 @@ def metadata(commands, *, build_label='unspecified', compilation='launcher defau
             'platform': platform.platform(), 'build_label': build_label,
             'compilation': compilation, 'commands': commands,
             'environment': {key: os.environ[key] for key in
-                ('OTIUM_BUILD', 'OTIUM_GC_STRESS') if key in os.environ}}
+                ('OTIUM_BUILD',) if key in os.environ}}
 
 
 def run_directory(family):

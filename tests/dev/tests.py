@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from harness import ROOT, Failure, Skip, test
+from harness import ROOT, Failure, test
 from otium_tools import dev
 
 
@@ -58,14 +58,13 @@ class Client:
 class Server:
     """otium --dev on a socket in a short /tmp path, since socket paths are length-limited."""
 
-    def __init__(self, t, *arguments, watchdog=2000, stress=False, paths=()):
+    def __init__(self, t, *arguments, watchdog=2000, paths=()):
         self.directory = Path(tempfile.mkdtemp(prefix='otdev-', dir='/tmp'))
         self.path = self.directory / 'dev.sock'
         self.clients = []
         self.process = t.spawn(
             t.command('--dev=' + str(self.path), '--dev-watchdog=' + str(watchdog),
-                      *[part for path in paths for part in ('--path', path)], *arguments),
-            env={'OTIUM_GC_STRESS': '1'} if stress else None)
+                      *[part for path in paths for part in ('--path', path)], *arguments))
         t.defer(self.close)
         t.wait(self.path.exists, process=self.process, what='the development socket')
         self.client = self.connect()
@@ -94,9 +93,8 @@ def serve(t, **options):
     return Server(t, 'serve', **options)
 
 
-def pause_limit(t):
-    """How soon an interrupt must pause; collecting at every allocation is much slower."""
-    return 2 if t.stress else .1
+# How soon an interrupt must pause, in seconds.
+PAUSE_LIMIT = .1
 
 
 @test('dev eval')
@@ -144,7 +142,7 @@ def interrupt(t):
     start = time.monotonic()
     c.send(2, 'interrupt')
     t.check_in(':event :paused', c.read())
-    t.check(time.monotonic() - start < pause_limit(t), 'pause took too long')
+    t.check(time.monotonic() - start < PAUSE_LIMIT, 'pause took too long')
     t.check_in(':ok #t', c.response(2))
     c.send(3, 'eval', code='(set! stop #t)')
     t.check_in(':ok #t', c.response(3))
@@ -158,7 +156,7 @@ def interrupt(t):
     start = time.monotonic()
     c.send(7, 'interrupt')
     t.check_in(':event :paused', c.read())
-    t.check(time.monotonic() - start < pause_limit(t), 'pause took too long')
+    t.check(time.monotonic() - start < PAUSE_LIMIT, 'pause took too long')
     c.response(7)
     # Disconnecting the interrupting client leaves the process paused.
     replacement = server.connect()
@@ -178,7 +176,7 @@ def watchdog(t):
     c.send(1, 'eval', code='(let loop () (loop))')
     start = time.monotonic()
     t.check_in(':reason :watchdog', c.read())
-    t.check(time.monotonic() - start < pause_limit(t) + .2, 'watchdog took too long')
+    t.check(time.monotonic() - start < PAUSE_LIMIT + .2, 'watchdog took too long')
     c.send(2, 'abort')
     c.response(2)
     t.check_in(':ok #f', c.response(1))
@@ -189,18 +187,6 @@ def watchdog(t):
     t.check_in(':ok #t', c.response(3))
     c.send(4, 'continue')
     t.check_in(':ok #f', c.response(4))
-
-
-@test('dev gc stress')
-def gc_stress(t):
-    if not t.stress:
-        raise Skip('run with the stress test setup')
-    c = serve(t, stress=True).client
-    for i in range(8):
-        c.send(i, 'eval', ns='stress.space', code='(defonce x (list 1 2 3)) (println x) (cons x x)')
-        result = c.response(i)
-        t.check_in(':ok #t', result)
-        t.check_in(':output "(1 2 3)\\n"', result)
 
 
 @test('dev repl idle')

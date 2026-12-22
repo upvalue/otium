@@ -6,7 +6,6 @@ register tests with `case` (run one Otium program and compare its result) or
 registers one test per name.
 """
 import difflib
-import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -15,7 +14,6 @@ import time
 
 from otium_tools import BUILD, LIBRARY_EXTENSION, ROOT, command, environment
 
-STRESS = bool(os.environ.get('OTIUM_GC_STRESS'))
 TESTS = {}
 _defaults = {}
 
@@ -82,7 +80,6 @@ class Context:
     """What a test function receives: a scratch directory and process helpers."""
 
     def __init__(self):
-        self.stress = STRESS
         self._scratch = None
         self._processes = []
         self._cleanups = []

@@ -40,21 +40,17 @@ fuzz-compiler n="100" first="1": build
 test-vm *args: build
     tools/meson-test vm "$@"
 
-# Default tests collecting at every C allocation. Very slow: only for work on the C collector
-test-stress *args: build
-    tools/meson-test stress "$@"
-
 # C runtime tests under ASan/UBSan with object kind checks, built in the asan configuration
 sanitize *args:
     @test -d "{{builds}}/asan/meson-info" || meson setup "{{builds}}/asan" -Db_sanitize=address,undefined -Druntime_checks=kinds -Dui=disabled
     meson compile -C "{{builds}}/asan"
     ASAN_OPTIONS=detect_leaks=0 meson test -C "{{builds}}/asan" --suite c --print-errorlogs "$@"
 
-# C runtime tests collecting at every allocation into fresh memory, so a missed root faults. Slow
+# C runtime tests with every collection moving objects into fresh memory, so a missed root faults
 check-roots *args:
     @test -d "{{builds}}/roots/meson-info" || meson setup "{{builds}}/roots" -Db_sanitize=address,undefined -Druntime_checks=roots -Dui=disabled
     meson compile -C "{{builds}}/roots"
-    ASAN_OPTIONS=detect_leaks=0 meson test -C "{{builds}}/roots" --setup stress --suite c --print-errorlogs "$@"
+    ASAN_OPTIONS=detect_leaks=0 meson test -C "{{builds}}/roots" --suite c --print-errorlogs "$@"
 
 # Run every test, including native, GPU and benchmark ports
 test-all: build

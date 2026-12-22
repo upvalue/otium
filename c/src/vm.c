@@ -218,15 +218,7 @@ static bool vm_install_try(ot_state* rt, size_t target, size_t slot) {
   if (!oti_grow(rt, (void**)&rt->tries, &rt->try_capacity, rt->try_count + 1,
                 sizeof(oti_try_frame)))
     return false;
-  rt->tries[rt->try_count++] = (oti_try_frame){rt->frame_count,
-                                               rt->sp,
-                                               target,
-                                               rt->param_count,
-                                               rt->handler_count,
-                                               rt->handler_top,
-                                               rt->restart_scope_count,
-                                               rt->cleanup_count,
-                                               slot};
+  rt->tries[rt->try_count++] = oti_mark(rt, target, slot);
   return true;
 }
 
@@ -989,17 +981,11 @@ static bool vm_unwind(ot_state* rt, size_t stop_frames) {
     return false;
   oti_try_frame handler = rt->tries[--rt->try_count];
   oti_vm_unwound(rt, handler.frames);
-  oti_restore_restarts(rt, handler.restarts);
-  oti_restore_params(rt, handler.params);
-  oti_restore_handlers(rt, handler.handlers, handler.handler_top);
-  vm_height(rt, handler.sp);
+  oti_return_to(rt, &handler);
   ot_value condition = oti_error_condition(rt);
   if (!condition) return true;
-  oti_clear_error(rt);
-  rt->raised = false;
-  rt->signaled = false;
+  oti_clear_pending(rt);
   rt->stack[handler.slot] = condition;
-  rt->condition_values[0] = OT_NIL;
   oti_frame* frame = &rt->frames[rt->frame_count - 1];
   frame->pc = frame->fn->code + handler.target;
   return true;

@@ -516,13 +516,6 @@ static ot_value from_foreign(ot_state* rt, const oti_scalar* type, oti_foreign_s
 
 static ot_value foreign_result(ot_state* rt, ot_value result, const char* op);
 
-static void clear_callback_error(ot_state* rt) {
-  oti_clear_error(rt);
-  rt->raised = rt->signaled = rt->exit_pending = rt->interrupted = rt->restart_pending = false;
-  rt->condition_values[0] = OT_NIL;
-  rt->restart_transfer[0] = rt->restart_transfer[1] = OT_NIL;
-}
-
 static void callback_entry(ffi_cif* cif, void* result, void** arguments, void* context) {
   oti_callback* cb = context;
   if (!pthread_equal(cb->thread, pthread_self())) {
@@ -561,12 +554,12 @@ static void callback_entry(ffi_cif* cif, void* result, void** arguments, void* c
   }
   if (!ok) {
     if (rt->restart_pending) {
-      clear_callback_error(rt);
+      oti_clear_pending(rt);
       oti_ffi_error(rt, "callback", "escape", "restart escapes a foreign callback");
     } else foreign_result(rt, 0, "callback");
     if (!rt->exit_pending && !rt->interrupted && !rt->signaled) oti_signal_error(rt);
     if (rt->restart_pending) {
-      clear_callback_error(rt);
+      oti_clear_pending(rt);
       oti_ffi_error(rt, "callback", "escape", "handler restart escapes a foreign callback");
       rt->signaled = true;
     }
@@ -581,7 +574,7 @@ static void callback_entry(ffi_cif* cif, void* result, void** arguments, void* c
         state->pending_condition = true;
       }
     }
-    clear_callback_error(rt);
+    oti_clear_pending(rt);
   }
 }
 
@@ -804,7 +797,7 @@ static ot_value foreign_call(ot_state* rt, size_t callable, size_t first, size_t
       state->allocations--;
       state->bytes -= p.owner->size;
     }
-    clear_callback_error(rt);
+    oti_clear_pending(rt);
     if (state->pending_exit) {
       oti_error(rt, "exit requested");
       rt->exit_pending = true;

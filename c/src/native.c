@@ -1446,35 +1446,21 @@ static W h_continue_unwind(ot_state* rt) {
 }
 
 static bool resume_restart(ot_state* rt, size_t stop) {
-  size_t index = rt->restart_count;
-  while (index && rt->restarts[index - 1] != rt->restart_transfer[0]) index--;
-  if (!index) {
-    rt->restart_pending = false;
-    return oti_error(rt, "restart is no longer active");
-  }
-  size_t scope_index = rt->restart_scope_count;
-  while (scope_index && rt->restart_scopes[scope_index - 1].first >= index) scope_index--;
-  oti_restart_scope scope = rt->restart_scopes[scope_index - 1];
+  const oti_restart_scope* target = oti_restart_target(rt);
+  if (!target) return false;
+  oti_restart_scope scope = *target;
   if (rt->cleanup_count > scope.state.cleanups) {
     if (rt->cleanup_states[rt->cleanup_count - 1].state.frames <= stop) fail_to_entry(rt);
     unwind_cleanup(rt);
   }
   if (scope.state.frames <= stop) fail_to_entry(rt);
-  oti_restore_restarts(rt, scope_index);
   rt->try_count = scope.tries;
-  oti_restore_params(rt, scope.state.params);
-  oti_restore_handlers(rt, scope.state.handlers, scope.state.handler_top);
-  rt->sp = scope.state.sp;
-  rt->restart_pending = false;
-  oti_clear_error(rt);
-  rt->raised = rt->signaled = false;
-  rt->condition_values[0] = OT_NIL;
+  oti_return_to(rt, &scope.state);
   /* The target calls the restart's handler with the arguments. */
-  ot_value transfer = oti_alloc(rt, K_PAIR, 2, 0);
+  ot_value transfer =
+      oti_cons(rt, oti_as_restart(rt->restart_transfer[0])->handler, rt->restart_transfer[1]);
   if (!transfer) return true;
-  oti_as_pair(transfer)->car = oti_as_restart(rt->restart_transfer[0])->handler;
-  oti_as_pair(transfer)->cdr = rt->restart_transfer[1];
-  rt->restart_transfer[0] = rt->restart_transfer[1] = OT_NIL;
+  oti_clear_pending(rt);
   resume(rt, scope.state.slot, scope.state.target, transfer);
 }
 
@@ -1518,16 +1504,10 @@ static _Noreturn void unwind(ot_state* rt, size_t stop) {
         rt->tries[rt->try_count - 1].frames <= stop)
       fail_to_entry(rt);
     oti_try_frame handler = rt->tries[--rt->try_count];
-    oti_restore_restarts(rt, handler.restarts);
-    oti_restore_params(rt, handler.params);
-    oti_restore_handlers(rt, handler.handlers, handler.handler_top);
-    rt->sp = handler.sp;
+    oti_return_to(rt, &handler);
     ot_value condition = oti_error_condition(rt);
     if (!condition) continue;
-    oti_clear_error(rt);
-    rt->raised = false;
-    rt->signaled = false;
-    rt->condition_values[0] = OT_NIL;
+    oti_clear_pending(rt);
     resume(rt, handler.slot, handler.target, condition);
   }
 }
@@ -1664,15 +1644,7 @@ static W h_try(ot_state* rt, W pc, W sp) {
   if (!oti_grow(rt, (void**)&rt->tries, &rt->try_capacity, rt->try_count + 1,
                 sizeof(oti_try_frame)))
     oti_native_raise(rt);
-  rt->tries[rt->try_count++] = (oti_try_frame){rt->frame_count,
-                                               rt->sp,
-                                               pc,
-                                               rt->param_count,
-                                               rt->handler_count,
-                                               rt->handler_top,
-                                               rt->restart_scope_count,
-                                               rt->cleanup_count,
-                                               sp};
+  rt->tries[rt->try_count++] = oti_mark(rt, pc, sp);
   return OT_NIL;
 }
 

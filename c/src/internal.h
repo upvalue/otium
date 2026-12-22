@@ -440,15 +440,22 @@ typedef struct {
 
 #define OTI_ERROR_VALUE 3
 
-/* What unwinding had in flight while a cleanup runs (cleanup.c). */
+/* What is being unwound, or asked for: an error or condition, a restart, an
+ * exit or an interrupt. These fields of the execution state are saved, cleared
+ * and put back together (cleanup.c). */
 typedef struct {
-  /* Where it runs: in native code its stub's stack pointer, on the VM the
-   * number of frames under it. Unwinding past that drops the save. */
-  uintptr_t place;
   oti_error_record error;
   ot_value condition, transfer[2];
   int status;
   bool raised, signaled, restart, exiting, interrupted;
+} oti_pending;
+
+/* What was pending while a cleanup runs. place is where it runs: in native
+ * code its stub's stack pointer, on the VM the number of frames under it.
+ * Unwinding past that drops the save. */
+typedef struct {
+  uintptr_t place;
+  oti_pending pending;
 } oti_unwind_save;
 
 typedef struct oti_segment oti_segment;
@@ -1090,6 +1097,21 @@ ot_value oti_decode_error(ot_state* rt, size_t position);
 bool oti_install_restarts(ot_state* rt, size_t first, size_t count, size_t target);
 void oti_restore_restarts(ot_state* rt, size_t scopes);
 bool oti_resume_restart(ot_state* rt, size_t stop_frames);
+/* Nothing is pending any more. Frees the recorded error. */
+void oti_clear_pending(ot_state* rt);
+/* Move what is pending into p, leaving nothing, and put it back over
+ * whatever is pending by then. A p outside the execution state needs its
+ * values rooted: oti_root_pending does that, until roots[0] is popped. */
+void oti_take_pending(ot_state* rt, oti_pending* p);
+void oti_restore_pending(ot_state* rt, const oti_pending* p);
+void oti_root_pending(ot_state* rt, oti_pending* p, oti_roots roots[2]);
+/* The dynamic state now, for a try, restart scope or cleanup to return to,
+ * and going back to it: all but the frames, which each engine handles. */
+oti_try_frame oti_mark(ot_state* rt, size_t target, size_t slot);
+void oti_return_to(ot_state* rt, const oti_try_frame* mark);
+/* The scope of the restart being transferred to, or NULL with an error when
+ * it is no longer active. */
+const oti_restart_scope* oti_restart_target(ot_state* rt);
 bool oti_install_cleanup(ot_state* rt, bool outcome);
 /* Start the innermost cleanup while unwinding: save what is in flight and put
  * the state back as it was when the cleanup was made, which is left in

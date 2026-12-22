@@ -1112,10 +1112,8 @@ static oti_go finish(ot_state* rt, ot_value result) {
 again:
   if (me->interruptions) {
     oti_interruption* saved = me->interruptions;
-    bool interrupted = rt->interrupted, signaled = rt->signaled, raised = rt->raised;
-    ot_value condition = rt->condition_values[0];
-    oti_error_record error = rt->error;
-    memset(&rt->error, 0, sizeof(rt->error));
+    oti_pending pending;
+    oti_take_pending(rt, &pending);
     oti_exec_free(rt, &rt->exec);
     rt->exec = saved->exec;
     me->resume = saved->resume;
@@ -1128,18 +1126,13 @@ again:
     free(saved);
     __atomic_store_n(&rt->poll_limit, UINTPTR_MAX, __ATOMIC_RELAXED);
     if (!result) {
-      oti_clear_error(rt);
-      rt->error = error;
-      rt->interrupted = interrupted;
-      rt->signaled = signaled;
-      rt->raised = raised;
-      rt->condition_values[0] = condition;
+      oti_restore_pending(rt, &pending);
       oti_ports_abandon(rt, me->object);
       if (me->resume == R_BEGIN) goto again;
       rt->native.args_live = 0;
       return GO_RAISE;
     }
-    oti_release_error(&error);
+    oti_release_error(&pending.error);
     return GO_ENTER;
   }
   rt->frame_count = 0;
@@ -1194,16 +1187,12 @@ static void run_exit_hook(ot_state* rt, oti_thread* me) {
   oti_threads* ts = rt->threads;
   if (ts->exit_hook == OT_NIL || as_thread(me->object)->data == OT_NIL) return;
   bool exiting = rt->exit_pending;
-  rt->exit_pending = false;
   /* What ended the thread is recorded in its object; the exec goes next. */
-  oti_clear_error(rt);
-  rt->interrupted = rt->signaled = rt->raised = false;
-  rt->condition_values[0] = OT_NIL;
+  oti_clear_pending(rt);
   rt->atomic = 0;
   ot_value args = oti_cons(rt, me->object, OT_EMPTY);
   if (args) oti_call_list(rt, rt->threads->exit_hook, args);
-  oti_clear_error(rt);
-  rt->interrupted = rt->signaled = rt->raised = false;
+  oti_clear_pending(rt);
   rt->exit_pending = exiting;
 }
 

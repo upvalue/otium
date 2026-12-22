@@ -1313,17 +1313,10 @@ bool ot_flush_ports(ot_state* rt) {
   if (!oti_host_entry(rt)) return false;
   if (rt->frame_count || rt->evaluating || rt->compiling || rt->eval_depth)
     return oti_error(rt, "port flushing requires an idle runtime");
-  ot_value saved[] = {rt->condition_values[0], rt->restart_transfer[0], rt->restart_transfer[1]};
-  oti_roots state_root;
-  oti_roots_push(&rt->heap, &state_root, saved, 3);
-  oti_error_record error;
-  oti_roots error_roots;
-  oti_take_error(rt, &error, &error_roots);
-  bool raised = rt->raised, signaled = rt->signaled, restart = rt->restart_pending;
-  bool exiting = rt->exit_pending, interrupted = rt->interrupted;
-  int status = rt->exit_status;
-  rt->raised = rt->signaled = rt->restart_pending = rt->exit_pending = rt->interrupted = false;
-  rt->condition_values[0] = rt->restart_transfer[0] = rt->restart_transfer[1] = OT_NIL;
+  oti_pending pending;
+  oti_roots pending_roots[2];
+  oti_take_pending(rt, &pending);
+  oti_root_pending(rt, &pending, pending_roots);
   size_t count = rt->open_port_count;
   ot_value* ports = count ? malloc(count * sizeof(ot_value)) : NULL;
   bool ok = !count || ports;
@@ -1343,18 +1336,9 @@ bool ot_flush_ports(ot_state* rt) {
     oti_roots_pop(&rt->heap, &roots);
   }
   free(ports);
-  if (ok) {
-    oti_restore_error(rt, &error, &error_roots);
-    rt->raised = raised;
-    rt->signaled = signaled;
-    rt->restart_pending = restart;
-    rt->exit_pending = exiting;
-    rt->exit_status = status;
-    rt->interrupted = interrupted;
-    rt->condition_values[0] = saved[0];
-    rt->restart_transfer[0] = saved[1];
-    rt->restart_transfer[1] = saved[2];
-  } else oti_drop_error(rt, &error, &error_roots);
-  oti_roots_pop(&rt->heap, &state_root);
+  oti_roots_pop(&rt->heap, &pending_roots[1]);
+  oti_roots_pop(&rt->heap, &pending_roots[0]);
+  if (ok) oti_restore_pending(rt, &pending);
+  else oti_release_error(&pending.error);
   return ok;
 }

@@ -325,11 +325,8 @@ static ot_value hook_value(const ot_state* rt, uint32_t global) {
 
 static bool interrupt_now(ot_state* rt) {
   *rt->interrupt_flag = 0;
+  oti_clear_pending(rt);
   rt->interrupted = true;
-  rt->exit_pending = rt->restart_pending = rt->raised = false;
-  rt->condition_values[0] = OT_NIL;
-  rt->restart_transfer[0] = rt->restart_transfer[1] = OT_NIL;
-  oti_clear_error(rt);
   oti_error(rt, "interrupted");
   return false;
 }
@@ -394,11 +391,11 @@ void oti_visit_exec(ot_state* rt, oti_exec* x, oti_root_visitor visit, void* con
   visit(context, &x->pending_output);
   for (size_t i = 0; i < 4; i++) visit(context, &x->error.slots[i]);
   for (size_t i = 0; i < x->unwind_count; i++) {
-    oti_unwind_save* u = &x->unwinds[i];
-    for (size_t j = 0; j < 4; j++) visit(context, &u->error.slots[j]);
-    visit(context, &u->condition);
-    visit(context, &u->transfer[0]);
-    visit(context, &u->transfer[1]);
+    oti_pending* p = &x->unwinds[i].pending;
+    for (size_t j = 0; j < 4; j++) visit(context, &p->error.slots[j]);
+    visit(context, &p->condition);
+    visit(context, &p->transfer[0]);
+    visit(context, &p->transfer[1]);
   }
 #ifdef OTIUM_NATIVE
   if (rt->native_mode) oti_native_visit_exec(rt, x, visit, context);
@@ -889,7 +886,7 @@ void oti_exec_free(ot_state* rt, oti_exec* x) {
   free(x->params);
   free(x->tries);
   free(x->native.args);
-  for (size_t i = 0; i < x->unwind_count; i++) oti_release_error(&x->unwinds[i].error);
+  for (size_t i = 0; i < x->unwind_count; i++) oti_release_error(&x->unwinds[i].pending.error);
   free(x->unwinds);
   oti_release_error(&x->error);
 }
@@ -933,6 +930,14 @@ void ot_destroy(ot_state* rt) {
   free(rt->global_slots);
   oti_heap_destroy(&rt->heap);
   free_state(rt);
+}
+
+/* Start over with no dynamic state, as a call from the host does. */
+static void reset_execution(ot_state* rt) {
+  oti_clear_pending(rt);
+  rt->try_count = 0;
+  oti_restore_cleanups(rt, 0);
+  oti_return_to(rt, &(oti_try_frame){0});
 }
 
 static bool evaluate_top(ot_state* rt, const oti_ast* form, ot_value* result);
@@ -1418,21 +1423,7 @@ bool ot_eval(ot_state* rt, const char* source, size_t length, ot_value* result) 
   bool nested = rt->frame_count || rt->compiling || rt->evaluating || rt->eval_depth;
   size_t base = nested ? rt->sp : 0, frames = rt->frame_count, tries = rt->try_count;
   size_t restarts = nested ? rt->restart_scope_count : 0, cleanups = nested ? rt->cleanup_count : 0;
-  if (!nested) {
-    rt->interrupted = false;
-    rt->exit_pending = false;
-    oti_clear_error(rt);
-    rt->raised = false;
-    rt->condition_values[0] = OT_NIL;
-    rt->try_count = 0;
-    oti_restore_cleanups(rt, 0);
-    oti_restore_restarts(rt, 0);
-    rt->restart_pending = false;
-    rt->restart_transfer[0] = rt->restart_transfer[1] = OT_NIL;
-    oti_restore_params(rt, 0);
-    oti_restore_handlers(rt, 0, 0);
-    rt->signaled = false;
-  }
+  if (!nested) reset_execution(rt);
   rt->sp = base;
   if (!ot_poll_interrupt(rt)) return false;
   oti_reader reader;
@@ -1468,20 +1459,8 @@ const char* ot_error(const ot_state* rt) { return rt->error.set ? rt->error.mess
 
 bool ot_call(ot_state* rt, const char* name, const ot_value* args, size_t count, ot_value* result) {
   if (!oti_host_entry(rt)) return false;
-  rt->interrupted = false;
-  rt->exit_pending = false;
-  oti_clear_error(rt);
-  rt->raised = false;
-  rt->condition_values[0] = OT_NIL;
-  rt->try_count = 0;
-  oti_restore_cleanups(rt, 0);
-  oti_restore_restarts(rt, 0);
-  rt->restart_pending = false;
-  rt->restart_transfer[0] = rt->restart_transfer[1] = OT_NIL;
-  oti_restore_params(rt, 0);
-  oti_restore_handlers(rt, 0, 0);
-  rt->signaled = false;
-  rt->sp = rt->frame_count = 0;
+  reset_execution(rt);
+  rt->frame_count = 0;
   if (!ot_poll_interrupt(rt)) return false;
   uint32_t index = resolve_global(rt, name, strlen(name), false);
   if (index == UINT32_MAX || oti_unbound(oti_global_value(rt, index)))
@@ -1492,14 +1471,12 @@ bool ot_call(ot_state* rt, const char* name, const ot_value* args, size_t count,
   if (count) memcpy(rt->stack + 1, args, count * sizeof(ot_value));
   rt->sp = count + 1;
   if (!oti_invoke(rt, count, result)) {
+    /* What was pending stays, for the host to look at. */
     oti_restore_cleanups(rt, 0);
-    oti_restore_restarts(rt, 0);
-    rt->restart_pending = false;
+    oti_return_to(rt, &(oti_try_frame){0});
+    rt->restart_pending = rt->signaled = false;
     rt->restart_transfer[0] = rt->restart_transfer[1] = OT_NIL;
-    oti_restore_params(rt, 0);
-    oti_restore_handlers(rt, 0, 0);
-    rt->signaled = false;
-    rt->sp = rt->frame_count = 0;
+    rt->frame_count = 0;
     return false;
   }
   return true;

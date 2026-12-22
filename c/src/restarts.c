@@ -29,11 +29,10 @@ bool oti_install_restarts(ot_state* rt, size_t first, size_t count, size_t targe
     /* Restarts made so far are roots while the rest are allocated. */
     rt->restart_count = old + i + 1;
   }
-  oti_restart_scope scope = {{rt->frame_count, first, target, rt->param_count, rt->handler_count,
-                              rt->handler_top, rt->restart_scope_count, rt->cleanup_count, 0},
-                             old,
-                             count,
-                             rt->try_count};
+  oti_restart_scope scope = {oti_mark(rt, target, 0), old, count, rt->try_count};
+  scope.state.sp = first;
+  /* A transfer goes back inside the scope, whose end then drops it. */
+  scope.state.restarts++;
   rt->restart_scopes[rt->restart_scope_count++] = scope;
   rt->restart_count = old + count;
   return true;
@@ -111,41 +110,41 @@ const oti_builtin_def oti_restart_builtins[] = {
     {"invoke-restart", 1, ANY, restart_invoke}, {0},
 };
 
-bool oti_resume_restart(ot_state* rt, size_t stop_frames) {
-  size_t index = rt->restart_count;
+const oti_restart_scope* oti_restart_target(ot_state* rt) {
+  size_t index = rt->restart_count, scope = rt->restart_scope_count;
   while (index && rt->restarts[index - 1] != rt->restart_transfer[0]) index--;
   if (!index) {
     rt->restart_pending = false;
-    return oti_error(rt, "restart is no longer active");
+    oti_error(rt, "restart is no longer active");
+    return NULL;
   }
-  size_t scope_index = rt->restart_scope_count;
-  while (scope_index && rt->restart_scopes[scope_index - 1].first >= index) scope_index--;
-  oti_restart_scope scope = rt->restart_scopes[scope_index - 1];
+  while (scope && rt->restart_scopes[scope - 1].first >= index) scope--;
+  return &rt->restart_scopes[scope - 1];
+}
+
+bool oti_resume_restart(ot_state* rt, size_t stop_frames) {
+  const oti_restart_scope* target = oti_restart_target(rt);
+  if (!target) return false;
+  oti_restart_scope scope = *target;
   if (rt->cleanup_count > scope.state.cleanups) {
     if (rt->cleanup_states[rt->cleanup_count - 1].state.frames <= stop_frames) return false;
     oti_vm_cleanup(rt);
     return true;
   }
   if (scope.state.frames <= stop_frames) return false;
-  oti_restore_restarts(rt, scope_index);
   oti_vm_unwound(rt, scope.state.frames);
   rt->try_count = scope.tries;
-  oti_restore_params(rt, scope.state.params);
-  oti_restore_handlers(rt, scope.state.handlers, scope.state.handler_top);
-  rt->sp = scope.state.sp;
+  oti_return_to(rt, &scope.state);
   oti_frame* frame = &rt->frames[rt->frame_count - 1];
   frame->pc = frame->fn->code + scope.state.target;
-  rt->restart_pending = false;
-  oti_clear_error(rt);
-  rt->raised = rt->signaled = false;
-  rt->condition_values[0] = OT_NIL;
+  /* Call the restart's handler with the arguments, by apply. */
   size_t base = rt->sp;
   if (!oti_stack(rt, base + 3)) return true;
   rt->stack[base] = ((ot_value)B_APPLY << 8) | TAG_BUILTIN;
   rt->stack[base + 1] = oti_as_restart(rt->restart_transfer[0])->handler;
   rt->stack[base + 2] = rt->restart_transfer[1];
   rt->sp = base + 3;
-  rt->restart_transfer[0] = rt->restart_transfer[1] = OT_NIL;
+  oti_clear_pending(rt);
   oti_apply(rt, base, 2, false);
   return true;
 }

@@ -10,8 +10,7 @@ Runs the target benchmarks (R7RS and PLB ports), the boot build time (the
 native compiler compiling the standard boot file), the time to load some
 larger modules from source, and code size under each,
 then prints per-benchmark median ratios (b / a) and the geometric mean.
-Pass --a all --b all for an A/A run, which measures noise. See
-scratch/optimizer-design.md, section 8.
+Pass --a all --b all for an A/A run, which measures noise.
 """
 import argparse
 import csv

@@ -6,8 +6,7 @@
 ;; capture and assign, named lets and while, try around core functions given
 ;; bad arguments, and core higher-order functions called with fns. Each
 ;; prints its results, so running it on the VM and natively must print the
-;; same. tools/fuzz-compiler runs many seeds. See
-;; scratch/optimizer-design.md, section 9.7.
+;; same. tools/fuzz-compiler runs many seeds.
 
 ;; --- Random numbers ------------------------------------------------------------
 

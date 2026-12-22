@@ -27,8 +27,7 @@ No jokes in the code. Keep each example short.
 
 ## Sources
 
-`specs/records.md`, `specs/classes.md` (describe what is implemented, not what
-is deferred), `examples/hand/animals-multimethods.ot`, `tests/records/`,
+`lib/otium/expander.ot`, `lib/otium/core.ot`, `examples/hand/animals-multimethods.ot`, `tests/records/`,
 `tests/classes/`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the

@@ -9,7 +9,7 @@ prompt: |
 
 ## Sources
 
-`specs/language.md` sections 1 and 2.6, `tests/reader/`.
+`c/src/reader.c`, `tests/reader/`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the
 tests; don't cite tests in the doc.

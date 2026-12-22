@@ -397,7 +397,7 @@
             :message "suppression needs a reason after the rule list"
             :explanation "Every `lint: allow(rule ...)` and `lint: allow-file(rule ...)` directive must say why, after the closing parenthesis, so readers can judge whether it still applies."
             :example ";; lint: allow(if-chain)"
-            :fixed ";; lint: allow(if-chain) mirrors the table in specs/io.md"}
+            :fixed ";; lint: allow(if-chain) mirrors the table above it"}
    "L0903" {:title "suppression names an unknown rule"
             :name "unknown-rule"
             :group :correctness

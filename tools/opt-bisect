@@ -5,7 +5,7 @@ Runs COMMAND with OTIUM_OPT_FUEL=n, which allows only the first n rewrites
 in each process, and binary searches for the smallest n at which it fails
 (exits non-zero). Prints the rewrite the compiler reports as the nth: pass,
 rule or transform, and source offset. COMMAND must pass with no rewrites
-and fail with all of them. See scratch/optimizer-design.md, section 9.6.
+and fail with all of them.
 """
 import os
 import subprocess

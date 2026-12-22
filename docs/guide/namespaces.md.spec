@@ -9,7 +9,7 @@ prompt: |
 
 ## Sources
 
-`specs/language.md` section 7, `tests/modules/`, `tests/library/modules.ot`.
+`c/src/modules.c`, `tests/modules/`, `tests/library/modules.ot`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the
 tests; don't cite tests in the doc.

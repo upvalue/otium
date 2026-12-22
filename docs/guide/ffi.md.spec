@@ -8,7 +8,7 @@ prompt: |
 
 ## Sources
 
-`specs/ffi.md`, `lib/otium/ffi.ot`, `tests/ffi/`.
+`lib/otium/ffi.ot`, `tests/ffi/`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the
 tests; don't cite tests in the doc.

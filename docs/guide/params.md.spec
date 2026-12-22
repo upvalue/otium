@@ -9,7 +9,7 @@ prompt: |
 
 ## Sources
 
-`specs/language.md` section 9.
+`lib/otium/core.ot`, `c/src/params.c`, `tests/expander/`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the
 tests; don't cite tests in the doc.

@@ -11,7 +11,7 @@ prompt: |
 
 ## Sources
 
-`specs/language.md` sections 3.3–3.5, `lib/otium/core.ot`, `lib/otium/extra.ot`.
+`lib/otium/expander.ot`, `lib/otium/core.ot`, `lib/otium/extra.ot`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the
 tests; don't cite tests in the doc.

@@ -5,7 +5,7 @@ Seeds FIRST to FIRST+N-1 (default 100 from 1) go through
 tests/compiler/generate.ot. Each program must give the same exit status,
 stdout and stderr on the VM (the reference, which has no optimizer) and as
 native code with the optimizer. Stops at the first seed that differs and
-prints how to reproduce it. See scratch/optimizer-design.md, section 9.7.
+prints how to reproduce it.
 """
 import os
 import subprocess

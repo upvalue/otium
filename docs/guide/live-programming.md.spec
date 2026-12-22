@@ -10,7 +10,7 @@ prompt: |
 
 ## Sources
 
-AGENT-LANG.md "Namespaces and live code", `specs/dev-server.md`, `lib/otium/dev.ot`, `.agents/skills/otium-dev/SKILL.md`, `examples/reload.ot`, `tests/dev/`.
+AGENT-LANG.md "Namespaces and live code", `lib/otium/dev.ot`, `.agents/skills/otium-dev/SKILL.md`, `examples/reload.ot`, `tests/dev/`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the
 tests; don't cite tests in the doc.

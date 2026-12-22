@@ -10,7 +10,7 @@ prompt: |
 
 ## Sources
 
-`specs/language.md` sections 2.3, 2.7, 10.3–10.5, `tests/library/sequences.ot`.
+`lib/otium/core.ot`, `c/src/tables.c`, `tests/library/sequences.ot`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the
 tests; don't cite tests in the doc.

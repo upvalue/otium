@@ -8,7 +8,7 @@ prompt: |
 
 ## Sources
 
-`specs/language.md` sections 10.6–10.7, `lib/otium/format.ot`, `tests/library/chars.ot`, `tests/format/`.
+`lib/otium/core.ot`, `lib/otium/format.ot`, `tests/library/chars.ot`, `tests/format/`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the
 tests; don't cite tests in the doc.

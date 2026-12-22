@@ -8,7 +8,7 @@ prompt: |
 
 ## Sources
 
-`specs/io.md` (the "At a glance" and "Ports" sections), `lib/otium/resource.ot`,
+`lib/otium/core.ot`, `lib/otium/resource.ot`,
 `lib/otium/json.ot`, `tests/library/ports.ot`, `tests/library/read-file.ot`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the

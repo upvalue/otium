@@ -9,7 +9,7 @@ prompt: |
 
 ## Sources
 
-`specs/ui.md` (describe what is implemented, not open questions), `lib/otium/ui.ot`, `lib/otium/ui/`, `examples/ui/`, `examples/hand/intro-ui.ot`, `tests/ui/`.
+`lib/otium/ui.ot`, `lib/otium/ui/`, `examples/ui/`, `examples/hand/intro-ui.ot`, `tests/ui/`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the
 tests; don't cite tests in the doc.

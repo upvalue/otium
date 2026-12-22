@@ -10,7 +10,7 @@ prompt: |
 
 ## Sources
 
-`specs/language.md` section 6, `lib/otium/expander.ot`, `tests/syntax-quote/`, `tests/expander/`.
+`lib/otium/expander.ot`, `tests/syntax-quote/`, `tests/expander/`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the
 tests; don't cite tests in the doc.

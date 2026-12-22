@@ -105,7 +105,7 @@ Prefer expressing features in Otium over adding runtime escape hatches.
   `extra/->`, `extra/->>`, `extra/partial`, `extra/comp`, and `extra/group-by`.
 - Run a file with `./otium path/to/program.ot`; add `-L directory`
   for module paths. Check `(describe 'name)`, the [shared prelude](lib/otium/core.ot),
-  and the [language guide](docs/language-guide.md) before assuming a familiar Scheme
+  and the [language guide](docs/index.md) before assuming a familiar Scheme
   or Clojure API exists or has the same contract.
 
 ## Diagnostics and lint

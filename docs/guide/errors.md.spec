@@ -10,7 +10,7 @@ prompt: |
 
 ## Sources
 
-`specs/language.md` section 8, `tests/conditions/`.
+`lib/otium/core.ot`, `tests/conditions/`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the
 tests; don't cite tests in the doc.

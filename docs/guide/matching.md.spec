@@ -8,7 +8,7 @@ prompt: |
 
 ## Sources
 
-`specs/match.md`, `tests/match/`.
+`lib/otium/core.ot` (the pattern matching section), `tests/match/`.
 
 Read AGENT-LANG.md first. Check every example against the sources and the
 tests; don't cite tests in the doc.

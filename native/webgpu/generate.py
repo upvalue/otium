@@ -33,8 +33,8 @@ SCALARS = {
 SIZES = {'u8': 1, 'u16': 2, 'u32': 4, 'i32': 4, 'u64': 8, 'i64': 8, 'float': 4, 'double': 8,
          'bool': 1, 'size-t': 8, 'pointer': 8, 'callback-pointer': 8}
 OT_INT_MAX = 2**62 - 1
-# Calls that return quickly and never call back. The flag is advisory; see
-# specs/ffi.md.
+# Calls that return quickly and never call back. The flag is
+# advisory.
 QUICK = re.compile(r'(AddRef|Release|Set[A-Z]\w*|Draw\w*|Dispatch\w*|Get\w*|Has\w*|'
                    r'Insert\w*|Push\w*|Pop\w*|End|Begin\w*Query)$')
 

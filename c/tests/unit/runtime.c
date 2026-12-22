@@ -142,7 +142,7 @@ TEST(collection_keeps_live_values) {
   check_int(rt,
             "(def (maker x) (fn () (car x)))"
             "(let ((keep (maker (cons 42 nil))))"
-            " (let loop ((i 100000) (p (cons 0 nil)))"
+            " (let loop ((i 200000) (p (cons 0 nil)))"
             "  (if (= i 0) (+ (keep) (car p))"
             "      (loop (- i 1) (cons 1 nil)))))",
             43);

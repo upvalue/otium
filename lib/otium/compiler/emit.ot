@@ -394,7 +394,7 @@
     ;; stub for everything else.
     (when (eq? kind :closure)
       (mov! e [:reg scratch] (location fc callee))
-      (mov! e [:slot (fc-target fc)] [:mem scratch 16]))
+      (mov! e [:slot (fc-target fc)] [:mem scratch 8]))
     (when (eq? kind :value)
       (let ((other (fresh-label! e))
             (target [:slot (fc-target fc)]))
@@ -403,10 +403,10 @@
         (op! e ns-op2u (get op-codes :and) 1 [:reg scratch] [:imm 7])
         (op! e ns-jcond (get conditions :nonzero) other)
         (mov! e [:slot (fc-swap fc)] [:reg scratch])
-        (op! e ns-mov 1 [:reg scratch] [:mem scratch 12])
+        (op! e ns-mov 1 [:reg scratch] [:mem scratch 1])
         (op! e ns-cmpj (get conditions :ne) [:reg scratch] [:imm kind-closure] other)
         (mov! e [:reg scratch] [:slot (fc-swap fc)])
-        (mov! e target [:mem scratch 16])
+        (mov! e target [:mem scratch 8])
         (label-op! e other)))
     ;; Arguments past the fifth go to native.args, which install makes big
     ;; enough for the unit's largest call.

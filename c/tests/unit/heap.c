@@ -34,7 +34,7 @@ TEST(collection_keeps_roots_and_exhaustion_recovers) {
   }
   CHECK(h.collections > 1000);
   CHECK(!oti_heap_alloc(&h, 1, 0, SIZE_MAX));
-  live[2] = oti_heap_alloc(&h, 4, 0, 3900);
+  live[2] = oti_heap_alloc(&h, 4, 0, 3908);
   CHECK(live[2]);
   CHECK(!oti_heap_alloc(&h, 4, 0, 128));
   live[2] = OT_NIL;
@@ -78,27 +78,29 @@ TEST(holes_are_reused) {
   oti_heap h;
   CHECK(oti_heap_init(&h, 4 << 20));
 
-  enum { KEPT = 2000 };
+  /* Survivors have to be a few lines apart to leave holes. */
+  enum { KEPT = 2000, SPACING = 16 };
 
   static ot_value kept[KEPT];
   oti_roots roots;
   for (size_t i = 0; i < KEPT; i++) kept[i] = OT_NIL;
   oti_roots_push(&h, &roots, kept, KEPT);
-  for (size_t i = 0; i < KEPT * 10; i++) {
+  for (size_t i = 0; i < KEPT * SPACING; i++) {
     ot_value v = oti_heap_alloc(&h, 1, 2, 0);
     CHECK(v);
     object_fields(v)[0] = ot_int((intptr_t)i);
-    if (i % 10 == 0) kept[i / 10] = v;
+    if (i % SPACING == 0) kept[i / SPACING] = v;
   }
   oti_heap_collect(&h);
   size_t blocks = h.blocks_used;
   CHECK(h.recyclable.count > 0);
   for (int round = 0; round < 20; round++) {
-    for (size_t i = 0; i < KEPT * 8; i++) CHECK(oti_heap_alloc(&h, 1, 2, 0));
+    for (size_t i = 0; i < KEPT * (SPACING - 2); i++) CHECK(oti_heap_alloc(&h, 1, 2, 0));
     oti_heap_collect(&h);
   }
   CHECK(h.blocks_used <= blocks + 1);
-  for (size_t i = 0; i < KEPT; i++) CHECK(ot_to_int(object_fields(kept[i])[0]) == (intptr_t)i * 10);
+  for (size_t i = 0; i < KEPT; i++)
+    CHECK(ot_to_int(object_fields(kept[i])[0]) == (intptr_t)i * SPACING);
   oti_roots_pop(&h, &roots);
   oti_heap_destroy(&h);
 }

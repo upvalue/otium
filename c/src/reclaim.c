@@ -69,7 +69,7 @@ static bool mark_function(oti_reclaim_mark* m, uint32_t id) {
   return enqueue(m, id, true);
 }
 
-static bool reached(ot_value value) { return (object_gc(value) & OTI_GC_RECLAIM) != 0; }
+static bool reached(ot_value value) { return (object_info(value) & OTI_RECLAIM) != 0; }
 
 static bool mark_value(oti_reclaim_mark* m, ot_value value) {
   if (!value_is_ptr(value)) return true;
@@ -78,7 +78,7 @@ static bool mark_value(oti_reclaim_mark* m, ot_value value) {
   if (!oti_heap_contains(&m->rt->heap, value)) return oti_error(m->rt, "invalid live object");
 #endif
   if (reached(value)) return true;
-  ((oti_object_header*)value)->gc |= OTI_GC_RECLAIM;
+  ((oti_object_header*)value)->info |= OTI_RECLAIM;
   return enqueue(m, value, false);
 }
 

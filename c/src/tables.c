@@ -79,7 +79,7 @@ static inline size_t home(uint32_t hash, uint32_t capacity) {
 }
 
 /* Text is immutable, so a digest of it is worked out once and kept in its
- * header, where there are 23 bits for it. */
+ * header, where there are 22 bits for it. */
 static uint32_t text_digest(ot_value key) {
   uint32_t h = object_text_hash(key);
   if (!h) {
@@ -87,11 +87,11 @@ static uint32_t text_digest(ot_value key) {
     const unsigned char* text = oti_bytes_data(key);
     uint64_t x = 0xcbf29ce484222325u ^ object_kind(key);
     for (size_t i = 0; i < length; i++) x = (x ^ text[i]) * 0x100000001b3u;
-    h = mix(x) >> 9;
+    h = mix(x) >> 10;
     if (!h) h = 1;
     object_set_text_hash(key, h);
   }
-  /* Spread the 23 bits over an index of any size. */
+  /* Spread the 22 bits over an index of any size. */
   return h * 0x9e3779b1u;
 }
 

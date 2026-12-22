@@ -194,82 +194,119 @@ ot_value oti_heap_alloc(oti_heap* h, uint32_t kind, uint32_t fields, size_t byte
 void oti_heap_fill(oti_heap* h);
 
 /* Inline field access for runtime object operations. */
-/* The same 16 bytes on every word size. Native code writes size and gc as one
- * 64-bit store, so allocation leaves gc zero. */
+/* Eight bytes on every word size, low bits first:
+ *
+ *   info    1 set, 2 mark, 1 pinned, 1 reclaim, 1 large, 1 frozen, 1 unused,
+ *           8 kind, 10 size in 8-byte units, 6 unused
+ *   fields  10 traced fields, 22 identity or text hash
+ *
+ * An object that has moved holds its new address instead, whose low bit is
+ * clear. Large objects don't fit the size and field counts, so theirs are in
+ * the oti_large ahead of them. Native code writes the header as one 64-bit
+ * store (see allocate-inline in lower.ot). */
 typedef struct {
-  uint32_t size;
-  uint32_t gc;
-  uint32_t fields, kind;
+  uint32_t info, fields;
 } oti_object_header;
 
-/* Bits of the gc word. The low two hold the mark, zero for an object
- * allocated since the last collection. Forwarded objects hold their new
- * address over fields and kind. Reclaim marks what oti_reclaim reached; the
- * collection that follows clears it on every object it keeps. */
-#define OTI_GC_EPOCH 3u
-#define OTI_GC_PINNED 4u /* stays where it is; large objects never move anyway */
-#define OTI_GC_FORWARDED 8u
-#define OTI_GC_RECLAIM 16u
+/* The mark is zero for an object allocated since the last collection. Reclaim
+ * marks what oti_reclaim reached; the collection that follows clears it on
+ * every object it keeps. */
+#define OTI_HEADER 1u
+#define OTI_MARK_SHIFT 1
+#define OTI_MARK_MASK (3u << OTI_MARK_SHIFT)
+#define OTI_PINNED 8u /* stays where it is; large objects never move anyway */
+#define OTI_RECLAIM 16u
+#define OTI_IS_LARGE 32u
+#define OTI_FROZEN 64u
+#define OTI_KIND_SHIFT 8
+#define OTI_SIZE_SHIFT 16
+#define OTI_COUNT_MASK 1023u
+#define OTI_HASH_SHIFT 10
+#define OTI_HASH_MASK 0x3fffffu
+
+_Static_assert(OTI_LARGE_MIN / 8 <= OTI_COUNT_MASK + 1, "small sizes fit the header");
+_Static_assert(OTI_LARGE_MIN / sizeof(ot_value) <= OTI_COUNT_MASK + 1,
+               "small field counts fit the header");
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "a forwarding address starts the header");
+
+/* Large objects follow this link, malloc'd one at a time. */
+struct oti_large {
+  oti_large *previous, *next;
+  size_t size, fields;
+};
 
 /* Closures keep their code, a word the collector skips, ahead of their
  * captured values. internal.h checks that K_CLOSURE has this number. */
 #define OTI_CODE_PREFIX_KIND 3
 
+/* The header of a new object smaller than OTI_LARGE_MIN. */
 static inline oti_object_header object_new_header(uint32_t kind, uint32_t fields, size_t size) {
-  return (oti_object_header){.size = (uint32_t)size, .fields = fields, .kind = kind & 255};
+  return (oti_object_header){
+      OTI_HEADER | (kind & 255) << OTI_KIND_SHIFT | (uint32_t)(size / 8) << OTI_SIZE_SHIFT, fields};
+}
+
+static inline uint32_t object_info(ot_value object) { return ((oti_object_header*)object)->info; }
+
+static inline const oti_large* object_large(ot_value object) {
+  return (const oti_large*)object - 1;
 }
 
 /* The object's bytes, header included, and how many traced fields it has. */
-static inline size_t object_size(ot_value object) { return ((oti_object_header*)object)->size; }
-
-static inline uint32_t object_field_count(ot_value object) {
-  return ((oti_object_header*)object)->fields;
+static inline size_t object_size(ot_value object) {
+  uint32_t info = object_info(object);
+  if (__builtin_expect(info & OTI_IS_LARGE, 0)) return object_large(object)->size;
+  return (size_t)(info >> OTI_SIZE_SHIFT & OTI_COUNT_MASK) * 8;
 }
 
-static inline uint32_t object_gc(ot_value object) { return ((oti_object_header*)object)->gc; }
+static inline uint32_t object_field_count(ot_value object) {
+  if (__builtin_expect(object_info(object) & OTI_IS_LARGE, 0))
+    return (uint32_t)object_large(object)->fields;
+  return ((oti_object_header*)object)->fields & OTI_COUNT_MASK;
+}
+
+static inline uint32_t object_kind(ot_value object) {
+  return object_info(object) >> OTI_KIND_SHIFT & 255;
+}
 
 static inline ot_value* object_fields(ot_value object) {
   oti_object_header* o = (oti_object_header*)object;
-  return (ot_value*)(o + 1) + ((o->kind & 255) == OTI_CODE_PREFIX_KIND);
+  return (ot_value*)(o + 1) + (object_kind(object) == OTI_CODE_PREFIX_KIND);
 }
 
 static inline void* object_bytes(ot_value object) {
   return object_fields(object) + object_field_count(object);
 }
 
-static inline uint32_t object_kind(ot_value object) {
-  return ((oti_object_header*)object)->kind & 255;
+static inline uint32_t object_hash_bits(ot_value object) {
+  return ((oti_object_header*)object)->fields >> OTI_HASH_SHIFT;
 }
 
 /* Objects get an identity the first time it's asked for, taken from their
  * address then. It's kept in the header, so it survives being moved. */
 static inline uint32_t object_identity(ot_value object) {
-  oti_object_header* o = (oti_object_header*)object;
-  uint32_t identity = (o->kind >> 8) & 0x7fffff;
+  uint32_t identity = object_hash_bits(object);
   if (!identity) {
-    identity = (uint32_t)(object >> 3) & 0x7fffff;
+    identity = (uint32_t)(object >> 3) & OTI_HASH_MASK;
     if (!identity) identity = 1;
-    o->kind |= identity << 8;
+    ((oti_object_header*)object)->fields |= identity << OTI_HASH_SHIFT;
   }
   return identity;
 }
 
 /* Immutable text has no use for an identity, so tables keep a hash of its
  * bytes in the same bits. Zero until one is stored. */
-static inline uint32_t object_text_hash(ot_value object) {
-  return (((oti_object_header*)object)->kind >> 8) & 0x7fffff;
-}
+static inline uint32_t object_text_hash(ot_value object) { return object_hash_bits(object); }
 
 static inline void object_set_text_hash(ot_value object, uint32_t hash) {
-  ((oti_object_header*)object)->kind |= (hash & 0x7fffff) << 8;
+  ((oti_object_header*)object)->fields |= (hash & OTI_HASH_MASK) << OTI_HASH_SHIFT;
 }
 
 static inline bool object_frozen(ot_value object) {
-  return (((oti_object_header*)object)->kind & 0x80000000u) != 0;
+  return (object_info(object) & OTI_FROZEN) != 0;
 }
 
 static inline void object_freeze(ot_value object) {
-  ((oti_object_header*)object)->kind |= 0x80000000u;
+  ((oti_object_header*)object)->info |= OTI_FROZEN;
 }
 
 #endif

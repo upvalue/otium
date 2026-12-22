@@ -113,20 +113,22 @@ Includes runtime builtins, special forms, and the Otium prelude."
 
 (defmacro declare (& specs)
   "(declare (type name ...) ...)\nAt the start of a def, fn or let body, check that each name holds a value of type, once, there; the compiler may rely on it after. Types are fixnum, float, number, pair, list, boolean, symbol, keyword, string, char, array, table, procedure, record and sequence. (declare inline) is accepted and does nothing yet."
-  (let loop ((specs specs) (checks '()))
-    (cond ((null? specs) (cons 'begin (reverse (cons nil checks))))
-          ((eq? (car specs) 'inline) (loop (cdr specs) checks))
-          ((not (and (pair? (car specs)) (symbol? (car (car specs)))))
-           (error "declare: expected (type name ...)" (car specs)))
-          ((not (get declared-types (car (car specs))))
-           (error "declare: unknown type" (car (car specs))))
-          (else
-           (let names ((more (cdr (car specs))) (checks checks))
-             (cond ((null? more) (loop (cdr specs) checks))
-                   ((not (symbol? (car more))) (error "declare: expected a name" (car more)))
-                   (else
-                    (names (cdr more)
-                           (cons #`(%declared ,(car more) (quote ,(car (car specs))) (quote ,(car more))) checks)))))))))
+  (let loop ((specs specs)
+             (checks '()))
+    (cond
+      ((null? specs) (cons 'begin (reverse (cons nil checks))))
+      ((eq? (car specs) 'inline) (loop (cdr specs) checks))
+      ((not (and (pair? (car specs)) (symbol? (car (car specs)))))
+       (error "declare: expected (type name ...)" (car specs)))
+      ((not (get declared-types (car (car specs)))) (error "declare: unknown type" (car (car specs))))
+      (else (let names ((more (cdr (car specs)))
+                        (checks checks))
+              (cond
+                ((null? more) (loop (cdr specs) checks))
+                ((not (symbol? (car more))) (error "declare: expected a name" (car more)))
+                (else (names (cdr more)
+                             (cons #`(%declared ,(car more) (quote ,(car (car specs))) (quote ,(car more)))
+                                   checks)))))))))
 
 ;; --- macros -----------------------------------------------------------------
 
@@ -601,10 +603,12 @@ Includes runtime builtins, special forms, and the Otium prelude."
 
 (def- (reference-text name)
   (unless (%reference :entries)
-    (put! %reference :entries (try (begin
-                                     (eval '(require otium.reference))
-                                     (eval 'otium.reference/entries))
-                                (catch (error? _) {}))))
+    (put! %reference
+          :entries (try
+                     (begin
+                       (eval '(require otium.reference))
+                       (eval 'otium.reference/entries))
+                     (catch (error? _) {}))))
   (get (%reference :entries) (symbol->string name)))
 
 (def (describe name)
@@ -614,7 +618,7 @@ Includes runtime builtins, special forms, and the Otium prelude."
         (str (car found) ": " (or (cdr found) (reference-text name) "no documentation"))
         (reference-text name))))
 
-;; --- pattern matching (specs/match.md) -------------------------------------
+;; --- pattern matching -------------------------------------------------------
 
 ;; A clause compiles to one `and` of tests, so a failing test falls through to
 ;; the next clause without a closure. Patterns are compiled against access
@@ -624,7 +628,7 @@ Includes runtime builtins, special forms, and the Otium prelude."
 
 (define-condition 'match-error 'error)
 
-;; I/O conditions (specs/io.md). decode-error carries the byte :position.
+;; I/O conditions. decode-error carries the byte :position.
 (define-condition 'io-error 'error)
 
 (define-condition 'file-error 'io-error)
@@ -818,7 +822,8 @@ Includes runtime builtins, special forms, and the Otium prelude."
       ((eq? head 'opt) (pat-error "opt is only allowed as a table value" p))
       ((or (eq? head 'unquote) (eq? head 'unquote-splicing)) (pat-error "unquote outside a quasiquote pattern" p))
       ((symbol? head) (pat-class st head args v))
-      ((pat-literal? head) (pat-error "a list pattern is written (list p ...); a list starting with a literal is not a pattern" p))
+      ((pat-literal? head)
+       (pat-error "a list pattern is written (list p ...); a list starting with a literal is not a pattern" p))
       (else (pat-error "unsupported pattern" p)))))
 
 (def- (pat-compile st p e)
@@ -868,7 +873,7 @@ Includes runtime builtins, special forms, and the Otium prelude."
                 form))))))
 
 (defmacro match (expr . clauses)
-  "(match value (pattern body ...) (pattern :when guard body ...) ...)\nEvaluate value once and run the body of the first clause whose pattern matches and whose guard is truthy, with the pattern's names bound. No match signals match-error. See specs/match.md for patterns."
+  "(match value (pattern body ...) (pattern :when guard body ...) ...)\nEvaluate value once and run the body of the first clause whose pattern matches and whose guard is truthy, with the pattern's names bound. No match signals match-error. See docs/guide/matching.md for patterns."
   (let ((v (gensym "value"))) #`(let ((,v ,expr)) ,(match-clauses v clauses))))
 
 ;; --- functional -------------------------------------------------------------
@@ -1394,11 +1399,14 @@ Includes runtime builtins, special forms, and the Otium prelude."
 ;; fills them again as it expands each defrecord, since it doesn't run what
 ;; it compiles.
 (def %record-accessors {})
+
 (def %record-constructors {})
 
 ;; LayoutStyle as layout-style.
 (def- (record-prefix name)
-  (let ((out (buffer)) (text (symbol->string name)) (lower #f))
+  (let ((out (buffer))
+        (text (symbol->string name))
+        (lower #f))
     (let loop ((i 0))
       (when (< i (string-length text))
         (let ((c (string-ref text i)))
@@ -1411,7 +1419,8 @@ Includes runtime builtins, special forms, and the Otium prelude."
 
 ;; Call f with each field and its index. Core is loaded before for.
 (def- (each-field fields f)
-  (let loop ((rest fields) (i 0))
+  (let loop ((rest fields)
+             (i 0))
     (unless (null? rest)
       (f (car rest) i)
       (loop (cdr rest) (+ i 1)))))
@@ -1419,15 +1428,18 @@ Includes runtime builtins, special forms, and the Otium prelude."
 ;; Note the cells of a record's readers and writers in %record-accessors,
 ;; in the current namespace.
 (def- (note-record-accessors! name prefix fields immutable?)
-  (let ((type-cell (%native-cell-define name)) (keys []))
+  (let ((type-cell (%native-cell-define name))
+        (keys []))
     (each-field fields (fn (field _i) (push! keys (keyword (symbol->string field)))))
     (put! %record-constructors (%native-cell-define (string->symbol (str "make-" prefix))) [type-cell keys])
     (each-field fields
                 (fn (field i)
-                  (put! %record-accessors (%native-cell-define (string->symbol (str prefix "-" field)))
+                  (put! %record-accessors
+                        (%native-cell-define (string->symbol (str prefix "-" field)))
                         [type-cell i #f])
                   (unless immutable?
-                    (put! %record-accessors (%native-cell-define (string->symbol (str "set-" prefix "-" field "!")))
+                    (put! %record-accessors
+                          (%native-cell-define (string->symbol (str "set-" prefix "-" field "!")))
                           [type-cell i #t]))))))
 
 ;; Field keywords to their indexes, for a constructor.
@@ -1447,8 +1459,7 @@ Includes runtime builtins, special forms, and the Otium prelude."
     (let loop ((rest args))
       (unless (null? rest)
         (let ((i (get slots (car rest))))
-          (when (or (nil? i) (null? (cdr rest)))
-            (error (str who ": expected a field keyword and a value") (car rest)))
+          (when (or (nil? i) (null? (cdr rest))) (error (str who ": expected a field keyword and a value") (car rest)))
           (put! values i (car (cdr rest)))
           (loop (cdr (cdr rest))))))
     (apply record-new type (array-to-list values))))
@@ -1457,28 +1468,41 @@ Includes runtime builtins, special forms, and the Otium prelude."
 ;; Each is a local def, so it has its name.
 ;; lint: allow(rest-arguments) the constructor takes any number of field keywords and values
 (def- (record-functions name prefix fields immutable?)
-  (let ((make (string->symbol (str "make-" prefix))) (test (string->symbol (str prefix "?")))
+  (let ((make (string->symbol (str "make-" prefix)))
+        (test (string->symbol (str prefix "?")))
         (out '()))
     (each-field fields
                 (fn (field i)
                   (let ((reader (string->symbol (str prefix "-" field))))
-                    (set! out (cons #`(let ((cell# (%native-cell-define ',reader)))
-                                        (%define-accessor! cell#
-                                                           (let () (def (,reader r#) (%record-get r# ,name ,i cell#)) ,reader)))
-                                    out)))
+                    (set! out
+                          (cons #`(let ((cell# (%native-cell-define ',reader)))
+                                    (%define-accessor! cell#
+                                                       (let ()
+                                                         (def (,reader r#)
+                                                           (%record-get r# ,name ,i cell#))
+                                                         ,reader)))
+                                out)))
                   (unless immutable?
                     (let ((writer (string->symbol (str "set-" prefix "-" field "!"))))
-                      (set! out (cons #`(let ((cell# (%native-cell-define ',writer)))
-                                          (%define-accessor! cell#
-                                                             (let ()
-                                                               (def (,writer r# v#) (%record-set! r# ,name ,i cell# v#))
-                                                               ,writer)))
-                                      out))))))
+                      (set! out
+                            (cons #`(let ((cell# (%native-cell-define ',writer)))
+                                      (%define-accessor! cell#
+                                                         (let ()
+                                                           (def (,writer r# v#)
+                                                             (%record-set! r# ,name ,i cell# v#))
+                                                           ,writer)))
+                                  out))))))
     (cons #`(let ((slots# (record-slots ',fields)))
               (%define-accessor! (%native-cell-define ',make)
-                                 (let () (def (,make . args#) (record-from-keys ,name slots# ',make args#)) ,make)))
+                                 (let ()
+                                   (def (,make . args#)
+                                     (record-from-keys ,name slots# ',make args#))
+                                   ,make)))
           (cons #`(%define-accessor! (%native-cell-define ',test)
-                                     (let () (def (,test x#) (and (record? x#) (eq? (record-type x#) ,name))) ,test))
+                                     (let ()
+                                       (def (,test x#)
+                                         (and (record? x#) (eq? (record-type x#) ,name)))
+                                       ,test))
                 (reverse out)))))
 
 (defmacro defrecord (name fields . options)
@@ -1491,14 +1515,15 @@ s 3), for mutable records only. :prefix replaces layout-style in those names.
 Only defrecord can redefine them. Fields are mutable by default. An identical
 declaration reuses its type; changing fields or mutability is an error."
   (unless (and (symbol? name) (list? fields)) (error "defrecord: expected name and parenthesized fields"))
-  (let ((immutable? #f) (prefix (record-prefix name)))
+  (let ((immutable? #f)
+        (prefix (record-prefix name)))
     (let loop ((rest options))
       (unless (null? rest)
-        (cond ((and (eq? (car rest) :immutable) (pair? (cdr rest)) (boolean? (car (cdr rest))))
-               (set! immutable? (car (cdr rest))))
-              ((and (eq? (car rest) :prefix) (pair? (cdr rest)) (symbol? (car (cdr rest))))
-               (set! prefix (car (cdr rest))))
-              (else (error "defrecord: expected optional :immutable boolean and :prefix name")))
+        (cond
+          ((and (eq? (car rest) :immutable) (pair? (cdr rest)) (boolean? (car (cdr rest))))
+           (set! immutable? (car (cdr rest))))
+          ((and (eq? (car rest) :prefix) (pair? (cdr rest)) (symbol? (car (cdr rest)))) (set! prefix (car (cdr rest))))
+          (else (error "defrecord: expected optional :immutable boolean and :prefix name")))
         (loop (cdr (cdr rest)))))
     (note-record-accessors! name prefix fields immutable?)
     #`(begin

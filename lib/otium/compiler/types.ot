@@ -355,6 +355,10 @@
     ((= (meet t n) 0) t-false)
     (else t-boolean)))
 
+;; Fixnum arithmetic wraps, so its result is a fixnum.
+(def (all-fixnums? types)
+  (let loop ((i 0)) (or (= i (length types)) (and (within? (get types i) t-fixnum) (loop (+ i 1))))))
+
 (def (known-result st name args types env node)
   (narrow-arguments! name args env)
   (let ((e (and name (known/entry name))))
@@ -362,6 +366,7 @@
            (cond
              ((not e) t-any)
              ((and (narrows name) (= (length args) 1)) (predicate-result (narrows name) (get types 0)))
+             ((and (memq name '(+ - *)) (all-fixnums? types)) t-fixnum)
              (else (type-named (e :result))))
            node)))
 

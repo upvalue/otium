@@ -67,7 +67,8 @@
 ;; Named lets are compiled as loops until one turns out to escape: then the
 ;; whole form is converted again with that loop marked, as compiler.c does.
 ;; Loops are numbered in the order conversion meets them, which is the same
-;; on every attempt. The context table holds :escaped, :retry and :loops.
+;; on every attempt. The context table holds :escaped, :retry and :loops, and
+;; :defining, the cell of the function definition being converted.
 
 (def (next-loop-index ctx)
   (let ((n (ctx :loops)))
@@ -401,12 +402,15 @@
             (car value)))))
 
 (def (top-definition form name args value-form site off)
-  (let ((cell (%native-cell-define name (offset-of form off))))
-    [:gdef off
-     cell
-     (if (nil? value-form)
-         [:fn off (lambda-form (cdr (car args)) (cdr args) site off name nil)]
-         (named-value value-form name site off))]))
+  (let ((cell (%native-cell-define name (offset-of form off)))
+        (ctx (site-ctx site)))
+    ;; A function's body runs only once its name is bound.
+    (when (or (nil? value-form) (and (pair? value-form) (eq? (car value-form) 'fn))) (put! ctx :defining cell))
+    (let ((value (if (nil? value-form)
+                     [:fn off (lambda-form (cdr (car args)) (cdr args) site off name nil)]
+                     (named-value value-form name site off))))
+      (put! ctx :defining nil)
+      [:gdef off cell value])))
 
 ;; (def f (fn ...)) names the function f.
 (def (named-value value-form name site off)
@@ -667,7 +671,11 @@
                ;; A callee unbound now is checked before the arguments
                ;; run, so a misspelt function is reported before
                ;; anything in its arguments is.
-               (else [:gcall off cell nodes (site-tail site) (not (%native-cell-bound? cell))])))))
+               (else [:gcall off
+                      cell
+                      nodes
+                      (site-tail site)
+                      (not (or (%native-cell-bound? cell) (eq? cell ((site-ctx site) :defining))))])))))
         (else (let ((f (expression head (non-tail site) off)))
                 [:call off
                  f

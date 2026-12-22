@@ -111,24 +111,24 @@
 
 ;; --- Numbers -----------------------------------------------------------------------
 
-;; Arithmetic and comparisons take any number of numbers; lower's fast paths
-;; are for two.
+;; Arithmetic and comparisons take any number of numbers. Two become a :prim;
+;; more are inline when they're all fixnums, and call the builtin otherwise.
 
-(defknown + rest number :flags (:foldable :flushable-if-typed :fast-path))
+(defknown + rest number :flags (:foldable :flushable-if-typed :fast-path :direct))
 
-(defknown - rest number :flags (:foldable :flushable-if-typed :fast-path))
+(defknown - rest number :flags (:foldable :flushable-if-typed :fast-path :direct))
 
-(defknown * rest number :flags (:foldable :flushable-if-typed :fast-path))
+(defknown * rest number :flags (:foldable :flushable-if-typed :fast-path :direct))
 
-(defknown < rest boolean :flags (:foldable :flushable-if-typed :fast-path))
+(defknown < rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct))
 
-(defknown <= rest boolean :flags (:foldable :flushable-if-typed :fast-path))
+(defknown <= rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct))
 
-(defknown > rest boolean :flags (:foldable :flushable-if-typed :fast-path))
+(defknown > rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct))
 
-(defknown >= rest boolean :flags (:foldable :flushable-if-typed :fast-path))
+(defknown >= rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct))
 
-(defknown = rest boolean :flags (:foldable :flushable-if-typed :fast-path))
+(defknown = rest boolean :flags (:foldable :flushable-if-typed :fast-path :direct))
 
 (defknown quotient (number number) number :flags (:foldable :direct))
 

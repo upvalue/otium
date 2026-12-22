@@ -1001,6 +1001,9 @@
       ((and (eq? name 'push!) (= n 2)) (array-push fc node offset))
       ((eq? name 'array) (array-literal fc node offset))
       ((and (memq name '(max min)) (= n 2)) (fixnum-extremum fc node offset))
+      ((and (memq name '(+ - *)) (or (> n 2) (and (eq? name '-) (= n 1)))) (fixnum-chain fc node offset))
+      ((and (get comparisons name) (> n 2)) (fixnum-comparisons fc node offset))
+      ((power-of-two-divisor node) (fixnum-divide fc node offset))
       (else (let ((ops (map (fn (op) (in-vreg-or-imm fc op)) (arguments fc (get node 4))))
                   (r (vreg! fc)))
               (if (and (memq name '(set-car! set-cdr!)) (= (length ops) 2))
@@ -1124,6 +1127,117 @@
                (emit! fc [:label slow])
                (builtin-ccall! fc name ops r offset)
                (emit! fc [:jump join])))
+    r))
+
+;; Emit the end of an inline builtin: where its fast path joins, and the call
+;; of the builtin for anything the fast path turned away.
+(def (or-builtin fc name ops r offset slow join)
+  (emit! fc [:label join])
+  (in-cold fc
+           (fn ()
+             (emit! fc [:label slow])
+             (builtin-ccall! fc name ops r offset)
+             (emit! fc [:jump join]))))
+
+;; Jump to slow unless every operand, a register or a fixnum, is a fixnum.
+(def (all-fixnums fc ops slow)
+  (let ((regs (filter vreg? ops)))
+    (when (> (length regs) 0)
+      (let ((t (raw! fc)))
+        (emit! fc [:mov t (get regs 0)])
+        (for ((i :range 1 (length regs)))
+          (emit! fc [:op2 :and 0 t t (get regs i)]))
+        (emit! fc [:op2u :and :zero t [:imm 1]])
+        (emit! fc [:jcond :zero slow])))))
+
+(def (fixnum-operands fc node)
+  (map (fn (op)
+         (if (fixnum-operand? op)
+             op
+             (in-vreg fc op)))
+       (arguments fc (get node 4))))
+
+;; + - * of three or more, and - of one, inline when all are fixnums. The
+;; builtin takes the rest at once, since one float makes it add them all as
+;; floats.
+(def (fixnum-chain fc node offset)
+  (let ((name (get node 2))
+        (ops (fixnum-operands fc node))
+        (r (vreg! fc))
+        (join (label! fc))
+        (slow (label! fc)))
+    (all-fixnums fc ops slow)
+    (let ((terms (if (= (length ops) 1)
+                     [[:fix 0] (get ops 0)]
+                     ops)))
+      (let loop ((acc (in-vreg fc (get terms 0)))
+                 (i 1))
+        (let ((last (= i (- (length terms) 1))))
+          (let ((to (if last
+                        r
+                        (vreg! fc))))
+            (fixnum-arithmetic fc name acc (get terms i) to)
+            (unless last (loop to (+ i 1)))))))
+    (or-builtin fc name ops r offset slow join)
+    r))
+
+;; (< a b c) and the like, inline when all are fixnums.
+(def (fixnum-comparisons fc node offset)
+  (let ((name (get node 2))
+        (ops (fixnum-operands fc node))
+        (r (vreg! fc))
+        (join (label! fc))
+        (slow (label! fc)))
+    (all-fixnums fc ops slow)
+    (emit! fc [:mov r [:imm word-false]])
+    (for ((i :range (- (length ops) 1)))
+      (emit! fc [:cmpj (get (get comparisons name) 1) (in-vreg fc (get ops i)) (get ops (+ i 1)) join]))
+    (emit! fc [:mov r [:imm word-true]])
+    (or-builtin fc name ops r offset slow join)
+    r))
+
+;; k when a :known node is quotient, remainder or modulo by the constant 2^k.
+(def (power-of-two-divisor node)
+  (and (memq (get node 2) '(quotient remainder modulo))
+       (= (length (get node 4)) 2)
+       (let ((d (get (get node 4) 1)))
+         (and (eq? (get d 0) :const)
+              (int? (get d 2))
+              (> (get d 2) 0)
+              (<= (get d 2) 1073741824)
+              (= 0 (bitwise-and (get d 2) (- (get d 2) 1)))
+              (let loop ((k 0))
+                (if (= (bitwise-arithmetic-shift 1 k) (get d 2))
+                    k
+                    (loop (+ k 1))))))))
+
+;; Those inline on a fixnum. The word 2n+1 keeps n's sign, so masks and
+;; shifts work on it with the tag bit left alone. quotient rounds to zero:
+;; a negative n has 2^k - 1 added before the shift.
+(def (fixnum-divide fc node offset)
+  (let ((name (get node 2))
+        (k (power-of-two-divisor node))
+        (n (in-vreg fc (value fc (get (get node 4) 0))))
+        (r (vreg! fc))
+        (join (label! fc))
+        (slow (label! fc)))
+    (let ((mask (* 2 (- (bitwise-arithmetic-shift 1 k) 1))))
+      (all-fixnums fc [n] slow)
+      (if (eq? name 'modulo)
+          (emit! fc [:op2 :and 0 r n [:imm (+ mask 1)]])
+          (let ((t (raw! fc)))
+            (emit! fc [:op2 :ashr 0 t n [:imm 63]])
+            (emit! fc [:op2 :and 0 t t [:imm mask]])
+            (emit! fc [:op2 :add 0 t t n])
+            (if (eq? name 'quotient)
+                (begin
+                  (emit! fc [:op2 :ashr 0 t t [:imm k]])
+                  (emit! fc [:op2 :or 0 r t [:imm 1]]))
+                (begin
+                  ;; n less the multiple of 2^k it was rounded to.
+                  (emit! fc [:op2 :and 0 t t [:imm (- -1 (+ mask 1))]])
+                  (emit! fc [:op2 :sub 0 r n t]))))))
+    (or-builtin fc name [n [:fix (get (get (get node 4) 1) 2)]] r offset slow join)
     r))
 
 ;; bytevector-length, -u8-ref and -u8-set! on a bytevector, inline, with the

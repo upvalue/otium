@@ -216,6 +216,7 @@ static ot_value instance_define_class(ot_state* rt, size_t first, size_t count) 
     oti_class_obj* c = oti_as_class(live[0]);
     c->name = rt->stack[first];
     c->parent = rt->stack[first + 1];
+    rt->dispatch_epoch++;
     c->layout = live[1];
     c->owner = live[2];
     oti_set_global(rt, global, live[0]);

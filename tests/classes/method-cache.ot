@@ -1,0 +1,88 @@
+;; Generics remember which method each set of argument classes chose. These
+;; make a call, change what the answer should be, and make the call again.
+(require otium.test :refer (check fails? report))
+
+(defabstract Shape)
+
+(defabstract Round)
+
+(defclass Disc
+  :is Shape
+  (size :init 1))
+
+(defgeneric (describe x))
+
+(defmethod (describe x)
+  (list :object))
+
+(defmethod (describe (x Shape))
+  :next next
+  (cons :shape (next x)))
+
+(defmethod (describe (x Round))
+  :next next
+  (cons :round (next x)))
+
+(def disc (make Disc))
+
+(check "first choice" '(:shape :object) (describe disc))
+(check "remembered choice" '(:shape :object) (describe disc))
+(check "another class" '(:object) (describe 1))
+
+(defmethod (describe (x Disc))
+  :next next
+  (cons :disc (next x)))
+
+(check "a more specific method is seen" '(:disc :shape :object) (describe disc))
+
+(defmethod (describe (x Shape))
+  :next next
+  (cons :new-shape (next x)))
+
+(check "a replaced method is seen through next" '(:disc :new-shape :object) (describe disc))
+(remove-method! describe (list Disc))
+(check "a removed method is forgotten" '(:new-shape :object) (describe disc))
+
+(defmethod :around (describe (x Shape))
+  :next next
+  (list :around (next x)))
+
+(check "an around method is seen" '(:around (:new-shape :object)) (describe disc))
+(remove-method! describe (list Shape) :around)
+
+(defclass Disc
+  :is Round
+  (size :init 1))
+
+(check "a new parent is seen" '(:round :object) (describe disc))
+
+;; More classes than a cache has rows, called in turn twice over.
+(defgeneric (kind a b))
+
+(defmethod (kind (a Object) (b Object))
+  (list :object :object))
+
+(def makers
+  (for ((i :range 0 100)
+        (out :collect-array (let ((name (string->symbol (str "Many" i))))
+                              (eval `(defclass ,name
+                                       :is Shape))
+                              (eval `(defmethod (kind (a ,name) (b Number))
+                                       ,i))
+                              (eval `(fn () (make ,name))))))
+    => out))
+
+(dotimes (round 2)
+  (dotimes (i 100)
+    (check "many classes" i (kind ((makers i)) 1))
+    (check "many classes, other argument" '(:object :object) (kind ((makers i)) "x"))))
+
+(check "no method"
+       #t
+       (begin
+         (eval '(defgeneric (nothing x)))
+         (eval '(defmethod (nothing (x String))
+                  x))
+         (and (equal? (eval '(nothing "a")) "a") (fails? '(nothing 1)) (fails? '(nothing 1)))))
+
+(report "method cache")

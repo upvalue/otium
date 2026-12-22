@@ -109,13 +109,85 @@ static bool more_specific(ot_value a, ot_value b) {
   return strict;
 }
 
-bool oti_generic_prepare(ot_state* rt, size_t call, size_t* count) {
+/* --- Method caches ----------------------------------------------------------
+ *
+ * Which method a call runs, and the next-method it gets, depend only on its
+ * arguments' classes until a method or class changes, so generics and
+ * next-methods remember their choices. A cache is an array data object: the
+ * epoch it was made in, then rows of one class per argument, the procedure,
+ * and its next-method, or nil when the method takes none. A row is found by
+ * hashing the classes and holds one choice; the cache doubles when two
+ * collide, up to CACHE_ROWS, and from then on the newer choice stays. */
+
+enum { CACHE_ROWS = 64, CACHE_ARGUMENTS = 8 };
+
+static ot_value* method_cache(ot_value callable) {
+  return oti_kind(callable, K_GENERIC) ? &oti_as_generic(callable)->cache
+                                       : &oti_as_next(callable)->cache;
+}
+
+static size_t cache_row(const ot_value* types, size_t n, size_t rows) {
+  uint32_t h = 0;
+  for (size_t i = 0; i < n; i++) h = (h ^ object_identity(types[i])) * 0x9e3779b1u;
+  return (h ^ (h >> 15)) & (rows - 1);
+}
+
+static size_t cache_rows(ot_value cache, size_t n) {
+  return (oti_as_array_data(cache)->header.fields - 1) / (n + 2);
+}
+
+/* The row for types: its procedure is nil when the row is empty. */
+static ot_value* cache_find(ot_value cache, const ot_value* types, size_t n) {
+  return oti_as_array_data(cache)->items + 1 + (n + 2) * cache_row(types, n, cache_rows(cache, n));
+}
+
+static bool cache_fresh(ot_state* rt, ot_value cache) {
+  return cache != OT_NIL &&
+         oti_as_array_data(cache)->items[0] == ot_int((intptr_t)rt->dispatch_epoch);
+}
+
+/* Remember a choice: found holds the procedure and the next-method, rooted
+ * by the caller, as is the callable in rt->stack[call]. The choice stands
+ * even when there's no memory to remember it. */
+static bool cache_store(ot_state* rt, size_t call, size_t n, const ot_value found[2]) {
+  size_t rows = 2;
+  ot_value types[CACHE_ARGUMENTS], old = *method_cache(rt->stack[call]);
+  if (cache_fresh(rt, old)) {
+    for (size_t i = 0; i < n; i++) types[i] = oti_dispatch_type(rt, rt->stack[call + 1 + i]);
+    rows = cache_rows(old, n);
+    ot_value* row = cache_find(old, types, n);
+    if (row[n] == OT_NIL || rows == CACHE_ROWS) {
+      memcpy(row, types, n * sizeof(ot_value));
+      row[n] = found[0];
+      row[n + 1] = found[1];
+      return true;
+    }
+    rows *= 2;
+  }
+  ot_value cache = oti_alloc(rt, K_ARRAY_DATA, (uint32_t)(1 + rows * (n + 2)), 0);
+  if (!cache) return false;
+  oti_as_array_data(cache)->items[0] = ot_int((intptr_t)rt->dispatch_epoch);
+  old = *method_cache(rt->stack[call]);
+  if (cache_fresh(rt, old))
+    for (size_t i = 0; i < rows / 2; i++) {
+      const ot_value* from = oti_as_array_data(old)->items + 1 + (n + 2) * i;
+      if (from[n] != OT_NIL) memcpy(cache_find(cache, from, n), from, (n + 2) * sizeof(ot_value));
+    }
+  /* The allocation may have moved the classes. */
+  for (size_t i = 0; i < n; i++) types[i] = oti_dispatch_type(rt, rt->stack[call + 1 + i]);
+  ot_value* row = cache_find(cache, types, n);
+  memcpy(row, types, n * sizeof(ot_value));
+  row[n] = found[0];
+  row[n + 1] = found[1];
+  *method_cache(rt->stack[call]) = cache;
+  return true;
+}
+
+/* Choose the method for the call of rt->stack[call]: found[0] is its
+ * procedure, and found[1] its next-method, #f when no method is left, or nil
+ * when it takes none. found is rooted. */
+static bool select_method(ot_state* rt, size_t call, size_t count, ot_value found[2]) {
   ot_value callable = rt->stack[call];
-  if (*count != arity(callable))
-    return oti_kind(callable, K_GENERIC) ? oti_tagged_error(rt, "generic-call", "wrong-arity",
-                                                            "incorrect generic arity", 0, NULL)
-                                         : oti_tagged_error(rt, "next-method", "wrong-arity",
-                                                            "incorrect next method arity", 0, NULL);
   bool initial = oti_kind(callable, K_GENERIC);
   ot_value methods = initial ? oti_as_generic(callable)->methods : oti_as_next(callable)->methods;
   ot_value selected = OT_NIL;
@@ -147,13 +219,12 @@ bool oti_generic_prepare(ot_state* rt, size_t call, size_t* count) {
   }
   if (selected == OT_NIL)
     return oti_tagged_error(rt, "generic-call", "missing-method", "no applicable method", 0, NULL);
-  if (!oti_as_method(selected)->next) {
-    rt->stack[call] = oti_as_method(selected)->procedure;
-    return true;
-  }
-  ot_value live[] = {methods, selected, OT_EMPTY, OT_FALSE};
+  found[0] = oti_as_method(selected)->procedure;
+  found[1] = OT_NIL;
+  if (!oti_as_method(selected)->next) return true;
+  ot_value live[] = {methods, selected, OT_EMPTY};
   oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 4);
+  oti_roots_push(&rt->heap, &roots, live, 3);
   bool ok = true;
   while (ok && live[0] != OT_EMPTY) {
     ot_value m = oti_car(live[0]);
@@ -165,28 +236,61 @@ bool oti_generic_prepare(ot_state* rt, size_t call, size_t* count) {
     }
     live[0] = oti_cdr(live[0]);
   }
+  found[1] = OT_FALSE;
   if (ok && live[2] != OT_EMPTY) {
-    live[3] = oti_alloc(rt, K_NEXT, 1, OTI_BYTES(oti_next_obj, 1));
-    ok = live[3] != 0;
+    ot_value next = oti_alloc(rt, K_NEXT, 2, OTI_BYTES(oti_next_obj, 2));
+    ok = next != 0;
     if (ok) {
-      oti_as_next(live[3])->methods = live[2];
-      oti_as_next(live[3])->count = *count;
-    }
-  }
-  if (ok) {
-    /* Arguments need not end at the stack top; registers above them are dead. */
-    size_t end = call + 2 + *count;
-    if (end > rt->stack_limit || !oti_stack(rt, end)) ok = oti_error(rt, "VM stack limit exceeded");
-    else {
-      memmove(rt->stack + call + 2, rt->stack + call + 1, *count * sizeof(ot_value));
-      rt->stack[call] = oti_as_method(live[1])->procedure;
-      rt->stack[call + 1] = live[3];
-      (*count)++;
-      if (rt->sp < end) rt->sp = end;
+      oti_as_next(next)->methods = live[2];
+      oti_as_next(next)->cache = OT_NIL;
+      oti_as_next(next)->count = count;
+      found[1] = next;
     }
   }
   oti_roots_pop(&rt->heap, &roots);
   return ok;
+}
+
+bool oti_generic_prepare(ot_state* rt, size_t call, size_t* count) {
+  ot_value callable = rt->stack[call];
+  size_t n = *count;
+  if (n != arity(callable))
+    return oti_kind(callable, K_GENERIC) ? oti_tagged_error(rt, "generic-call", "wrong-arity",
+                                                            "incorrect generic arity", 0, NULL)
+                                         : oti_tagged_error(rt, "next-method", "wrong-arity",
+                                                            "incorrect next method arity", 0, NULL);
+  ot_value found[2] = {OT_NIL, OT_NIL}, cache = *method_cache(callable);
+  if (n <= CACHE_ARGUMENTS && cache_fresh(rt, cache)) {
+    ot_value types[CACHE_ARGUMENTS];
+    for (size_t i = 0; i < n; i++) types[i] = oti_dispatch_type(rt, rt->stack[call + 1 + i]);
+    const ot_value* row = cache_find(cache, types, n);
+    size_t same = 0;
+    while (same < n && row[same] == types[same]) same++;
+    if (same == n) {
+      found[0] = row[n];
+      found[1] = row[n + 1];
+    }
+  }
+  if (found[0] == OT_NIL) {
+    oti_roots roots;
+    oti_roots_push(&rt->heap, &roots, found, 2);
+    bool ok = select_method(rt, call, n, found) &&
+              (n > CACHE_ARGUMENTS || cache_store(rt, call, n, found));
+    oti_roots_pop(&rt->heap, &roots);
+    if (!ok) return false;
+  }
+  if (found[1] != OT_NIL) {
+    /* Arguments need not end at the stack top; registers above them are dead. */
+    size_t end = call + 2 + n;
+    if (end > rt->stack_limit || !oti_stack(rt, end))
+      return oti_error(rt, "VM stack limit exceeded");
+    memmove(rt->stack + call + 2, rt->stack + call + 1, n * sizeof(ot_value));
+    rt->stack[call + 1] = found[1];
+    (*count)++;
+    if (rt->sp < end) rt->sp = end;
+  }
+  rt->stack[call] = found[0];
+  return true;
 }
 
 static ot_value copy_signature(ot_state* rt, ot_value source) {
@@ -263,11 +367,12 @@ static ot_value class_define_generic(ot_state* rt, size_t first, size_t count) {
     }
     return existing;
   }
-  ot_value generic = oti_alloc(rt, K_GENERIC, 2, OTI_BYTES(oti_generic_obj, 2));
+  ot_value generic = oti_alloc(rt, K_GENERIC, 3, OTI_BYTES(oti_generic_obj, 3));
   if (!generic) return 0;
   oti_generic_obj* g = oti_as_generic(generic);
   g->name = rt->stack[first];
   g->methods = OT_EMPTY;
+  g->cache = OT_NIL;
   g->arity = wanted;
   oti_set_global(rt, global, generic);
   rt->global_info[global].defined = 1;
@@ -320,6 +425,7 @@ static ot_value class_define_method(ot_state* rt, size_t first, size_t count) {
   oti_roots roots;
   oti_roots_push(&rt->heap, &roots, slots, 4);
   ot_value result = 0;
+  rt->dispatch_epoch++;
   slots[1] = class_method_signature(rt, "defmethod", arity(slots[0]), rt->stack[first + 1],
                                     &(bool){oti_kind(rt->stack[first + 2], K_CLOSURE)});
   if (!slots[1]) goto done;
@@ -368,6 +474,7 @@ static ot_value class_remove_method(ot_state* rt, size_t first, size_t count) {
       goto done;
     }
   }
+  rt->dispatch_epoch++;
   ot_value previous = OT_NIL;
   result = OT_FALSE;
   for (ot_value p = oti_as_generic(slots[0])->methods; p != OT_EMPTY; p = oti_cdr(p)) {

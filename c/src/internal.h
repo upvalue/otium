@@ -851,6 +851,9 @@ struct ot_state {
   ot_value classes[C_COUNT];
   oti_roots class_roots;
   bool classes_ready, core_loaded;
+  /* Counts changes to methods and classes, which method caches made before
+   * don't know about. */
+  size_t dispatch_epoch;
   /* Once core has loaded, its cells can't be defined or assigned unless the
    * host unlocked it with ot_unlock_core. */
   bool core_locked, core_unlocked;
@@ -1490,10 +1493,12 @@ OTI_FIELDS_ONLY(oti_instance_obj, 3);
 typedef struct {
   oti_object_header header;
   ot_value name, methods;
+  /* Choices made for earlier calls, or nil (classes.c). */
+  ot_value cache;
   size_t arity;
 } oti_generic_obj;
 
-OTI_LAYOUT(oti_generic_obj, 2, arity);
+OTI_LAYOUT(oti_generic_obj, 3, arity);
 
 typedef struct {
   oti_object_header header;
@@ -1506,11 +1511,11 @@ OTI_LAYOUT(oti_method_obj, 2, around);
 /* The remaining method chain for next-method, and the call's argument count. */
 typedef struct {
   oti_object_header header;
-  ot_value methods;
+  ot_value methods, cache;
   size_t count;
 } oti_next_obj;
 
-OTI_LAYOUT(oti_next_obj, 1, count);
+OTI_LAYOUT(oti_next_obj, 2, count);
 
 typedef struct {
   oti_object_header header;

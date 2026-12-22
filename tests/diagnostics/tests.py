@@ -78,22 +78,31 @@ def paths(t):
 
 @test('diagnostic report')
 def report(t):
-    """report tidies the runtime's paths, turns reached places into notes and
-    ranks candidate names; a span the runtime did not supply is left alone."""
+    """report finds lines and columns from the runtime's byte offsets, tidies its
+    paths, turns reached places into notes and ranks candidate names. A place
+    whose file can't be read is left out, and a span d already has is kept."""
     path = t.scratch / 'report.ot'
-    path.write_text('''(require otium.diagnostics :as d)
+    (t.scratch / 'a').mkdir()
+    (t.scratch / 'b.ot').write_text('"é"\n  (m/lenth 1)\n')
+    (t.scratch / 'z.ot').write_text('1\n2\n3\n(b)\n')
+    path.write_text('''(ns m) (def lengths 1) (def lent 2) (def tenth 3) (def- length-of 4)
+(ns user) (require otium.diagnostics :as d)
+(def m (find-index (fn (name) (eq? name 'm)) (%%namespace-list)))
 (display (d/report {:code "E0201" :message "unbound name `m/lenth`" :name "m/lenth"}
-                   {:span {:path "/nowhere/./a/../b.ot" :line 2 :column 3}
-                    :reached [nil {:path "x/./y/../z.ot" :line 4 :column 1}]
-                    :candidates ["length" "lenth" "lengths" "length" "lent" "tenth" "x"]}))
-(display (d/report {:message "plain" :span {:path "./kept/../as-is.ot" :line 1 :column 1}} nil))
-''')
+                   [[] [["%(dir)s/./a/../b.ot" 7 nil]]
+                    [["/nowhere/at-all.ot" 0 nil] ["%(dir)s/./a/../z.ot" 6 nil]] m 2]))
+(display (d/report {:message "plain" :span {:path "./kept/../as-is.ot" :line 1 :column 1}}
+                   [[] [] [] 0 0]))
+''' % {'dir': t.scratch})
     result = t.expect(t.otium(path))
-    expected = '''error[E0201]: unbound name `m/lenth`
- --> /nowhere/b.ot:2:3
+    expected = f'''error[E0201]: unbound name `m/lenth`
+ --> {t.scratch}/b.ot:2:4
   |
-  = note: reached from x/z.ot:4:1
-  = help: did you mean `m/length` or `m/lengths` or `m/lent`?
+2 |   (m/lenth 1)
+  |    ^^^^^^^
+  |
+  = note: reached from {t.scratch}/z.ot:4:1
+  = help: did you mean `m/lengths` or `m/lent` or `m/tenth`?
   = note: run `otium explain E0201` for details
 error: plain
  --> ./kept/../as-is.ot:1:1

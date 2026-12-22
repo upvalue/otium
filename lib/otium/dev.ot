@@ -52,7 +52,7 @@
         (found '()))
     (let loop ((cell 0))
       (let ((info (%cell-info cell number)))
-        (when info
+        (when (and info (info 7))
           (let ((entry {:name (string->symbol (info 1)) :kind (info 2) :public (info 3) :doc (or (info 4) "")}))
             (when (and (info 5) (eq? (info 2) :function)) (put! entry :arity-mask (info 5)))
             (set! found (cons entry found))))
@@ -61,7 +61,7 @@
 
 (def (%binding-value cell)
   (let ((info (%cell-info cell)))
-    (if info
+    (if (and info (info 7))
         (info 6)
         (error "binding no longer available"))))
 
@@ -88,7 +88,7 @@
         (cond
           ((eq? info #f) (list at at rows))
           ((or (= (- at start) 512) (= (length rows) 64)) (list at end rows))
-          ((nil? info) (loop (+ at 1) rows))
+          ((or (nil? info) (and (>= space 0) (not (info 7)))) (loop (+ at 1) rows))
           (else (let ((shown (preview (info 1))))
                   (loop (+ at 1) (cons (list at (car shown) (name (info 2)) (info 3) (cadr shown)) rows)))))))))
 

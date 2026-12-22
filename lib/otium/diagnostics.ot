@@ -229,31 +229,141 @@
                  => close)))
     (when (pair? close) (apply array (map (fn (c) (str prefix c)) (take 3 (sort (take 64 close))))))))
 
-(def (report d where)
-  "Runtime error d as rendered text. where is nil, or the runtime's record of
-where d happened: :span, :frames, :reached, the spans of the forms that loaded
-the failing file, and :candidates, names that might be meant for an unbound
-name. Its spans carry paths as recorded, which are shown tidied."
-  (when where
-    (let ((here (try
-                  (current-directory)
-                  (catch _ nil)))
-          (tidy! (fn (span)
-                   (when span (put! span :path (display-path (span :path) here)))
-                   span))
-          (frames (get where :frames))
-          (reached (get where :reached))
-          (candidates (get where :candidates)))
-      (put! d :span (tidy! (get where :span)))
-      (when frames
-        (for-each (fn (frame) (tidy! (frame :span))) frames)
-        (put! d :frames frames))
-      (when reached
+;; --- Where runtime errors happened ------------------------------------------------
+;;
+;; The runtime records places as a path, a byte offset and a function's name.
+;; These turn them into spans, reading each file once, as bytes.
+
+(def- (source-bytes sources path)
+  (let ((known (get sources path)))
+    (if (nil? known)
+        (let ((bytes (try
+                       (with ((port (open-binary-input-file path)))
+                             (let ((bytes (read-bytevector 16777216 port)))
+                               (if (eof-object? bytes)
+                                   (bytevector)
+                                   bytes)))
+                       (catch _ #f))))
+          (put! sources path bytes)
+          bytes)
+        known)))
+
+;; Whether a byte of UTF-8 starts a character.
+(def- (starts-character? byte)
+  (not (= (bitwise-and byte 192) 128)))
+
+(def- (count-characters bytes start end)
+  (let loop ((i start)
+             (n 0))
+    (if (< i end)
+        (loop (+ i 1)
+              (if (starts-character? (get bytes i))
+                  (+ n 1)
+                  n))
+        n)))
+
+;; The span of bytes start to end of path, or with nil for end the form at
+;; start. nil when the file can't be read.
+(def- (span-at sources path start end)
+  (let ((bytes (and path (source-bytes sources path))))
+    (when (and bytes (<= start (length bytes)))
+      (let ((end (min (or end (%form-end bytes start) (+ start 1)) (length bytes)))
+            (line 1)
+            (line-start 0))
+        (dotimes (i start)
+          (when (= (get bytes i) 10)
+            (set! line (+ line 1))
+            (set! line-start (+ i 1))))
+        (let ((from (count-characters bytes 0 start)))
+          {:path path
+           :line line
+           :column (+ (count-characters bytes line-start start) 1)
+           :start from
+           :end (+ from (count-characters bytes start end))})))))
+
+(def- delimiter-list (map char->integer (string->list " \t\n\r\x0c;\x0b;()[]{}'`,\";")))
+
+(def- (delimiter-at? bytes i)
+  (or (< i 0) (>= i (length bytes)) (exists (fn (byte) (= byte (get bytes i))) delimiter-list)))
+
+;; Where name first stands as a token of its own in the form at start, or nil.
+(def- (token-in-form bytes start name)
+  (let ((name (string->utf8 name))
+        (end (%form-end bytes start)))
+    (when end
+      (let ((last (- end (length name))))
+        (let loop ((i start))
+          (cond
+            ((> i last) nil)
+            ((and (delimiter-at? bytes (- i 1))
+                  (delimiter-at? bytes (+ i (length name)))
+                  (let same ((k 0)) (or (= k (length name)) (and (= (get bytes (+ i k)) (get name k)) (same (+ k 1))))))
+             i)
+            (else (loop (+ i 1)))))))))
+
+;; Names visible from namespace space about as long as name, which was written
+;; after a prefix of qualifier characters.
+(def- (candidates name space qualifier)
+  (let ((n (- (string-length name) qualifier))
+        (found []))
+    (let ((limit (if (< n 5)
+                     1
+                     2)))
+      (let loop ((cell 0))
+        (let ((info (%cell-info cell)))
+          (when info
+            (when (and (or (= (info 0) space) (and (= (info 0) 0) (info 3) (= qualifier 0)))
+                       (<= (abs (- (string-length (info 1)) n)) limit))
+              (push! found (info 1))))
+          (unless (eq? info #f) (loop (+ cell 1))))))
+    found))
+
+(def- (place-error! d where)
+  (let ((sources {})
+        (here (try
+                (current-directory)
+                (catch _ nil)))
+        (frames (where 0))
+        (located (where 1))
+        (unbound? (and (equal? (get d :code) "E0201") (string? (get d :name)))))
+    (let ((span (fn (place start end)
+                  (let ((span (span-at sources (place 0) start end)))
+                    (when span (put! span :path (display-path (span :path) here)))
+                    span)))
+          (place (cond
+                   ((> (length frames) 0) (frames 0))
+                   ((> (length located) 0) (located 0))
+                   (else nil))))
+      (when place
+        (let ((token (and unbound?
+                          (place 0)
+                          (source-bytes sources (place 0))
+                          (<= (place 1) (length (source-bytes sources (place 0))))
+                          (token-in-form (source-bytes sources (place 0)) (place 1) (d :name)))))
+          (cond
+            (token (put! d :span (span place token (+ token (length (string->utf8 (d :name)))))))
+            ((> (length frames) 0)
+             (put! d :span (span place (place 1) nil))
+             (put! d :frames (map (fn (f) {:name (f 2) :span (span f (f 1) nil)}) frames)))
+            ;; A read error points at the character where the problem starts.
+            (else (put! d
+                        :span (span place
+                                    (place 1)
+                                    (if (string-starts-with? (get d :code "") "E00")
+                                        (+ (place 1) 1)
+                                        nil)))))))
+      (when (> (length (where 2)) 0)
         (put! d
-              :notes (for ((span :in reached)
-                           (notes :collect-array (str "reached from " (location (tidy! span))) :when span))
-                       => notes)))
-      (when (and candidates (string? (get d :name))) (put! d :suggestions (suggestions (d :name) candidates)))))
+              :notes (let ((notes []))
+                       (for ((place :in (where 2)))
+                         (let ((at (span place (place 1) (+ (place 1) 1))))
+                           (when at (push! notes (str "reached from " (location at))))))
+                       notes)))
+      (when unbound? (put! d :suggestions (suggestions (d :name) (candidates (d :name) (where 3) (where 4))))))))
+
+(def (report d where)
+  "Runtime error d as rendered text. where is the runtime's record of where d happened: [frames located reached space qualifier], whose places are [path offset name]."
+  (unless (get d :span) (place-error! d where))
   (render d))
 
 (def (render-short d)

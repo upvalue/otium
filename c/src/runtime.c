@@ -1052,11 +1052,10 @@ ot_value oti_expand_form(ot_state* rt, ot_value form) {
 /* Evaluate a form with otium.compiler.toplevel. */
 ot_value oti_evaluate_form(ot_state* rt, ot_value form) {
   size_t base = rt->sp;
-  if (!oti_push(rt, form)) return 0;
-  ot_value evaluate = boot_function(rt, "otium.compiler.toplevel", "evaluate");
-  ot_value args = evaluate ? oti_cons(rt, rt->stack[base], OT_EMPTY) : 0;
-  ot_value result =
-      args ? oti_call_list(rt, boot_function(rt, "otium.compiler.toplevel", "evaluate"), args) : 0;
+  oti_push(rt, form);
+  oti_push(rt, boot_function(rt, "otium.compiler.toplevel", "evaluate"));
+  ot_value args = oti_failed(rt) ? 0 : oti_cons(rt, rt->stack[base], OT_EMPTY);
+  ot_value result = args ? oti_call_list(rt, rt->stack[base + 1], args) : 0;
   rt->sp = base;
   return result;
 }
@@ -1068,7 +1067,8 @@ static bool evaluate_top(ot_state* rt, ot_value form, const oti_ast* syntax, siz
   bool nested = rt->frame_count || rt->compiling || rt->evaluating || rt->eval_depth;
   size_t base = nested ? rt->sp : 0, outer = rt->form_offset;
   rt->sp = base;
-  if (!nested && !oti_reclaim(rt)) return false;
+  /* Only a host's text is evaluated from idle, and form is 0 then. */
+  if (!nested && (form || !oti_reclaim(rt))) return false;
   bool evaluating = rt->evaluating;
   rt->evaluating = true;
   rt->form_offset = offset;

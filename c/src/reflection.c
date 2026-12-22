@@ -129,9 +129,10 @@ static ot_value arity_mask(ot_state* rt, ot_value value) {
   return ot_int((((intptr_t)1 << (high - low + 1)) - 1) << low);
 }
 
-/* (%cell-info cell [space]): [namespace name kind public? doc arity-mask value]
- * of a global, by number, where namespace is a number too. nil when it isn't
- * defined, or isn't in namespace space, and #f past the last global. */
+/* (%cell-info cell [space]): [namespace name kind public? doc arity-mask value
+ * defined?] of a global, by number, where namespace is a number too. defined?
+ * is false for a builtin nothing has redefined. nil when the global is unbound
+ * or isn't in namespace space, and #f past the last one. */
 BUILTIN(reflection_cell_info) {
   size_t cell, space = SIZE_MAX;
   if (!oti_natural(rt->stack[first], &cell))
@@ -141,7 +142,7 @@ BUILTIN(reflection_cell_info) {
   if (cell >= rt->global_count) return OT_FALSE;
   const oti_global_info* info = &rt->global_info[cell];
   ot_value value = oti_global_value(rt, (uint32_t)cell);
-  if ((count == 2 && info->space != space) || !info->defined || oti_unbound(value)) return OT_NIL;
+  if ((count == 2 && info->space != space) || oti_unbound(value)) return OT_NIL;
   const char* kind = info->macro ? ":macro" : oti_procedure(value) ? ":function" : ":value";
   size_t base = rt->sp;
   oti_push(rt, value);
@@ -154,6 +155,7 @@ BUILTIN(reflection_cell_info) {
   if (oti_failed(rt)) return 0;
   oti_push(rt, arity_mask(rt, rt->stack[base]));
   oti_push(rt, rt->stack[base]);
+  oti_push(rt, ot_bool(rt->global_info[cell].defined));
   ot_value result = oti_pop_array(rt, base + 1);
   rt->sp = base;
   return result;

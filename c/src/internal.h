@@ -1545,11 +1545,12 @@ static inline ot_value oti_cdr(ot_value pair) { return oti_as_pair(pair)->cdr; }
 
 /* Builtin tables, one per module. */
 extern const oti_builtin_def oti_bytes_builtins[], oti_class_builtins[], oti_collection_builtins[],
-    oti_condition_builtins[], oti_module_builtins[], oti_dev_builtins[], oti_filesystem_builtins[],
-    oti_foreign_builtins[], oti_codegen_builtins[], oti_param_builtins[], oti_thread_builtins[],
-    oti_instance_builtins[], oti_numeric_builtins[], oti_port_builtins[], oti_process_builtins[],
-    oti_record_builtins[], oti_reflection_builtins[], oti_restart_builtins[], oti_string_builtins[],
-    oti_support_builtins[], oti_table_builtins[], oti_time_builtins[];
+    oti_condition_builtins[], oti_diagnostic_builtins[], oti_module_builtins[], oti_dev_builtins[],
+    oti_filesystem_builtins[], oti_foreign_builtins[], oti_codegen_builtins[], oti_param_builtins[],
+    oti_thread_builtins[], oti_instance_builtins[], oti_numeric_builtins[], oti_port_builtins[],
+    oti_process_builtins[], oti_record_builtins[], oti_reflection_builtins[],
+    oti_restart_builtins[], oti_string_builtins[], oti_support_builtins[], oti_table_builtins[],
+    oti_time_builtins[];
 
 /* Plain helpers other modules use in place of calling a builtin. */
 ot_value oti_table_new(ot_state* rt);

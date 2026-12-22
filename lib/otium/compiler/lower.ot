@@ -53,11 +53,19 @@
 
 (def kind-float 4)
 
+(def kind-table 10)
+
+(def kind-keyword 7)
+
+(def kind-symbol 6)
+
+(def kind-string 5)
+
 (def kind-array 8)
 
-(def kind-array-data 12)
+(def kind-array-data 9)
 
-(def kind-record 29)
+(def kind-record 11)
 
 (def offset-array-data 16)
 
@@ -85,7 +93,7 @@
 
 (def offset-bytes-data 24)
 
-(def kind-bytevector 22)
+(def kind-bytevector 12)
 
 (def offset-record-type 16)
 
@@ -992,11 +1000,11 @@
    'int? :int
    'char? :char
    'number? :number
-   'string? 5
-   'symbol? 6
-   'keyword? 7
+   'string? kind-string
+   'symbol? kind-symbol
+   'keyword? kind-keyword
    'array? kind-array
-   'table? 13
+   'table? kind-table
    'bytevector? kind-bytevector
    'float? kind-float
    'record? kind-record})

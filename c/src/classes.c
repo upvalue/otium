@@ -2,12 +2,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* A K_NEXT carries the argument count of the call that made it. */
-static size_t arity(ot_value generic) {
-  return oti_kind(generic, K_GENERIC) ? oti_as_generic(generic)->arity
-                                      : oti_as_next(generic)->count;
-}
-
 bool oti_subtype(ot_value child, ot_value parent) {
   while (oti_kind(child, K_CLASS)) {
     if (child == parent) return true;
@@ -65,24 +59,6 @@ bool oti_classes_init(ot_state* rt) {
   return ok;
 }
 
-static bool applicable(ot_state* rt, ot_value signature, size_t first) {
-  for (size_t i = 0; signature != OT_EMPTY; i++, signature = oti_cdr(signature))
-    if (!oti_subtype(oti_dispatch_type(rt, rt->stack[first + i]), oti_car(signature))) return false;
-  return true;
-}
-
-static bool more_specific(ot_value a, ot_value b) {
-  bool strict = false;
-  while (a != OT_EMPTY) {
-    ot_value x = oti_car(a), y = oti_car(b);
-    if (!oti_subtype(x, y)) return false;
-    if (x != y) strict = true;
-    a = oti_cdr(a);
-    b = oti_cdr(b);
-  }
-  return strict;
-}
-
 /* --- Method caches ----------------------------------------------------------
  *
  * Which method a call runs, and the next-method it gets, depend only on its
@@ -94,11 +70,6 @@ static bool more_specific(ot_value a, ot_value b) {
  * collide, up to CACHE_ROWS, and from then on the newer choice stays. */
 
 enum { CACHE_ROWS = 64, CACHE_ARGUMENTS = 8 };
-
-static ot_value* method_cache(ot_value callable) {
-  return oti_kind(callable, K_GENERIC) ? &oti_as_generic(callable)->cache
-                                       : &oti_as_next(callable)->cache;
-}
 
 static size_t cache_row(const ot_value* types, size_t n, size_t rows) {
   uint32_t h = 0;
@@ -125,7 +96,7 @@ static bool cache_fresh(ot_state* rt, ot_value cache) {
  * even when there's no memory to remember it. */
 static bool cache_store(ot_state* rt, size_t call, size_t n, const ot_value found[2]) {
   size_t rows = 2;
-  ot_value old = *method_cache(rt->stack[call]);
+  ot_value old = oti_as_generic(rt->stack[call])->cache;
   if (cache_fresh(rt, old)) {
     ot_value types[CACHE_ARGUMENTS];
     for (size_t i = 0; i < n; i++) types[i] = oti_dispatch_type(rt, rt->stack[call + 1 + i]);
@@ -142,7 +113,7 @@ static bool cache_store(ot_state* rt, size_t call, size_t n, const ot_value foun
   ot_value cache = oti_alloc(rt, K_ARRAY_DATA, (uint32_t)(1 + rows * (n + 2)), 0);
   if (!cache) return false;
   oti_as_array_data(cache)->items[0] = ot_int((intptr_t)rt->dispatch_epoch);
-  old = *method_cache(rt->stack[call]);
+  old = oti_as_generic(rt->stack[call])->cache;
   if (cache_fresh(rt, old))
     for (size_t i = 0; i < rows / 2; i++) {
       const ot_value* from = oti_as_array_data(old)->items + 1 + (n + 2) * i;
@@ -154,87 +125,44 @@ static bool cache_store(ot_state* rt, size_t call, size_t n, const ot_value foun
   memcpy(row, types, n * sizeof(ot_value));
   row[n] = found[0];
   row[n + 1] = found[1];
-  *method_cache(rt->stack[call]) = cache;
+  oti_as_generic(rt->stack[call])->cache = cache;
   return true;
 }
 
-/* Choose the method for the call of rt->stack[call]: found[0] is its
- * procedure, and found[1] its next-method, #f when no method is left, or nil
- * when it takes none. found is rooted. */
+/* Have Otium choose the method for the call of rt->stack[call]: found[0] is
+ * its procedure, and found[1] its next-method, #f when no method is left, or
+ * nil when it takes none. found is rooted. See %select-method in
+ * core.ot. */
 static bool select_method(ot_state* rt, size_t call, size_t count, ot_value found[2]) {
-  ot_value callable = rt->stack[call];
-  bool initial = oti_kind(callable, K_GENERIC);
-  ot_value methods = initial ? oti_as_generic(callable)->methods : oti_as_next(callable)->methods;
-  ot_value selected = OT_NIL;
-  bool around = false;
-  for (ot_value p = methods; p != OT_EMPTY; p = oti_cdr(p)) {
-    ot_value m = oti_car(p);
-    if (oti_as_method(m)->around && applicable(rt, oti_as_method(m)->signature, call + 1)) {
-      around = true;
-      break;
-    }
-  }
-  for (ot_value p = methods; p != OT_EMPTY; p = oti_cdr(p)) {
-    ot_value m = oti_car(p), signature = oti_as_method(m)->signature;
-    if (oti_as_method(m)->around != around || !applicable(rt, signature, call + 1)) continue;
-    bool dominated = false;
-    for (ot_value q = methods; q != OT_EMPTY; q = oti_cdr(q)) {
-      ot_value other = oti_car(q);
-      if (other != m && oti_as_method(other)->around == around &&
-          applicable(rt, oti_as_method(other)->signature, call + 1) &&
-          more_specific(oti_as_method(other)->signature, signature)) {
-        dominated = true;
-        break;
-      }
-    }
-    if (dominated) continue;
-    if (selected != OT_NIL)
-      return oti_tagged_error(rt, "generic-call", "ambiguous-method", "ambiguous methods", 0, NULL);
-    selected = m;
-  }
-  if (selected == OT_NIL)
-    return oti_tagged_error(rt, "generic-call", "missing-method", "no applicable method", 0, NULL);
-  found[0] = oti_as_method(selected)->procedure;
-  found[1] = OT_NIL;
-  if (!oti_as_method(selected)->next) return true;
-  ot_value live[] = {methods, selected, OT_EMPTY};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 3);
-  bool ok = true;
-  while (ok && live[0] != OT_EMPTY) {
-    ot_value m = oti_car(live[0]);
-    if (m != live[1] && (around || !oti_as_method(m)->around) &&
-        (!initial || applicable(rt, oti_as_method(m)->signature, call + 1))) {
-      ot_value node = oti_cons(rt, m, live[2]);
-      ok = node != 0;
-      if (ok) live[2] = node;
-    }
-    live[0] = oti_cdr(live[0]);
-  }
-  found[1] = OT_FALSE;
-  if (ok && live[2] != OT_EMPTY) {
-    ot_value next = oti_alloc(rt, K_NEXT, 2, OTI_BYTES(oti_next_obj, 2));
-    ok = next != 0;
-    if (ok) {
-      oti_as_next(next)->methods = live[2];
-      oti_as_next(next)->cache = OT_NIL;
-      oti_as_next(next)->count = count;
-      found[1] = next;
-    }
-  }
-  oti_roots_pop(&rt->heap, &roots);
-  return ok;
+  uint32_t select = oti_binding_global(rt, 0, "%select-method", 14, false);
+  if (select == UINT32_MAX) return oti_error(rt, "generics need the core library");
+  size_t base = rt->sp;
+  oti_push(rt, rt->stack[call]);
+  oti_push(rt, oti_as_generic(rt->stack[call])->methods);
+  for (size_t i = 0; i < count; i++) oti_push(rt, oti_dispatch_type(rt, rt->stack[call + 1 + i]));
+  ot_value args = oti_pop_list(rt, base + 2), pair = 0;
+  if (args) args = oti_cons(rt, args, OT_EMPTY);
+  if (args) args = oti_cons(rt, rt->stack[base + 1], args);
+  if (args) args = oti_cons(rt, rt->stack[base], args);
+  if (args) pair = oti_call_list(rt, oti_global_value(rt, select), args);
+  rt->sp = base;
+  if (!pair) return false;
+  if (!oti_kind(pair, K_PAIR)) return oti_error(rt, "invalid method choice");
+  found[0] = oti_car(pair);
+  found[1] = oti_cdr(pair);
+  return true;
 }
 
 bool oti_generic_prepare(ot_state* rt, size_t call, size_t* count) {
   ot_value callable = rt->stack[call];
   size_t n = *count;
-  if (n != arity(callable))
-    return oti_kind(callable, K_GENERIC) ? oti_tagged_error(rt, "generic-call", "wrong-arity",
-                                                            "incorrect generic arity", 0, NULL)
-                                         : oti_tagged_error(rt, "next-method", "wrong-arity",
-                                                            "incorrect next method arity", 0, NULL);
-  ot_value found[2] = {OT_NIL, OT_NIL}, cache = *method_cache(callable);
+  if (n != oti_as_generic(callable)->arity)
+    return oti_as_generic(callable)->name != OT_NIL
+               ? oti_tagged_error(rt, "generic-call", "wrong-arity", "incorrect generic arity", 0,
+                                  NULL)
+               : oti_tagged_error(rt, "next-method", "wrong-arity", "incorrect next method arity",
+                                  0, NULL);
+  ot_value found[2] = {OT_NIL, OT_NIL}, cache = oti_as_generic(callable)->cache;
   if (n <= CACHE_ARGUMENTS && cache_fresh(rt, cache)) {
     ot_value types[CACHE_ARGUMENTS];
     for (size_t i = 0; i < n; i++) types[i] = oti_dispatch_type(rt, rt->stack[call + 1 + i]);
@@ -268,28 +196,6 @@ bool oti_generic_prepare(ot_state* rt, size_t call, size_t* count) {
   return true;
 }
 
-static ot_value copy_signature(ot_state* rt, ot_value source) {
-  ot_value slots[] = {source, OT_EMPTY, OT_EMPTY};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, slots, 3);
-  bool ok = true;
-  while (slots[0] != OT_EMPTY) {
-    ot_value item = oti_car(slots[0]);
-    ot_value node = oti_cons(rt, item == OT_FALSE ? rt->classes[C_OBJECT] : item, OT_EMPTY);
-    if (!node) {
-      ok = false;
-      break;
-    }
-    if (slots[1] == OT_EMPTY) slots[1] = node;
-    else oti_as_pair(slots[2])->cdr = node;
-    slots[2] = node;
-    slots[0] = oti_cdr(slots[0]);
-  }
-  ot_value result = ok ? slots[1] : 0;
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
-}
-
 BUILTIN(class_dispatch_type) {
   if (!oti_classes_init(rt)) return 0;
   return oti_dispatch_type(rt, rt->stack[first]);
@@ -303,175 +209,45 @@ BUILTIN(class_subtype_p) {
   return oti_subtype(child, parent) ? OT_TRUE : OT_FALSE;
 }
 
-BUILTIN(class_define_generic) {
-  if (!oti_classes_init(rt)) return 0;
-  ot_value v = rt->stack[first], n = rt->stack[first + 1];
-  if (!oti_kind(v, K_SYMBOL) || !ot_is_int(n) || ot_to_int(n) < 0)
+/* (%make-generic name arity): a generic without methods. A next-method is one
+ * too, with nil for a name. */
+BUILTIN(class_make_generic) {
+  size_t arity;
+  if (!oti_natural(rt->stack[first + 1], &arity))
     return oti_fail(rt, "invalid generic declaration");
-  size_t length;
-  const char* text = oti_text_bytes(v, &length);
-  if (oti_import_global(rt, text, length) != UINT32_MAX) {
-    oti_tagged_error(rt, "defgeneric", "binding-conflict",
-                     "declaration would replace another binding", 1, &v);
-    return 0;
-  }
-  uint32_t global = oti_global(rt, text, length);
-  if (global == UINT32_MAX || oti_cell_locked(rt, global)) return 0;
-  ot_value existing = oti_global_value(rt, global);
-  size_t wanted = (size_t)ot_to_int(n);
-  if (!oti_unbound(existing) && rt->stack[first + 2] != OT_TRUE) {
-    if (!oti_kind(existing, K_GENERIC) || arity(existing) != wanted) {
-      oti_tagged_error(rt, "defgeneric", "binding-conflict",
-                       "declaration would replace another binding", 0, NULL);
-      return 0;
-    }
-    return existing;
-  }
   ot_value generic = oti_alloc(rt, K_GENERIC, 3, OTI_BYTES(oti_generic_obj, 3));
   if (!generic) return 0;
   oti_generic_obj* g = oti_as_generic(generic);
   g->name = rt->stack[first];
   g->methods = OT_EMPTY;
   g->cache = OT_NIL;
-  g->arity = wanted;
-  oti_set_global(rt, global, generic);
-  rt->global_info[global].defined = 1;
+  g->arity = arity;
   return generic;
 }
 
-/* Validate a method signature against the generic's arity and return a copy
- * with #f specializers replaced by Object. A method definition passes its
- * body's validity; other callers pass NULL. */
-static ot_value class_method_signature(ot_state* rt, const char* who, size_t wanted, ot_value sig,
-                                       const bool* body_ok) {
-  size_t n = 0;
-  ot_value end = sig;
-  for (; oti_kind(end, K_PAIR) && n <= wanted; end = oti_cdr(end), n++) {
-    ot_value type = oti_car(end);
-    if (type != OT_FALSE && !oti_kind(type, K_CLASS)) {
-      oti_tagged_error(rt, who, "invalid-specializer", "expected class", 0, NULL);
-      return 0;
-    }
-  }
-  if (end == OT_EMPTY && n != wanted && body_ok) {
-    oti_tagged_error(rt, who, "wrong-arity", "method arity differs from generic", 0, NULL);
-    return 0;
-  }
-  if (end != OT_EMPTY || n != wanted || (body_ok && !*body_ok)) {
-    oti_tagged_error(rt, who, "invalid-signature", "expected class/wildcard signature", 0, NULL);
-    return 0;
-  }
-  return copy_signature(rt, sig);
-}
-
-static ot_value not_generic(ot_state* rt, const char* who) {
-  oti_tagged_error(rt, who, "not-generic", "expected generic procedure", 0, NULL);
-  return 0;
-}
-
-static bool class_same_method(ot_value method, ot_value signature, bool around) {
-  ot_value a = oti_as_method(method)->signature, b = signature;
-  while (a != OT_EMPTY && oti_car(a) == oti_car(b)) {
-    a = oti_cdr(a);
-    b = oti_cdr(b);
-  }
-  return a == OT_EMPTY && oti_as_method(method)->around == around;
-}
-
-BUILTIN(class_define_method) {
-  if (!oti_classes_init(rt)) return 0;
-  if (!oti_kind(rt->stack[first], K_GENERIC)) return not_generic(rt, "defmethod");
-  ot_value slots[] = {rt->stack[first], OT_NIL, OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, slots, 4);
-  ot_value result = 0;
-  rt->dispatch_epoch++;
-  slots[1] = class_method_signature(rt, "defmethod", arity(slots[0]), rt->stack[first + 1],
-                                    &(bool){oti_kind(rt->stack[first + 2], K_CLOSURE)});
-  if (!slots[1]) goto done;
-  bool around = rt->stack[first + 3] == OT_TRUE;
-  slots[2] = oti_alloc(rt, K_METHOD, 2, OTI_BYTES(oti_method_obj, 2));
-  if (!slots[2]) goto done;
-  oti_method_obj* method = oti_as_method(slots[2]);
-  method->around = around;
-  method->next = rt->stack[first + 4] == OT_TRUE;
-  method->signature = slots[1];
-  method->procedure = rt->stack[first + 2];
-  for (ot_value p = oti_as_generic(slots[0])->methods; p != OT_EMPTY; p = oti_cdr(p))
-    if (class_same_method(oti_car(p), slots[1], around)) {
-      oti_as_pair(p)->car = slots[2];
-      result = slots[0];
-      goto done;
-    }
-  slots[3] = oti_cons(rt, slots[2], oti_as_generic(slots[0])->methods);
-  if (!slots[3]) goto done;
-  oti_as_generic(slots[0])->methods = slots[3];
-  result = slots[0];
-done:
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
-}
-
-BUILTIN(class_remove_method) {
-  if (!oti_classes_init(rt)) return 0;
-  if (!oti_kind(rt->stack[first], K_GENERIC)) return not_generic(rt, "remove-method!");
-  ot_value slots[] = {rt->stack[first], OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, slots, 2);
-  ot_value result = 0;
-  slots[1] =
-      class_method_signature(rt, "remove-method!", arity(slots[0]), rt->stack[first + 1], NULL);
-  if (!slots[1]) goto done;
-  bool around = false;
-  if (count == 3) {
-    ot_value qualifier = rt->stack[first + 2];
-    if (oti_kind(qualifier, K_KEYWORD) && !strcmp((char*)oti_bytes_data(qualifier), ":around"))
-      around = true;
-    else if (!oti_kind(qualifier, K_SYMBOL) ||
-             strcmp((char*)oti_bytes_data(qualifier), "primary")) {
-      oti_fail(rt, "invalid method qualifier");
-      goto done;
-    }
-  }
-  rt->dispatch_epoch++;
-  ot_value previous = OT_NIL;
-  result = OT_FALSE;
-  for (ot_value p = oti_as_generic(slots[0])->methods; p != OT_EMPTY; p = oti_cdr(p)) {
-    if (class_same_method(oti_car(p), slots[1], around)) {
-      if (previous == OT_NIL) oti_as_generic(slots[0])->methods = oti_cdr(p);
-      else oti_as_pair(previous)->cdr = oti_cdr(p);
-      result = OT_TRUE;
-      break;
-    }
-    previous = p;
-  }
-done:
-  oti_roots_pop(&rt->heap, &roots);
-  return result;
-}
-
+/* (%generic-methods generic [methods]): its methods, as %select-method takes
+ * them, and with methods, set them. */
 BUILTIN(class_generic_methods) {
-  if (!oti_classes_init(rt)) return 0;
-  if (!oti_kind(rt->stack[first], K_GENERIC)) return not_generic(rt, "generic-methods");
-  /* The value stack holds ((qualifier signature) ...) so far, and then the
-   * method being described. */
-  size_t base = rt->sp;
-  oti_push(rt, OT_EMPTY);
-  for (ot_value p = oti_as_generic(rt->stack[first])->methods; p != OT_EMPTY;) {
-    oti_push(rt, p);
-    bool around = oti_as_method(oti_car(p))->around;
-    oti_push(rt, oti_name(rt, around ? K_KEYWORD : K_SYMBOL, around ? ":around" : "primary"));
-    if (oti_failed(rt)) return 0;
-    oti_push(rt, copy_signature(rt, oti_as_method(oti_car(rt->stack[base + 1]))->signature));
-    ot_value entry = oti_pop_list(rt, base + 2);
-    ot_value rest = entry ? oti_cons(rt, entry, rt->stack[base]) : 0;
-    if (!rest) return 0;
-    p = oti_cdr(rt->stack[base + 1]);
-    rt->stack[base] = rest;
-    rt->sp = base + 1;
+  if (!oti_kind(rt->stack[first], K_GENERIC))
+    return oti_fail_type(rt, self->name, "a generic", rt->stack[first]);
+  oti_generic_obj* g = oti_as_generic(rt->stack[first]);
+  if (count == 2) {
+    g->methods = rt->stack[first + 1];
+    rt->dispatch_epoch++;
   }
-  rt->sp = base;
-  return rt->stack[base];
+  return g->methods;
+}
+
+/* A next-method doesn't count as one. */
+BUILTIN(class_generic_p) {
+  ot_value v = rt->stack[first];
+  return ot_bool(oti_kind(v, K_GENERIC) && oti_as_generic(v)->name != OT_NIL);
+}
+
+BUILTIN(class_generic_arity) {
+  if (!oti_kind(rt->stack[first], K_GENERIC))
+    return oti_fail_type(rt, self->name, "a generic", rt->stack[first]);
+  return ot_int((intptr_t)oti_as_generic(rt->stack[first])->arity);
 }
 
 /* The class's name qualified by its owner, as in user/Point. */
@@ -489,11 +265,10 @@ const oti_builtin_def oti_class_builtins[] = {
     {"class?", 1, 1, oti_kind_p, .op = K_CLASS},
     {"dispatch-type", 1, 1, class_dispatch_type},
     {"class-subtype?", 2, 2, class_subtype_p},
-    {"generic?", 1, 1, oti_kind_p, .op = K_GENERIC},
-    {"generic-methods", 1, 1, class_generic_methods},
-    {"%define-generic", 3, 3, class_define_generic},
-    {"%define-method", 5, 5, class_define_method},
-    {"remove-method!", 2, 3, class_remove_method},
+    {"generic?", 1, 1, class_generic_p},
+    {"%make-generic", 2, 2, class_make_generic},
+    {"%generic-methods", 1, 2, class_generic_methods},
+    {"%generic-arity", 1, 1, class_generic_arity},
     {"type-name", 1, 1, class_type_name},
     {0},
 };

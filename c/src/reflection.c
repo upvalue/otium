@@ -27,7 +27,6 @@ static const struct {
     [K_RESTART] = {":restart", C_OTHER, false},
     [K_PORT] = {":port", C_PORT, false},
     [K_INSTANCE] = {":instance", C_OTHER, false},
-    [K_NEXT] = {":function", C_PROCEDURE, true},
     [K_RECORD_TYPE] = {":record-type", C_TYPE, false},
     [K_RECORD] = {":record", C_OTHER, false},
     [K_FOREIGN_LAYOUT] = {":foreign-layout", C_TYPE, false},

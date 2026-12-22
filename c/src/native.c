@@ -1829,7 +1829,7 @@ static W dispatch(ot_state* rt) {
       if (!oti_spread(rt, base, &argc)) oti_native_raise(rt);
       continue;
     }
-    if (oti_kind(f, K_GENERIC) || oti_kind(f, K_NEXT)) {
+    if (oti_kind(f, K_GENERIC)) {
       if (!oti_generic_prepare(rt, base, &argc)) oti_native_raise(rt);
       continue;
     }

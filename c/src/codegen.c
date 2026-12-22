@@ -125,6 +125,35 @@ BUILTIN(codegen_cell_define) {
   return 0;
 }
 
+/* (%own-binding name): what name is bound to in the current namespace itself:
+ * [value], nil when it isn't, or #f when an import has the name. */
+BUILTIN(codegen_own_binding) {
+  ot_value name = rt->stack[first];
+  if (!oti_kind(name, K_SYMBOL)) return oti_fail_type(rt, self->name, "a symbol", name);
+  size_t length;
+  const char* text = oti_text_bytes(name, &length);
+  if (oti_import_global(rt, text, length) != UINT32_MAX) return OT_FALSE;
+  uint32_t cell = oti_global(rt, text, length);
+  if (cell == UINT32_MAX) return 0;
+  size_t base = rt->sp;
+  if (oti_unbound(oti_global_value(rt, cell))) return OT_NIL;
+  oti_push(rt, oti_global_value(rt, cell));
+  return oti_pop_array(rt, base);
+}
+
+/* (%define! name value): define name in the current namespace. */
+BUILTIN(codegen_define) {
+  ot_value name = rt->stack[first];
+  if (!oti_kind(name, K_SYMBOL)) return oti_fail_type(rt, self->name, "a symbol", name);
+  size_t length;
+  const char* text = oti_text_bytes(name, &length);
+  uint32_t cell = oti_global(rt, text, length);
+  if (cell == UINT32_MAX || oti_cell_locked(rt, cell)) return 0;
+  oti_set_global(rt, cell, rt->stack[first + 1]);
+  rt->global_info[cell].defined = 1;
+  return rt->stack[first + 1];
+}
+
 BUILTIN(codegen_core_cell) {
   uint32_t cell = 0;
   if (!cell_arg(rt, "%native-core-cell?", rt->stack[first], &cell)) return 0;
@@ -382,6 +411,8 @@ const oti_builtin_def oti_codegen_builtins[] = {
     {"%set-namespace", 1, 1, codegen_set_namespace},
     {"%symbol-serial", 1, 1, codegen_symbol_serial},
     {"%native-cell-define", 1, 2, codegen_cell_define},
+    {"%own-binding", 1, 1, codegen_own_binding},
+    {"%define!", 2, 2, codegen_define},
     {"%native-core-cell?", 1, 1, codegen_core_cell},
     {"%core-locked?", 0, 0, codegen_core_locked},
     {"%native-builtin", 1, 1, codegen_builtin},

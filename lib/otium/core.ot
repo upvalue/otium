@@ -599,7 +599,7 @@ Includes runtime builtins, special forms, and the Otium prelude."
 
 ;; Reference text for builtins and special forms, from otium.reference, which is
 ;; loaded on first use. An empty table when it can't be loaded.
-(def- %reference {})
+(def %reference {})
 
 (def- (reference-text name)
   (unless (%reference :entries)
@@ -1122,6 +1122,118 @@ Includes runtime builtins, special forms, and the Otium prelude."
     (if (and (>= n 0) (<= n 9))
         n
         nil)))
+
+;; --- Generic functions ---------------------------------------------------------
+;;
+;; A generic's methods are a list, newest first, of arrays: a class for each
+;; argument, the procedure, whether it is an :around method, and whether it
+;; takes next. C calls %select-method for the classes of a call's arguments,
+;; and remembers the answer until a method or class changes (classes.c).
+
+;; lint: allow(rest-arguments) an error names whatever values are at fault
+(def- (generic-error who tag message . data)
+  (error {:type 'error :message message :who who :data (apply array tag data)}))
+
+(def- (applicable? signature types)
+  (if (null? signature)
+      #t
+      (and (class-subtype? (car types) (car signature)) (applicable? (cdr signature) (cdr types)))))
+
+;; Whether each class of a is a class of b's or below it, and not all the same.
+(def- (more-specific? a b)
+  (let loop ((a a)
+             (b b)
+             (strict #f))
+    (if (null? a)
+        strict
+        (and (class-subtype? (car a) (car b)) (loop (cdr a) (cdr b) (or strict (not (eq? (car a) (car b)))))))))
+
+(def (%select-method generic methods types)
+  "The method of generic to call for arguments of these classes, as (procedure . next). next is what a method that takes it is given: a generic of the methods left, or #f when none are. It is nil for a method that doesn't."
+  (let ((usable (filter (fn (m) (applicable? (m 0) types)) methods)))
+    (let ((around? (not (nil? (exists (fn (m) (m 2)) usable)))))
+      (let ((level (filter (fn (m) (eq? (m 2) around?)) usable)))
+        (let ((best (filter (fn (m) (not (exists (fn (other) (more-specific? (other 0) (m 0))) level))) level)))
+          (when (null? best) (generic-error "generic-call" 'missing-method "no applicable method"))
+          (when (pair? (cdr best)) (generic-error "generic-call" 'ambiguous-method "ambiguous methods"))
+          (let ((chosen (car best)))
+            (cons (chosen 1)
+                  (if (chosen 3)
+                      (let ((left (filter (fn (m) (and (not (eq? m chosen)) (or around? (not (m 2))))) usable)))
+                        (if (null? left)
+                            #f
+                            (let ((next (%make-generic nil (%generic-arity generic))))
+                              (%generic-methods next left)
+                              next)))
+                      nil))))))))
+
+(def (%define-generic name arity reset?)
+  (let ((bound (%own-binding name)))
+    (cond
+      ((eq? bound #f) (generic-error "defgeneric" 'binding-conflict "declaration would replace another binding" name))
+      ((and bound (not reset?))
+       (unless (and (generic? (bound 0)) (= (%generic-arity (bound 0)) arity))
+         (generic-error "defgeneric" 'binding-conflict "declaration would replace another binding"))
+       (bound 0))
+      (else (%define! name (%make-generic name arity))))))
+
+;; signature with Object for each #f, after checking it.
+(def- (method-signature who generic signature defining?)
+  (unless (generic? generic) (generic-error who 'not-generic "expected generic procedure"))
+  (when (list? signature)
+    (for-each (fn (type)
+                (unless (or (eq? type #f) (class? type)) (generic-error who 'invalid-specializer "expected class")))
+              signature))
+  (unless (and (list? signature) (= (length signature) (%generic-arity generic)))
+    (if (and defining? (list? signature))
+        (generic-error who 'wrong-arity "method arity differs from generic")
+        (generic-error who 'invalid-signature "expected class/wildcard signature")))
+  (map (fn (type) (or type Object)) signature))
+
+(def- (same-method? m signature around?)
+  (and (eq? (m 2) around?)
+       (let loop ((a (m 0))
+                  (b signature))
+         (or (null? a) (and (eq? (car a) (car b)) (loop (cdr a) (cdr b)))))))
+
+(def (%define-method generic signature procedure around? next?)
+  (let ((signature (method-signature "defmethod" generic signature #t)))
+    (unless (procedure? procedure) (generic-error "defmethod" 'invalid-signature "expected class/wildcard signature"))
+    (let ((method [signature procedure around? next?])
+          (methods (%generic-methods generic)))
+      (%generic-methods generic
+                        (if (exists (fn (m) (same-method? m signature around?)) methods)
+                            (map (fn (m)
+                                   (if (same-method? m signature around?)
+                                       method
+                                       m))
+                                 methods)
+                            (cons method methods)))
+      generic)))
+
+(def (remove-method! generic signature &optional (qualifier 'primary))
+  "(remove-method! generic signature [qualifier])\nRemove a method with the given class/#f signature and return whether one existed. Object and #f both mean unspecialized. The qualifier defaults to primary; :around removes a wrapper."
+  (let ((signature (method-signature "remove-method!" generic signature #f)))
+    (unless (or (eq? qualifier 'primary) (eq? qualifier :around)) (error "invalid method qualifier"))
+    (let ((methods (%generic-methods generic))
+          (around? (eq? qualifier :around)))
+      (let ((left (filter (fn (m) (not (same-method? m signature around?))) methods)))
+        (%generic-methods generic left)
+        (< (length left) (length methods))))))
+
+(def (generic-methods generic)
+  "(generic-methods generic)\nReturn detached (qualifier signature) lists. Qualifiers are primary or :around. Signatures contain class descriptors; Object represents an unspecialized argument."
+  (unless (generic? generic) (generic-error "generic-methods" 'not-generic "expected generic procedure"))
+  (reverse (map (fn (m)
+                  (list (if (m 2)
+                            :around 'primary)
+                        (map identity (m 0))))
+                (%generic-methods generic))))
+
+(defgeneric (update-instance instance old-slots))
+
+(defmethod (update-instance instance old-slots)
+  nil)
 
 (defgeneric (close resource outcome))
 

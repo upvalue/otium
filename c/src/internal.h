@@ -38,6 +38,8 @@
 #define OTI_UNPOISON(p, n) ((void)0)
 #endif
 
+/* The kinds of object. Compiled code tests and makes objects of the first
+ * ones, whose numbers are written into lib/otium/compiler/lower.ot. */
 enum {
   K_PAIR = 1,
   K_BOX,
@@ -47,33 +49,34 @@ enum {
   K_SYMBOL,
   K_KEYWORD,
   K_ARRAY,
+  K_ARRAY_DATA,
+  K_TABLE,
+  K_RECORD,
+  K_BYTEVECTOR,
+
   K_FOREIGN_LIBRARY,
   K_FOREIGN_FUNCTION,
   K_POINTER,
-  K_ARRAY_DATA,
-  K_TABLE,
   K_TABLE_DATA,
   K_CLASS,
   K_GENERIC,
-  K_METHOD,
   K_MACRO,
   K_BUFFER,
   K_BUFFER_DATA,
   K_PARAM,
-  K_BYTEVECTOR,
   K_RESTART,
   K_PORT,
   K_LAYOUT,
   K_INSTANCE,
-  K_NEXT,
   K_RECORD_TYPE,
-  K_RECORD,
   K_FOREIGN_LAYOUT,
   K_NATIVE,
   K_HOST_OBJECT,
   K_THREAD,
   K_WAITQ
 };
+
+_Static_assert(K_CLOSURE == 3 && K_BYTEVECTOR == 12, "kinds lower.ot numbers");
 
 enum { V_UNBOUND = 18, TAG_CHAR = 22, TAG_BUILTIN = 26 };
 
@@ -1360,23 +1363,6 @@ OTI_LAYOUT(oti_generic_obj, 3, arity);
 
 typedef struct {
   oti_object_header header;
-  ot_value signature, procedure;
-  bool around, next;
-} oti_method_obj;
-
-OTI_LAYOUT(oti_method_obj, 2, around);
-
-/* The remaining method chain for next-method, and the call's argument count. */
-typedef struct {
-  oti_object_header header;
-  ot_value methods, cache;
-  size_t count;
-} oti_next_obj;
-
-OTI_LAYOUT(oti_next_obj, 2, count);
-
-typedef struct {
-  oti_object_header header;
   ot_value name, value;
 } oti_param_obj;
 
@@ -1454,12 +1440,6 @@ static inline oti_instance_obj* oti_as_instance(ot_value v) {
 static inline oti_generic_obj* oti_as_generic(ot_value v) {
   return OTI_CAST(oti_generic_obj, K_GENERIC, v);
 }
-
-static inline oti_method_obj* oti_as_method(ot_value v) {
-  return OTI_CAST(oti_method_obj, K_METHOD, v);
-}
-
-static inline oti_next_obj* oti_as_next(ot_value v) { return OTI_CAST(oti_next_obj, K_NEXT, v); }
 
 static inline oti_param_obj* oti_as_param(ot_value v) {
   return OTI_CAST(oti_param_obj, K_PARAM, v);

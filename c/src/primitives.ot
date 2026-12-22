@@ -231,8 +231,6 @@
 (def quit exit)
 (def type-descriptor? class?)
 
-(defgeneric (update-instance instance old-slots))
-(defmethod (update-instance instance old-slots) nil)
 
 (ns otium.process)
 (def (write-error text) (display-to (current-error-port) text))

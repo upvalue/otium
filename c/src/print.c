@@ -252,6 +252,10 @@ static void print_value(ot_state* rt, oti_out* out, ot_value v, unsigned depth) 
         break;
       }
       case K_GENERIC:
+        if (oti_as_generic(v)->name == OT_NIL) {
+          oti_puts(out, "#<next-method>");
+          break;
+        }
         oti_puts(out, "#<function ");
         print_value(rt, out, oti_as_generic(v)->name, depth + 1);
         oti_puts(out, ">");
@@ -273,8 +277,6 @@ static void print_value(ot_state* rt, oti_out* out, ot_value v, unsigned depth) 
         break;
       }
       case K_WAITQ: oti_puts(out, "#<wait-queue>"); break;
-      case K_METHOD: oti_puts(out, "#<method>"); break;
-      case K_NEXT: oti_puts(out, "#<next-method>"); break;
       case K_BOX: oti_puts(out, "#<box>"); break;
       case K_LAYOUT: oti_puts(out, "#<layout>"); break;
       default: oti_putf(out, "#<object %u>", (unsigned)object_kind(v)); break;

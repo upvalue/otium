@@ -834,7 +834,7 @@ static inline ot_value oti_alloc(ot_state* rt, uint32_t kind, uint32_t fields, s
     if (__builtin_expect(size <= h->ready - h->used && size < OTI_LARGE_MIN, 1)) {
       oti_object_header* o = (oti_object_header*)(h->start + h->used);
       h->used += size;
-      *o = (oti_object_header){.size = size, .fields = fields, .kind = kind & 255};
+      *o = object_new_header(kind, fields, size);
       if (size > base) memset((unsigned char*)o + base, 0, size - base);
       return (ot_value)o;
     }
@@ -1379,8 +1379,7 @@ static inline oti_pair_obj* oti_as_pair(ot_value v) { return OTI_CAST(oti_pair_o
 #define OTI_LOCATED_PAIR_BYTES sizeof(size_t)
 
 static inline bool oti_pair_offset(ot_value v, size_t* offset) {
-  if (!oti_kind(v, K_PAIR) ||
-      oti_as_pair(v)->header.size < sizeof(oti_pair_obj) + OTI_LOCATED_PAIR_BYTES)
+  if (!oti_kind(v, K_PAIR) || object_size(v) < sizeof(oti_pair_obj) + OTI_LOCATED_PAIR_BYTES)
     return false;
   memcpy(offset, object_bytes(v), sizeof(*offset));
   return true;
@@ -1503,16 +1502,14 @@ static inline oti_layout_obj* oti_as_layout(ot_value v) {
 }
 
 static inline size_t oti_layout_slots(ot_value v) {
-  return oti_as_layout(v)->header.fields / OTI_SLOT_FIELDS;
+  return object_field_count(v) / OTI_SLOT_FIELDS;
 }
 
 static inline oti_record_type_obj* oti_as_record_type(ot_value v) {
   return OTI_CAST(oti_record_type_obj, K_RECORD_TYPE, v);
 }
 
-static inline size_t oti_record_type_fields(ot_value v) {
-  return oti_as_record_type(v)->header.fields - 1;
-}
+static inline size_t oti_record_type_fields(ot_value v) { return object_field_count(v) - 1; }
 
 static inline bool* oti_record_type_immutable(ot_value v) {
   (void)oti_as_record_type(v);

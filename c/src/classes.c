@@ -78,7 +78,7 @@ static size_t cache_row(const ot_value* types, size_t n, size_t rows) {
 }
 
 static size_t cache_rows(ot_value cache, size_t n) {
-  return (oti_as_array_data(cache)->header.fields - 1) / (n + 2);
+  return (object_field_count(cache) - 1) / (n + 2);
 }
 
 /* The row for types: its procedure is nil when the row is empty. */

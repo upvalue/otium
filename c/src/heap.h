@@ -183,6 +183,8 @@ static inline void oti_heap_set_ready(oti_heap* h, size_t ready) {
 void oti_heap_collect(oti_heap* h);
 /* Inside the weak hook: where v lives now, or 0 if it died. */
 ot_value oti_heap_survivor(oti_heap* h, ot_value v);
+/* Keep an object where it is from now on. */
+void oti_heap_pin(ot_value v);
 /* Whether v is the address of memory the heap manages. For assertions. */
 bool oti_heap_contains(const oti_heap* h, ot_value v);
 /* Zero means exhaustion. Every live managed value must be rooted across this call.
@@ -213,13 +215,26 @@ typedef struct {
  * captured values. internal.h checks that K_CLOSURE has this number. */
 #define OTI_CODE_PREFIX_KIND 3
 
+static inline oti_object_header object_new_header(uint32_t kind, uint32_t fields, size_t size) {
+  return (oti_object_header){.size = (uint32_t)size, .fields = fields, .kind = kind & 255};
+}
+
+/* The object's bytes, header included, and how many traced fields it has. */
+static inline size_t object_size(ot_value object) { return ((oti_object_header*)object)->size; }
+
+static inline uint32_t object_field_count(ot_value object) {
+  return ((oti_object_header*)object)->fields;
+}
+
+static inline uint32_t object_gc(ot_value object) { return ((oti_object_header*)object)->gc; }
+
 static inline ot_value* object_fields(ot_value object) {
   oti_object_header* o = (oti_object_header*)object;
   return (ot_value*)(o + 1) + ((o->kind & 255) == OTI_CODE_PREFIX_KIND);
 }
 
 static inline void* object_bytes(ot_value object) {
-  return object_fields(object) + ((oti_object_header*)object)->fields;
+  return object_fields(object) + object_field_count(object);
 }
 
 static inline uint32_t object_kind(ot_value object) {

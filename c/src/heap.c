@@ -372,7 +372,7 @@ static void heap_mark(oti_heap* h, ot_value v) {
   oti_object_header* o = heap_header(v);
   uint8_t epoch = (uint8_t)h->epoch;
   o->gc = (o->gc & ~(OTI_GC_EPOCH | OTI_GC_RECLAIM)) | epoch;
-  size_t size = o->size;
+  size_t size = object_size(v);
   h->marked_bytes += size;
   if (size < OTI_LARGE_MIN) {
     oti_chunk* c = heap_chunk_of(o);
@@ -385,7 +385,7 @@ static void heap_mark(oti_heap* h, ot_value v) {
       for (size_t i = first, last = heap_line_index((unsigned char*)o + size - 1); i <= last; i++)
         lines[i] = epoch;
   }
-  if (o->fields) heap_push(h, v);
+  if (object_field_count(v)) heap_push(h, v);
 }
 
 static inline ot_value heap_forwarded(ot_value v) {
@@ -414,7 +414,7 @@ static unsigned char* heap_evacuation_space(oti_heap* h, size_t size) {
 /* Copy v out of its block and leave its new address behind. */
 static ot_value heap_evacuate(oti_heap* h, ot_value v) {
   oti_object_header* o = heap_header(v);
-  size_t size = o->size;
+  size_t size = object_size(v);
   unsigned char* p = heap_evacuation_space(h, size);
   if (!p) return 0;
   /* Most objects are a few words, where calling memcpy costs more than the
@@ -432,13 +432,13 @@ static ot_value heap_evacuate(oti_heap* h, ot_value v) {
 static inline void heap_trace(oti_heap* h, ot_value* slot) {
   ot_value v = *slot;
   if (!value_is_ptr(v)) return;
-  uint32_t gc = heap_header(v)->gc;
+  uint32_t gc = object_gc(v);
   if (gc & OTI_GC_FORWARDED) {
     *slot = heap_forwarded(v);
     return;
   }
   if ((gc & OTI_GC_EPOCH) == h->epoch) return;
-  if (h->evacuating && !(gc & OTI_GC_PINNED) && heap_header(v)->size < OTI_LARGE_MIN &&
+  if (h->evacuating && !(gc & OTI_GC_PINNED) && object_size(v) < OTI_LARGE_MIN &&
       heap_block_info((void*)v)->state == BLOCK_EVACUATE) {
     ot_value copy = heap_evacuate(h, v);
     if (copy) *slot = v = copy;
@@ -452,7 +452,7 @@ static void heap_drain_in_order(oti_heap* h) {
   ot_value v;
   while (heap_pop(h, &v)) {
     ot_value* fields = object_fields(v);
-    for (uint32_t i = 0, n = heap_header(v)->fields; i < n; i++) heap_trace(h, &fields[i]);
+    for (uint32_t i = 0, n = object_field_count(v); i < n; i++) heap_trace(h, &fields[i]);
   }
 }
 
@@ -480,7 +480,7 @@ static void heap_drain_prefetching(oti_heap* h) {
       continue;
     }
     ot_value* fields = object_fields(v);
-    for (uint32_t i = 0, n = heap_header(v)->fields; i < n; i++) {
+    for (uint32_t i = 0, n = object_field_count(v); i < n; i++) {
       if (!value_is_ptr(fields[i])) continue;
       __builtin_prefetch((void*)fields[i]);
       if (queued == OTI_PREFETCH) {
@@ -628,12 +628,12 @@ static void heap_sweep(oti_heap* h) {
   }
   for (oti_large *l = h->large, *next; l; l = next) {
     next = l->next;
-    oti_object_header* o = heap_header(heap_large_object(l));
-    if ((o->gc & OTI_GC_EPOCH) == epoch) continue;
+    ot_value o = heap_large_object(l);
+    if ((object_gc(o) & OTI_GC_EPOCH) == epoch) continue;
     if (l->previous) l->previous->next = next;
     else h->large = next;
     if (next) next->previous = l->previous;
-    h->large_bytes -= o->size;
+    h->large_bytes -= object_size(o);
     free(l);
   }
   h->live_lines = live_lines;
@@ -676,18 +676,19 @@ static bool heap_verify_visit(oti_verify* v, ot_value value) {
   }
   v->seen[i] = value;
   v->count++;
-  oti_object_header* o = heap_header(value);
+  uint32_t gc = object_gc(value);
+  size_t size = object_size(value);
   const char* problem = NULL;
-  if (o->gc & OTI_GC_FORWARDED) problem = "a forwarded object";
-  else if ((o->gc & OTI_GC_EPOCH) != v->heap->epoch) problem = "an unmarked object";
-  else if (o->size % 8 || !object_kind(value) ||
-           (size_t)((unsigned char*)object_bytes(value) - (unsigned char*)o) > o->size)
+  if (gc & OTI_GC_FORWARDED) problem = "a forwarded object";
+  else if ((gc & OTI_GC_EPOCH) != v->heap->epoch) problem = "an unmarked object";
+  else if (size % 8 || !object_kind(value) ||
+           (size_t)((unsigned char*)object_bytes(value) - (unsigned char*)value) > size)
     problem = "a bad header";
-  else if (o->size < OTI_LARGE_MIN) {
-    uint8_t state = heap_block_info(o)->state;
+  else if (size < OTI_LARGE_MIN) {
+    uint8_t state = heap_block_info((void*)value)->state;
     if (!oti_heap_contains(v->heap, value) || (state != BLOCK_USED && state != BLOCK_EVACUATE))
       problem = "an object outside the blocks in use";
-    else if (heap_block_lines(o)[heap_line_index(o)] != v->heap->epoch)
+    else if (heap_block_lines((void*)value)[heap_line_index((void*)value)] != v->heap->epoch)
       problem = "an object on an unmarked line";
   }
   if (problem) {
@@ -696,12 +697,13 @@ static bool heap_verify_visit(oti_verify* v, ot_value value) {
             "object at %p\n",
             problem, object_kind(value), v->field, v->parent ? object_kind(v->parent) : 0,
             (void*)v->parent);
-    fprintf(stderr, "  epoch %u; object %p gc %#x", v->heap->epoch, (void*)value, o->gc);
-    if (o->size < OTI_LARGE_MIN) fprintf(stderr, " block state %u", heap_block_info(o)->state);
+    fprintf(stderr, "  epoch %u; object %p gc %#x", v->heap->epoch, (void*)value, gc);
+    if (size < OTI_LARGE_MIN)
+      fprintf(stderr, " block state %u", heap_block_info((void*)value)->state);
     if (v->parent) {
-      oti_object_header* p = heap_header(v->parent);
-      fprintf(stderr, "; parent gc %#x", p->gc);
-      if (p->size < OTI_LARGE_MIN) fprintf(stderr, " block state %u", heap_block_info(p)->state);
+      fprintf(stderr, "; parent gc %#x", object_gc(v->parent));
+      if (object_size(v->parent) < OTI_LARGE_MIN)
+        fprintf(stderr, " block state %u", heap_block_info((void*)v->parent)->state);
     }
     fputc('\n', stderr);
     abort();
@@ -734,7 +736,7 @@ static void heap_verify(oti_heap* h) {
   while (v.work_count) {
     ot_value object = v.work[--v.work_count];
     ot_value* fields = object_fields(object);
-    for (uint32_t i = 0, n = heap_header(object)->fields; i < n; i++) {
+    for (uint32_t i = 0, n = object_field_count(object); i < n; i++) {
       v.parent = object;
       v.field = i;
       heap_verify_visit(&v, fields[i]);
@@ -796,17 +798,19 @@ static void heap_collect(oti_heap* h, bool defragment) {
 void oti_heap_collect(oti_heap* h) { heap_collect(h, false); }
 
 ot_value oti_heap_survivor(oti_heap* h, ot_value v) {
-  oti_object_header* o = heap_header(v);
-  if (o->gc & OTI_GC_FORWARDED) return heap_forwarded(v);
-  return (o->gc & OTI_GC_EPOCH) == h->epoch ? v : 0;
+  uint32_t gc = object_gc(v);
+  if (gc & OTI_GC_FORWARDED) return heap_forwarded(v);
+  return (gc & OTI_GC_EPOCH) == h->epoch ? v : 0;
 }
+
+void oti_heap_pin(ot_value v) { heap_header(v)->gc |= OTI_GC_PINNED; }
 
 bool oti_heap_contains(const oti_heap* h, ot_value v) {
   for (const oti_chunk* c = h->chunks; c; c = c->next)
     if (heap_chunk_of((void*)v) == c && heap_block_index((void*)v) >= META_BLOCKS) return true;
   for (oti_large* l = h->large; l; l = l->next) {
     ot_value o = heap_large_object(l);
-    if (v >= o && v - o < heap_header(o)->size) return true;
+    if (v >= o && v - o < object_size(o)) return true;
   }
   return false;
 }
@@ -889,7 +893,7 @@ ot_value oti_heap_alloc(oti_heap* h, uint32_t kind, uint32_t fields, size_t byte
   unsigned char* p = heap_place(h, size);
   if (!p && !(p = heap_place_after_collecting(h, size))) return 0;
   oti_object_header* o = (oti_object_header*)p;
-  *o = (oti_object_header){.size = (uint32_t)size, .fields = fields, .kind = kind & 255};
+  *o = object_new_header(kind, fields, size);
   ot_value* slots = object_fields((ot_value)o);
   for (uint32_t i = 0; i < fields; i++) slots[i] = OT_NIL;
   memset((unsigned char*)o + base, 0, size - base);

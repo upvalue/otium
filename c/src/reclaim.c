@@ -69,9 +69,7 @@ static bool mark_function(oti_reclaim_mark* m, uint32_t id) {
   return enqueue(m, id, true);
 }
 
-static bool reached(ot_value value) {
-  return (((oti_object_header*)value)->gc & OTI_GC_RECLAIM) != 0;
-}
+static bool reached(ot_value value) { return (object_gc(value) & OTI_GC_RECLAIM) != 0; }
 
 static bool mark_value(oti_reclaim_mark* m, ot_value value) {
   if (!value_is_ptr(value)) return true;
@@ -143,9 +141,9 @@ bool oti_reclaim(ot_state* rt) {
 #endif
           ok = mark_function(&m, oti_closure_function(task.value));
       }
-      oti_object_header* object = (oti_object_header*)task.value;
       ot_value* fields = object_fields(task.value);
-      for (size_t i = 0; ok && i < object->fields; i++) ok = mark_value(&m, fields[i]);
+      for (size_t i = 0; ok && i < object_field_count(task.value); i++)
+        ok = mark_value(&m, fields[i]);
     }
   }
   if (ok) {

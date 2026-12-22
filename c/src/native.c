@@ -1981,8 +1981,7 @@ uintptr_t oti_native_cell_entry(ot_state* rt, ot_value value) {
 
 bool oti_native_evaluator(ot_state* rt, ot_value v, uint32_t space) {
   return oti_kind(v, K_CLOSURE) && oti_as_closure(v)->code == rt->native_stubs[STUB_EVALUATOR] &&
-         oti_as_closure(v)->header.fields == 1 &&
-         oti_as_closure(v)->captures[0] == ot_int((intptr_t)space);
+         object_field_count(v) == 1 && oti_as_closure(v)->captures[0] == ot_int((intptr_t)space);
 }
 
 ot_value oti_native_make_evaluator(ot_state* rt, uint32_t space) {

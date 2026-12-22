@@ -1487,7 +1487,7 @@ ot_value oti_thread_make_waitq(ot_state* rt) {
   if (!setup(rt)) return 0;
   ot_value v = oti_alloc(rt, K_WAITQ, 0, OTI_BYTES(oti_waitq_obj, 0));
   if (!v) return 0;
-  ((oti_object_header*)v)->gc |= OTI_GC_PINNED;
+  oti_heap_pin(v);
   OTI_CAST(oti_waitq_obj, K_WAITQ, v)->queue = (oti_waitq){0};
   return v;
 }

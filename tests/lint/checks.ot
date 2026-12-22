@@ -10,6 +10,12 @@
 (check "no top-level execution" '() (codes "(error 42)"))
 (check "namespace isolation" '() (codes "(def isolated 1)"))
 (check "namespace isolation" '("L0201") (codes "isolated"))
+
+;; The linter's own calls must not reach definitions in the file being checked.
+(check "file defines functions the linter calls"
+       '("L0201")
+       (filter (fn (code) (equal? code "L0201"))
+               (codes "(ns app)\n(def (map f x) (error 1))\n(def (describe x) (error 2))\n(def (not x) (error 3))\nmissing")))
 (check "shadowing" '("L0202") (codes "(fn (x) (let ((x 1)) x))"))
 (check "no expansion"
        '("L0001")

@@ -784,7 +784,9 @@
   (if (null? names)
       '()
       (in-namespace space
-                    (list 'map '(fn (name) (not (nil? (describe name)))) (list 'quote (map string->symbol names))))))
+                    (list 'otium.core/map
+                          '(fn (name) (otium.core/not (otium.core/nil? (otium.core/describe name))))
+                          (list 'quote (map string->symbol names))))))
 
 (def- (unresolved space names)
   (let ((bound (bound-in? space names))
@@ -906,8 +908,13 @@
   (if (null? names)
       '()
       (in-namespace space
-                    (list 'map
-                          '(fn (name) (try (begin (eval name) #t) (catch problem #f)))
+                    (list 'otium.core/map
+                          '(fn (name)
+                             (try
+                               (begin
+                                 (eval name)
+                                 #t)
+                               (catch problem #f)))
                           (list 'quote (map string->symbol names))))))
 
 (def- (check-shadowed! context)

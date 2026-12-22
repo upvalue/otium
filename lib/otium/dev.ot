@@ -1,4 +1,4 @@
-;; lint: allow-file(unbound-name) c/src/dev.ot defines %poll and %evaluate when --dev starts the server
+;; lint: allow-file(unbound-name) c/src/dev.ot defines %requests and %evaluate when --dev starts the server
 (require (otium.process :as process) (otium.thread :as thread))
 
 (defonce pending '())
@@ -181,17 +181,14 @@
     (else form)))
 
 (def- (receive!)
-  (%poll 0)
-  (let loop ((text (%next)))
-    (when text
-      (let ((client (%client)))
-        (try
-          (let ((request (decode-data (read-string text))))
-            (unless (and (table? request) (get request :op) (not (eq? (get request :id '%missing) '%missing)))
-              (error "expected a request table with :id and :op"))
-            (set! pending (append pending (list (list client request)))))
-          (catch c (reply! client {:id #f :ok #f :condition (condition-data c) :output ""}))))
-      (loop (%next)))))
+  (for ((entry :in (%requests)))
+    (let ((client (car entry)))
+      (try
+        (let ((request (decode-data (read-string (cadr entry)))))
+          (unless (and (table? request) (get request :op) (not (eq? (get request :id '%missing) '%missing)))
+            (error "expected a request table with :id and :op"))
+          (set! pending (append pending (list (list client request)))))
+        (catch c (reply! client {:id #f :ok #f :condition (condition-data c) :output ""}))))))
 
 (def (begin!)
   "Start timing an evaluation or a frame, for the watchdog."

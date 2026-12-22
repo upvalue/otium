@@ -17,9 +17,131 @@
       (set! %output "")
       (%send 0 (%repr {:event :output :text text})))))
 
-(def (%poll timeout)
+;; The clients of the development socket. Requests and responses are frames:
+;; UTF-8 text after its length in four bytes, the highest first. A client is
+;; {:id :fd :input :used :output :sent}, where the first used bytes of input
+;; have arrived, and output, when there is any, has gone out up to sent. A
+;; client that sends a bad frame, or falls too far behind, is dropped.
+(defonce %listener nil)
+
+(defonce %clients '())
+
+(defonce %last-client 0)
+
+(def- FRAME_LIMIT (* 4 1024 1024))
+
+(def- (drop-client! c)
+  (%close-socket (c :fd))
+  (set! %clients (filter (fn (other) (not (eq? other c))) %clients)))
+
+(def- (transmit! c)
+  "Send c as much of its output as it takes now."
+  (let loop ()
+    (when (c :output)
+      (let ((n (%transmit (c :fd) (c :output) (c :sent))))
+        (cond
+          ((not n) (drop-client! c))
+          ((> n 0)
+           (put! c :sent (+ (c :sent) n))
+           (when (= (c :sent) (length (c :output))) (put! c :output nil :sent 0))
+           (loop)))))))
+
+(def- (text-frame text)
+  (let ((body (string->utf8 text))
+        (size (length body)))
+    (bytevector-append (bytevector (quotient size 16777216)
+                                   (modulo (quotient size 65536) 256)
+                                   (modulo (quotient size 256) 256)
+                                   (modulo size 256))
+                       body)))
+
+(def (%send id text)
+  "Send text to the client numbered id, or to every client when it is 0."
+  (thread/atomically (for ((c :in %clients))
+                       (when (or (= id 0) (= id (c :id)))
+                         (let ((new (text-frame text))
+                               (output (if (c :output)
+                                           (bytevector-append (bytevector-copy (c :output) (c :sent)) new)
+                                           new)))
+                           (if (> (length output) FRAME_LIMIT)
+                               (drop-client! c)
+                               (begin
+                                 (put! c :output output :sent 0)
+                                 (transmit! c))))))))
+
+(def- (frame-text bytes start end)
+  "The text of a frame, or #f when it isn't UTF-8 or has a NUL."
+  (let loop ((i start))
+    (cond
+      ((= i end) (try (utf8->string bytes start end) (catch _ #f)))
+      ((= (get bytes i) 0) #f)
+      (else (loop (+ i 1))))))
+
+(def- (take-frames! c)
+  "Remove the whole frames from c's input and return their texts, or #f when one is bad."
+  (let ((input (c :input))
+        (used (c :used)))
+    (let loop ((at 0)
+               (texts '()))
+      (let ((start (+ at 4))
+            (size (if (< used start)
+                      0
+                      (+ (* 16777216 (get input at))
+                         (* 65536 (get input (+ at 1)))
+                         (* 256 (get input (+ at 2)))
+                         (get input (+ at 3)))))
+            (end (+ start size)))
+        (cond
+          ((> size FRAME_LIMIT) #f)
+          ((< used end)
+           (bytevector-copy! input 0 input at used)
+           (put! c :used (- used at))
+           (reverse texts))
+          (else (let ((text (frame-text input start end))) (and text (loop end (cons text texts))))))))))
+
+(def- (receive-from! c)
+  "The requests that have arrived from c."
+  (when (= (c :used) (length (c :input)))
+    (put! c :input (bytevector-append (c :input) (make-bytevector (c :used) 0))))
+  (let ((n (%receive! (c :fd) (c :input) (c :used)))
+        (texts (cond
+                 ((not n) #f)
+                 ((= n 0) '())
+                 (else (put! c :used (+ (c :used) n)) (take-frames! c)))))
+    (unless texts (drop-client! c))
+    (map (fn (text) (list (c :id) text)) (or texts '()))))
+
+(def (%requests)
+  "What has arrived from clients, each (client text). Also sends them what is waiting."
   (%flush-output!)
-  (%transport-poll timeout))
+  (thread/atomically
+    (for-each transmit! %clients)
+    (let accept ()
+      (let ((fd (%accept %listener)))
+        (when fd
+          (set! %last-client (+ %last-client 1))
+          (set! %clients
+                (cons {:id %last-client :fd fd :input (make-bytevector 8192 0) :used 0 :sent 0} %clients))
+          (accept))))
+    (apply append (map receive-from! %clients))))
+
+(def (%transport-fds)
+  "The sockets to wait on, as %wait-fds takes them."
+  (let ((fds [%listener 1]))
+    (for ((c :in %clients))
+      (push! fds (c :fd))
+      (push! fds
+             (if (c :output)
+                 3
+                 1)))
+    fds))
+
+(def (%open path)
+  (set! %listener (%listen path)))
+
+(def- (close-transport!)
+  (for-each drop-client! %clients)
+  (%close-socket %listener))
 
 (def- (each-form code f)
   ;; Read one byte at a time so the line count stays at the form being read.
@@ -105,7 +227,7 @@
           (thread/send %output-worker :stop))
       (thread/join %output-worker))
     (set! %active #f)
-    (%close)))
+    (close-transport!)))
 
 ;; The stdio server reads frames ending in a line holding only \x1f; and
 ;; answers each with its output and value, then a \x1e;ot> prompt. A signal

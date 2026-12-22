@@ -250,6 +250,20 @@ def frames(t):
     t.check(other.socket.recv(1) == b'', 'oversized frame kept its client')
     c.send(2, 'status')
     t.check_in(':ok #t', c.response(2))
+    # Frames much larger than one read, and several at once, arrive whole and in order.
+    c.send(3, 'eval', code='(string-length "%s")' % ('é' * 1000000))
+    c.send(4, 'eval', code='(string-repeat "x" 1000000)', max_chars=0)
+    c.send(5, 'status')
+    replies = [c.read() for _ in range(3)]
+    for part in (':id 3 :ok #t :value "1000000"', ':id 4 :ok #t', ':id 5 :ok #t'):
+        t.check(any(part in reply for reply in replies), 'missing reply', part)
+    t.check(max(map(len, replies)) > 1000000, 'long reply was cut short')
+    # A client that never reads is dropped rather than waited for.
+    slow = server.connect()
+    for i in range(6):
+        slow.send(i, 'eval', code='(string-repeat "x" 1000000)', max_chars=0)
+    c.send(6, 'status')
+    t.check_in(':ok #t', c.response(6))
 
 
 @test('dev attach and mcp')
@@ -428,7 +442,8 @@ def client(t):
     t.expect(run('eval', '(+ 2 2)'), stdout='4\n')
     t.expect(run('abort'), stdout='aborted\n')
     t.expect(run('events'), contains=['#1 paused reason=:watchdog', '#2 resumed'])
-    t.expect(run('eval', '--timeout', '0.5', '(require otium.dev) (otium.dev/%poll 2000)'), status=3)
+    t.expect(run('eval', '--timeout', '0.5', '(require otium.thread) (otium.thread/atomically (otium.thread/sleep 2))'),
+             status=3)
     # A dead server's socket is listed as stale and removed.
     process.kill()
     process.wait()

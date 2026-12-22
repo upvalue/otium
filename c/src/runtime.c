@@ -1538,7 +1538,7 @@ static void print_named(FILE* out, const char* kind, const char* name) {
 /* A builtin's name without its namespace prefix: otium.ffi/malloc prints as
  * malloc. The division builtin is named "/" itself. */
 static const char* builtin_print_name(unsigned id) {
-  const char* name = oti_builtin_name(id);
+  const char* name = oti_builtin_defs[id]->name;
   const char* slash = name ? strrchr(name, '/') : NULL;
   return slash && slash != name && slash[1] ? slash + 1 : name;
 }

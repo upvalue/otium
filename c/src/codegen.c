@@ -13,20 +13,17 @@ static bool cell_arg(ot_state* rt, const char* who, ot_value v, uint32_t* cell) 
   return true;
 }
 
-static ot_value codegen_install(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%native-install", count, 1, 1)) return 0;
+BUILTIN(codegen_install) {
 #ifdef OTIUM_NATIVE
   if (rt->native_mode) return oti_native_install(rt, first);
 #else
-  (void)first;
 #endif
   return oti_fail(rt, "%native-install needs a native process");
 }
 
 /* The cell a global name resolves to here, created in the current namespace
  * when nothing else matches. */
-static ot_value codegen_cell(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%native-cell", count, 1, 1)) return 0;
+BUILTIN(codegen_cell) {
   ot_value name = rt->stack[first];
   if (!oti_kind(name, K_SYMBOL)) return oti_fail_type(rt, "%native-cell", "a symbol", name);
   size_t length;
@@ -38,26 +35,22 @@ static ot_value codegen_cell(ot_state* rt, size_t first, size_t count) {
 /* The name of the builtin a cell holds, when it is that builtin's own cell
  * in otium.core, else #f. Inlined builtins' own cells can't be redefined.
  * Other namespaces' builtins can share a core name. */
-static ot_value codegen_cell_builtin(ot_state* rt, size_t first, size_t count) {
+BUILTIN(codegen_cell_builtin) {
   uint32_t cell = 0;
-  if (!oti_check_arity(rt, "%native-cell-builtin", count, 1, 1) ||
-      !cell_arg(rt, "%native-cell-builtin", rt->stack[first], &cell))
-    return 0;
+  if (!cell_arg(rt, "%native-cell-builtin", rt->stack[first], &cell)) return 0;
   if (rt->global_info[cell].space != 0) return OT_FALSE;
   ot_value v = oti_global_value(rt, cell);
   if ((v & 255) != TAG_BUILTIN) return OT_FALSE;
   unsigned id = (unsigned)(v >> 8);
-  if (id >= B_COUNT || !oti_builtin_cell(rt, cell, id)) return OT_FALSE;
+  if (!oti_builtin_cell(rt, cell, id)) return OT_FALSE;
   const char* name = rt->global_info[cell].name;
   return oti_intern(rt, K_SYMBOL, name, strlen(name));
 }
 
 /* (namespace . name) of a cell, as strings, for code written to files. */
-static ot_value codegen_cell_name(ot_state* rt, size_t first, size_t count) {
+BUILTIN(codegen_cell_name) {
   uint32_t cell = 0;
-  if (!oti_check_arity(rt, "%native-cell-name", count, 1, 1) ||
-      !cell_arg(rt, "%native-cell-name", rt->stack[first], &cell))
-    return 0;
+  if (!cell_arg(rt, "%native-cell-name", rt->stack[first], &cell)) return 0;
   const oti_global_info* info = &rt->global_info[cell];
   ot_value live[] = {OT_NIL, OT_NIL};
   oti_roots roots;
@@ -70,21 +63,12 @@ static ot_value codegen_cell_name(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value codegen_namespace(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "%native-namespace", count, 0, 0)) return 0;
-  return ot_int((intptr_t)rt->current_namespace);
-}
+BUILTIN(codegen_namespace) { return ot_int((intptr_t)rt->current_namespace); }
 
-static ot_value codegen_native_p(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "%native?", count, 0, 0)) return 0;
-  return ot_bool(rt->native_mode);
-}
+BUILTIN(codegen_native_p) { return ot_bool(rt->native_mode); }
 
 /* The source offset a located list carries, or nil. */
-static ot_value codegen_source_offset(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%source-offset", count, 1, 1)) return 0;
+BUILTIN(codegen_source_offset) {
   size_t offset;
   return oti_pair_offset(rt->stack[first], &offset) ? ot_int((intptr_t)offset) : OT_NIL;
 }
@@ -101,8 +85,7 @@ static void located_in_source(ot_state* rt, ot_value offset) {
 /* (%compile-error message offset [code]): fail with a compile error located
  * at offset, when it is an integer. code is a diagnostic code string, or the
  * symbol invalid-declaration for a tagged declaration error. */
-static ot_value codegen_compile_error(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%compile-error", count, 2, 3)) return 0;
+BUILTIN(codegen_compile_error) {
   ot_value message = rt->stack[first], offset = rt->stack[first + 1];
   if (!oti_kind(message, K_STRING))
     return oti_fail_type(rt, "%compile-error", "a message string", message);
@@ -135,8 +118,7 @@ static ot_value codegen_compile_error(ot_state* rt, size_t first, size_t count) 
 
 /* The cell a definition of name binds: in the current namespace, an error
  * when an import has the name, as oti_global. */
-static ot_value codegen_cell_define(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%native-cell-define", count, 1, 2)) return 0;
+BUILTIN(codegen_cell_define) {
   ot_value name = rt->stack[first];
   if (!oti_kind(name, K_SYMBOL)) return oti_fail_type(rt, "%native-cell-define", "a symbol", name);
   size_t length;
@@ -147,24 +129,17 @@ static ot_value codegen_cell_define(ot_state* rt, size_t first, size_t count) {
   return 0;
 }
 
-static ot_value codegen_core_cell(ot_state* rt, size_t first, size_t count) {
+BUILTIN(codegen_core_cell) {
   uint32_t cell = 0;
-  if (!oti_check_arity(rt, "%native-core-cell?", count, 1, 1) ||
-      !cell_arg(rt, "%native-core-cell?", rt->stack[first], &cell))
-    return 0;
+  if (!cell_arg(rt, "%native-core-cell?", rt->stack[first], &cell)) return 0;
   return ot_bool(rt->global_info[cell].space == 0);
 }
 
 /* Whether otium.core's cells are fixed, so the compiler can rely on them. */
-static ot_value codegen_core_locked(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "%core-locked?", count, 0, 0)) return 0;
-  return ot_bool(rt->core_locked);
-}
+BUILTIN(codegen_core_locked) { return ot_bool(rt->core_locked); }
 
 /* The machine word of a builtin, by name. */
-static ot_value codegen_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%native-builtin", count, 1, 1)) return 0;
+BUILTIN(codegen_builtin) {
   if (!oti_kind(rt->stack[first], K_STRING))
     return oti_fail_type(rt, "%native-builtin", "a name string", rt->stack[first]);
   size_t length;
@@ -175,8 +150,7 @@ static ot_value codegen_builtin(ot_state* rt, size_t first, size_t count) {
 
 /* Every form in a string, as located data, the way the evaluator reads a
  * file. */
-static ot_value codegen_read_forms(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%read-forms", count, 1, 1)) return 0;
+BUILTIN(codegen_read_forms) {
   if (!oti_kind(rt->stack[first], K_STRING))
     return oti_fail_type(rt, "%read-forms", "a string", rt->stack[first]);
   size_t length;
@@ -205,8 +179,7 @@ static ot_value codegen_read_forms(ot_state* rt, size_t first, size_t count) {
 }
 
 /* Make a namespace, by name, the current one. */
-static ot_value codegen_set_namespace(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%set-namespace", count, 1, 1)) return 0;
+BUILTIN(codegen_set_namespace) {
   ot_value name = rt->stack[first];
   if (!oti_kind(name, K_SYMBOL) && !oti_kind(name, K_STRING))
     return oti_fail_type(rt, "%set-namespace", "a symbol or string", name);
@@ -219,24 +192,18 @@ static ot_value codegen_set_namespace(ot_state* rt, size_t first, size_t count) 
 }
 
 /* A symbol's gensym serial, or 0 for an interned symbol. */
-static ot_value codegen_symbol_serial(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%symbol-serial", count, 1, 1)) return 0;
+BUILTIN(codegen_symbol_serial) {
   if (!oti_kind(rt->stack[first], K_SYMBOL))
     return oti_fail_type(rt, "%symbol-serial", "a symbol", rt->stack[first]);
   return ot_int((intptr_t)oti_symbol_id(rt->stack[first]));
 }
 
 /* Evaluate a form in the current namespace, as at top level. */
-static ot_value codegen_evaluate(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%native-evaluate", count, 1, 1)) return 0;
-  return oti_eval_value(rt, rt->stack[first]);
-}
+BUILTIN(codegen_evaluate) { return oti_eval_value(rt, rt->stack[first]); }
 
-static ot_value codegen_cell_bound(ot_state* rt, size_t first, size_t count) {
+BUILTIN(codegen_cell_bound) {
   uint32_t cell = 0;
-  if (!oti_check_arity(rt, "%native-cell-bound?", count, 1, 1) ||
-      !cell_arg(rt, "%native-cell-bound?", rt->stack[first], &cell))
-    return 0;
+  if (!cell_arg(rt, "%native-cell-bound?", rt->stack[first], &cell)) return 0;
   return ot_bool(!oti_unbound(oti_global_value(rt, cell)));
 }
 
@@ -418,29 +385,26 @@ ot_value oti_bytecode_install(ot_state* rt, size_t slot) {
 }
 
 /* (%bytecode-install unit): the closure that runs a unit's form. */
-static ot_value codegen_bytecode_install(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%bytecode-install", count, 1, 1)) return 0;
-  return oti_bytecode_install(rt, first);
-}
+BUILTIN(codegen_bytecode_install) { return oti_bytecode_install(rt, first); }
 
 const oti_builtin_def oti_codegen_builtins[] = {
-    {B_BYTECODE_INSTALL, "%bytecode-install", codegen_bytecode_install},
-    {B_NATIVE_CELL_BOUND, "%native-cell-bound?", codegen_cell_bound},
-    {B_EVALUATE, "%native-evaluate", codegen_evaluate},
-    {B_READ_FORMS, "%read-forms", codegen_read_forms},
-    {B_SET_NAMESPACE, "%set-namespace", codegen_set_namespace},
-    {B_SYMBOL_SERIAL, "%symbol-serial", codegen_symbol_serial},
-    {B_NATIVE_CELL_DEFINE, "%native-cell-define", codegen_cell_define},
-    {B_NATIVE_CORE_CELL, "%native-core-cell?", codegen_core_cell},
-    {B_CORE_LOCKED, "%core-locked?", codegen_core_locked},
-    {B_NATIVE_BUILTIN, "%native-builtin", codegen_builtin},
-    {B_NATIVE_INSTALL, "%native-install", codegen_install},
-    {B_NATIVE_CELL, "%native-cell", codegen_cell},
-    {B_NATIVE_CELL_BUILTIN, "%native-cell-builtin", codegen_cell_builtin},
-    {B_NATIVE_CELL_NAME, "%native-cell-name", codegen_cell_name},
-    {B_NATIVE_NAMESPACE, "%native-namespace", codegen_namespace},
-    {B_NATIVE_P, "%native?", codegen_native_p},
-    {B_SOURCE_OFFSET, "%source-offset", codegen_source_offset},
-    {B_COMPILE_ERROR, "%compile-error", codegen_compile_error},
-    {0, NULL, NULL},
+    {"%bytecode-install", 1, 1, codegen_bytecode_install},
+    {"%native-cell-bound?", 1, 1, codegen_cell_bound},
+    {"%native-evaluate", 1, 1, codegen_evaluate},
+    {"%read-forms", 1, 1, codegen_read_forms},
+    {"%set-namespace", 1, 1, codegen_set_namespace},
+    {"%symbol-serial", 1, 1, codegen_symbol_serial},
+    {"%native-cell-define", 1, 2, codegen_cell_define},
+    {"%native-core-cell?", 1, 1, codegen_core_cell},
+    {"%core-locked?", 0, 0, codegen_core_locked},
+    {"%native-builtin", 1, 1, codegen_builtin},
+    {"%native-install", 1, 1, codegen_install},
+    {"%native-cell", 1, 1, codegen_cell},
+    {"%native-cell-builtin", 1, 1, codegen_cell_builtin},
+    {"%native-cell-name", 1, 1, codegen_cell_name},
+    {"%native-namespace", 0, 0, codegen_namespace},
+    {"%native?", 0, 0, codegen_native_p},
+    {"%source-offset", 1, 1, codegen_source_offset},
+    {"%compile-error", 2, 3, codegen_compile_error},
+    {0},
 };

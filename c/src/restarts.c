@@ -68,9 +68,7 @@ static ot_value find(ot_state* rt, ot_value name) {
   return OT_NIL;
 }
 
-static ot_value restart_compute(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "compute-restarts", count, 0, 0)) return 0;
+BUILTIN(restart_compute) {
   size_t base = rt->sp, n = rt->restart_count;
   if (n > rt->stack_limit - base || !oti_stack(rt, base + n))
     return oti_fail(rt, "VM stack limit exceeded");
@@ -81,28 +79,22 @@ static ot_value restart_compute(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value restart_find(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "find-restart", count, 1, 1)) return 0;
-  return find(rt, rt->stack[first]);
-}
+BUILTIN(restart_find) { return find(rt, rt->stack[first]); }
 
-static ot_value restart_name(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "restart-name", count, 1, 1)) return 0;
+BUILTIN(restart_name) {
   ot_value value = rt->stack[first];
   if (!oti_kind(value, K_RESTART)) return oti_fail_type(rt, "restart-name", "a restart", value);
   return oti_as_restart(value)->name;
 }
 
-static ot_value restart_description(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "restart-description", count, 1, 1)) return 0;
+BUILTIN(restart_description) {
   ot_value value = rt->stack[first];
   if (!oti_kind(value, K_RESTART))
     return oti_fail_type(rt, "restart-description", "a restart", value);
   return oti_as_restart(value)->description;
 }
 
-static ot_value restart_invoke(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "invoke-restart", count, 1, SIZE_MAX)) return 0;
+BUILTIN(restart_invoke) {
   ot_value restart = find(rt, rt->stack[first]);
   if (!restart) return 0;
   if (restart == OT_NIL) return oti_fail(rt, "no active restart");
@@ -119,12 +111,9 @@ static ot_value restart_invoke(ot_state* rt, size_t first, size_t count) {
 }
 
 const oti_builtin_def oti_restart_builtins[] = {
-    {B_FIND_RESTART, "find-restart", restart_find},
-    {B_COMPUTE_RESTARTS, "compute-restarts", restart_compute},
-    {B_RESTART_NAME, "restart-name", restart_name},
-    {B_RESTART_DESCRIPTION, "restart-description", restart_description},
-    {B_INVOKE_RESTART, "invoke-restart", restart_invoke},
-    {0, NULL, NULL},
+    {"find-restart", 1, 1, restart_find},       {"compute-restarts", 0, 0, restart_compute},
+    {"restart-name", 1, 1, restart_name},       {"restart-description", 1, 1, restart_description},
+    {"invoke-restart", 1, ANY, restart_invoke}, {0},
 };
 
 bool oti_resume_restart(ot_state* rt, size_t stop_frames) {

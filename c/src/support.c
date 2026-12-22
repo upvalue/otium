@@ -42,12 +42,9 @@ static bool proper(ot_value v) {
   return fast == OT_EMPTY;
 }
 
-static ot_value support_string_append(ot_state* rt, size_t first, size_t count) {
-  return oti_bytes_append(rt, K_STRING, first, count);
-}
+BUILTIN(support_string_append) { return oti_bytes_append(rt, K_STRING, first, count); }
 
-static ot_value support_number_string(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "number->string", count, 1, 1)) return 0;
+BUILTIN(support_number_string) {
   ot_value v = rt->stack[first];
   char buffer[128];
   int n;
@@ -64,87 +61,28 @@ bool oti_procedure(ot_value v) {
          (v & 255) == TAG_BUILTIN;
 }
 
-/* One-argument type predicates. */
-static ot_value support_type_p(ot_state* rt, const char* who, unsigned id, size_t first,
-                               size_t count) {
-  if (!oti_check_arity(rt, who, count, 1, 1)) return 0;
+enum { IS_INT, IS_CHAR, IS_BOOLEAN, IS_LIST, IS_PROCEDURE };
+
+/* Predicates that ask about more than an object's kind. */
+BUILTIN(support_type_p) {
   ot_value v = rt->stack[first];
-  bool result = false;
-  switch (id) {
-    case B_INT_P: result = ot_is_int(v); break;
-    case B_FLOAT_P: result = oti_kind(v, K_FLOAT); break;
-    case B_MACRO_P: result = oti_kind(v, K_MACRO); break;
-    case B_CHAR_P: result = (v & 255) == TAG_CHAR; break;
-    case B_SYMBOL_P: result = oti_kind(v, K_SYMBOL); break;
-    case B_KEYWORD_P: result = oti_kind(v, K_KEYWORD); break;
-    case B_STRING_P: result = oti_kind(v, K_STRING); break;
-    case B_BOOLEAN_P: result = v == OT_TRUE || v == OT_FALSE; break;
-    case B_LIST_P: result = proper(v); break;
-    case B_PROCEDURE_P: result = oti_procedure(v); break;
-    case B_FOREIGN_P: result = oti_kind(v, K_HOST_OBJECT); break;
+  switch (self->op) {
+    case IS_INT: return ot_bool(ot_is_int(v));
+    case IS_CHAR: return ot_bool((v & 255) == TAG_CHAR);
+    case IS_BOOLEAN: return ot_bool(v == OT_TRUE || v == OT_FALSE);
+    case IS_LIST: return ot_bool(proper(v));
+    default: return ot_bool(oti_procedure(v));
   }
-  return ot_bool(result);
 }
 
-static ot_value support_symbol_p(ot_state* rt, size_t first, size_t count) {
-  return support_type_p(rt, "symbol?", B_SYMBOL_P, first, count);
-}
+BUILTIN(support_eval) { return oti_eval_value(rt, rt->stack[first]); }
 
-static ot_value support_keyword_p(ot_state* rt, size_t first, size_t count) {
-  return support_type_p(rt, "keyword?", B_KEYWORD_P, first, count);
-}
-
-static ot_value support_string_p(ot_state* rt, size_t first, size_t count) {
-  return support_type_p(rt, "string?", B_STRING_P, first, count);
-}
-
-static ot_value support_boolean_p(ot_state* rt, size_t first, size_t count) {
-  return support_type_p(rt, "boolean?", B_BOOLEAN_P, first, count);
-}
-
-static ot_value support_list_p(ot_state* rt, size_t first, size_t count) {
-  return support_type_p(rt, "list?", B_LIST_P, first, count);
-}
-
-static ot_value support_procedure_p(ot_state* rt, size_t first, size_t count) {
-  return support_type_p(rt, "procedure?", B_PROCEDURE_P, first, count);
-}
-
-static ot_value support_foreign_p(ot_state* rt, size_t first, size_t count) {
-  return support_type_p(rt, "foreign?", B_FOREIGN_P, first, count);
-}
-
-static ot_value support_int_p(ot_state* rt, size_t first, size_t count) {
-  return support_type_p(rt, "int?", B_INT_P, first, count);
-}
-
-static ot_value support_float_p(ot_state* rt, size_t first, size_t count) {
-  return support_type_p(rt, "float?", B_FLOAT_P, first, count);
-}
-
-static ot_value support_macro_p(ot_state* rt, size_t first, size_t count) {
-  return support_type_p(rt, "macro?", B_MACRO_P, first, count);
-}
-
-static ot_value support_char_p(ot_state* rt, size_t first, size_t count) {
-  return support_type_p(rt, "char?", B_CHAR_P, first, count);
-}
-
-static ot_value support_eval(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "eval", count, 1, 1)) return 0;
-  return oti_eval_value(rt, rt->stack[first]);
-}
-
-static ot_value support_read_string(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "read-string", count, 1, 1)) return 0;
-  return oti_read_string(rt, rt->stack[first]);
-}
+BUILTIN(support_read_string) { return oti_read_string(rt, rt->stack[first]); }
 
 /* An unlocated output form becomes a located copy of its first pair, at the
  * input form's offset. The expander only passes the result on, so the copy
  * need not be the same pair. */
-static ot_value support_expander_locate(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "expander-locate", count, 2, 2)) return 0;
+BUILTIN(support_expander_locate) {
   size_t offset, ignored;
   if (!oti_pair_offset(rt->stack[first], &offset) || !oti_kind(rt->stack[first + 1], K_PAIR) ||
       oti_pair_offset(rt->stack[first + 1], &ignored))
@@ -158,8 +96,7 @@ static ot_value support_expander_locate(ot_state* rt, size_t first, size_t count
   return pair;
 }
 
-static ot_value support_expander_invoke_macro(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "expander-invoke-macro", count, 2, 2)) return 0;
+BUILTIN(support_expander_invoke_macro) {
   if (rt->expanding && ++rt->expansion_calls > 1024) {
     oti_coded_error(rt, "E0111", "macro expansion limit exceeded");
     return 0;
@@ -170,8 +107,7 @@ static ot_value support_expander_invoke_macro(ot_state* rt, size_t first, size_t
   return oti_call_list(rt, oti_as_macro(macro)->expander, rt->stack[first + 1]);
 }
 
-static ot_value support_expander_fail(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "expander-fail", count, 3, 3)) return 0;
+BUILTIN(support_expander_fail) {
   ot_value message = rt->stack[first + 1];
   if (!oti_kind(message, K_STRING)) return oti_fail(rt, "expansion error");
   size_t n;
@@ -193,8 +129,7 @@ static ot_value support_expander_fail(ot_state* rt, size_t first, size_t count) 
   return 0;
 }
 
-static ot_value support_expander_macro_var(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "expander-macro-var", count, 1, 1)) return 0;
+BUILTIN(support_expander_macro_var) {
   ot_value v = rt->stack[first];
   if (!oti_kind(v, K_SYMBOL)) return oti_fail_type(rt, "expander-macro-var", "a symbol", v);
   size_t n;
@@ -204,8 +139,7 @@ static ot_value support_expander_macro_var(ot_state* rt, size_t first, size_t co
                                                              : OT_FALSE;
 }
 
-static ot_value support_expander_local_name(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "expander-local-name", count, 1, 1)) return 0;
+BUILTIN(support_expander_local_name) {
   ot_value v = rt->stack[first];
   if (!oti_kind(v, K_SYMBOL)) return oti_fail_type(rt, "expander-local-name", "a symbol", v);
   size_t n;
@@ -220,8 +154,7 @@ static ot_value support_expander_local_name(ot_state* rt, size_t first, size_t c
   return index != UINT32_MAX && index == local ? oti_intern(rt, K_SYMBOL, bare, length) : OT_FALSE;
 }
 
-static ot_value support_expander_qualify(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "expander-qualify", count, 1, 1)) return 0;
+BUILTIN(support_expander_qualify) {
   ot_value v = rt->stack[first];
   if (!oti_kind(v, K_SYMBOL)) return oti_fail_type(rt, "expander-qualify", "a symbol", v);
   size_t n;
@@ -238,8 +171,7 @@ static ot_value support_expander_qualify(ot_state* rt, size_t first, size_t coun
   return oti_intern_join(rt, K_SYMBOL, parts, 3);
 }
 
-static ot_value support_gensym(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "gensym", count, 0, 1)) return 0;
+BUILTIN(support_gensym) {
   ot_value v = count ? rt->stack[first] : OT_NIL;
   if (count && !oti_kind(v, K_STRING) && !oti_kind(v, K_SYMBOL))
     return oti_fail_type(rt, "gensym", "a string or symbol prefix", v);
@@ -255,8 +187,7 @@ static ot_value support_gensym(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value support_string_symbol(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "string->symbol", count, 1, 1)) return 0;
+BUILTIN(support_string_symbol) {
   ot_value v = rt->stack[first];
   if (!oti_kind(v, K_STRING))
     return oti_fail_type(rt, "string->symbol", "a string (symbol also takes a symbol or keyword)",
@@ -266,8 +197,7 @@ static ot_value support_string_symbol(ot_state* rt, size_t first, size_t count) 
   return oti_intern(rt, K_SYMBOL, s, n);
 }
 
-static ot_value support_keyword(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "keyword", count, 1, 1)) return 0;
+BUILTIN(support_keyword) {
   ot_value v = rt->stack[first];
   if (oti_kind(v, K_KEYWORD)) return v;
   if (!oti_kind(v, K_STRING) && !oti_kind(v, K_SYMBOL))
@@ -278,15 +208,13 @@ static ot_value support_keyword(ot_state* rt, size_t first, size_t count) {
   return oti_intern_join(rt, K_KEYWORD, parts, 2);
 }
 
-static ot_value support_symbol_string(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "symbol->string", count, 1, 1)) return 0;
+BUILTIN(support_symbol_string) {
   ot_value v = rt->stack[first];
   if (!oti_kind(v, K_SYMBOL)) return oti_fail_type(rt, "symbol->string", "a symbol", v);
   return oti_text_from(rt, K_STRING, v, 0, oti_bytes_length(v));
 }
 
-ot_value oti_string_length_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "string-length", count, 1, 1)) return 0;
+EXPORT_BUILTIN(oti_string_length_builtin) {
   ot_value v = rt->stack[first];
   if (!oti_kind(v, K_STRING)) return oti_fail_type(rt, "string-length", "a string", v);
   size_t n;
@@ -294,8 +222,7 @@ ot_value oti_string_length_builtin(ot_state* rt, size_t first, size_t count) {
   return ot_int((intptr_t)oti_utf8_count(s, n));
 }
 
-static ot_value support_string_ref(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "string-ref", count, 2, 2)) return 0;
+BUILTIN(support_string_ref) {
   ot_value v = rt->stack[first];
   if (!oti_kind(v, K_STRING)) return oti_fail_type(rt, "string-ref", "a string", v);
   if (!ot_is_int(rt->stack[first + 1]))
@@ -304,8 +231,7 @@ static ot_value support_string_ref(ot_state* rt, size_t first, size_t count) {
   return c == OT_NIL ? oti_fail(rt, "string index out of bounds") : c;
 }
 
-static ot_value support_substring(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "substring", count, 2, 3)) return 0;
+BUILTIN(support_substring) {
   ot_value v = rt->stack[first];
   if (!oti_kind(v, K_STRING)) return oti_fail_type(rt, "substring", "a string", v);
   size_t n;
@@ -325,8 +251,7 @@ static ot_value support_substring(ot_state* rt, size_t first, size_t count) {
 
 /* Bounded UTF-8 chunks, with a byte cursor: (text next-byte total-bytes).
  * Unlike substring this never rescans the prefix. No conversion of the source. */
-static ot_value support_text_chunk(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "text-chunk", count, 3, 3)) return 0;
+BUILTIN(support_text_chunk) {
   ot_value source = rt->stack[first];
   if (!(oti_kind(source, K_STRING) || oti_kind(source, K_SYMBOL) || oti_kind(source, K_KEYWORD)))
     return oti_fail_type(rt, "text-chunk", "a string, symbol or keyword", source);
@@ -362,34 +287,34 @@ static ot_value support_text_chunk(ot_state* rt, size_t first, size_t count) {
 }
 
 const oti_builtin_def oti_support_builtins[] = {
-    {B_TEXT_CHUNK, "text-chunk", support_text_chunk},
-    {B_SYMBOL_P, "symbol?", support_symbol_p},
-    {B_KEYWORD_P, "keyword?", support_keyword_p},
-    {B_STRING_P, "string?", support_string_p},
-    {B_BOOLEAN_P, "boolean?", support_boolean_p},
-    {B_LIST_P, "list?", support_list_p},
-    {B_PROCEDURE_P, "procedure?", support_procedure_p},
-    {B_FOREIGN_P, "foreign?", support_foreign_p},
-    {B_INT_P, "int?", support_int_p},
-    {B_FLOAT_P, "float?", support_float_p},
-    {B_MACRO_P, "macro?", support_macro_p},
-    {B_CHAR_P, "char?", support_char_p},
-    {B_SYMBOL_STRING, "symbol->string", support_symbol_string},
-    {B_STRING_SYMBOL, "string->symbol", support_string_symbol},
-    {B_KEYWORD, "keyword", support_keyword},
-    {B_GENSYM, "gensym", support_gensym},
-    {B_STRING_LENGTH, "string-length", oti_string_length_builtin},
-    {B_STRING_REF, "string-ref", support_string_ref},
-    {B_SUBSTRING, "substring", support_substring},
-    {B_EXP_MACRO, "expander-macro-var", support_expander_macro_var},
-    {B_EXP_INVOKE, "expander-invoke-macro", support_expander_invoke_macro},
-    {B_EXP_LOCATE, "expander-locate", support_expander_locate},
-    {B_EXP_FAIL, "expander-fail", support_expander_fail},
-    {B_EXP_QUALIFY, "expander-qualify", support_expander_qualify},
-    {B_EXP_LOCAL, "expander-local-name", support_expander_local_name},
-    {B_STRING_APPEND, "string-append", support_string_append},
-    {B_NUMBER_STRING, "number->string", support_number_string},
-    {B_READ_STRING, "read-string", support_read_string},
-    {B_EVAL, "eval", support_eval},
-    {0, NULL, NULL},
+    {"text-chunk", 3, 3, support_text_chunk},
+    {"symbol?", 1, 1, oti_kind_p, .op = K_SYMBOL},
+    {"keyword?", 1, 1, oti_kind_p, .op = K_KEYWORD},
+    {"string?", 1, 1, oti_kind_p, .op = K_STRING},
+    {"boolean?", 1, 1, support_type_p, .op = IS_BOOLEAN},
+    {"list?", 1, 1, support_type_p, .op = IS_LIST},
+    {"procedure?", 1, 1, support_type_p, .op = IS_PROCEDURE},
+    {"foreign?", 1, 1, oti_kind_p, .op = K_HOST_OBJECT},
+    {"int?", 1, 1, support_type_p, .op = IS_INT},
+    {"float?", 1, 1, oti_kind_p, .op = K_FLOAT},
+    {"macro?", 1, 1, oti_kind_p, .op = K_MACRO},
+    {"char?", 1, 1, support_type_p, .op = IS_CHAR},
+    {"symbol->string", 1, 1, support_symbol_string},
+    {"string->symbol", 1, 1, support_string_symbol},
+    {"keyword", 1, 1, support_keyword},
+    {"gensym", 0, 1, support_gensym},
+    {"string-length", 1, 1, oti_string_length_builtin},
+    {"string-ref", 2, 2, support_string_ref},
+    {"substring", 2, 3, support_substring},
+    {"expander-macro-var", 1, 1, support_expander_macro_var},
+    {"expander-invoke-macro", 2, 2, support_expander_invoke_macro},
+    {"expander-locate", 2, 2, support_expander_locate},
+    {"expander-fail", 3, 3, support_expander_fail},
+    {"expander-qualify", 1, 1, support_expander_qualify},
+    {"expander-local-name", 1, 1, support_expander_local_name},
+    {"string-append", 0, ANY, support_string_append},
+    {"number->string", 1, 1, support_number_string},
+    {"read-string", 1, 1, support_read_string},
+    {"eval", 1, 1, support_eval, .id = B_EVAL},
+    {0},
 };

@@ -943,16 +943,15 @@ static oti_go finish(ot_state* rt, ot_value result);
 
 /* Take the scheduler's steps from go until there's a thread to go on with. */
 static oti_go settle(ot_state* rt, oti_go go, ot_value result) {
+  /* Only the thread that was running has a result. */
+  if (go == GO_FINISH) go = finish(rt, result);
   for (;;) switch (go) {
       case GO_SCHEDULE:
         schedule(rt);
         go = GO_ENTER;
         break;
       case GO_ENTER: go = enter(rt, rt->threads->current); break;
-      case GO_FINISH:
-        go = finish(rt, result);
-        result = 0;
-        break;
+      case GO_FINISH: go = finish(rt, 0); break;
       default: return go;
     }
 }
@@ -1206,15 +1205,14 @@ static void run_exit_hook(ot_state* rt, oti_thread* me) {
   rt->condition_values[0] = OT_NIL;
   rt->atomic = 0;
   ot_value args = oti_cons(rt, me->object, OT_EMPTY);
-  if (args) oti_call_list(rt, ts->exit_hook, args);
+  if (args) oti_call_list(rt, rt->threads->exit_hook, args);
   oti_clear_error(rt);
   rt->interrupted = rt->signaled = rt->raised = false;
   rt->exit_pending = exiting;
 }
 
 /* (%spawn name f args): start a thread running (apply f args). */
-static ot_value spawn_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%spawn", count, 3, 3)) return 0;
+BUILTIN(spawn_builtin) {
   if (!setup(rt)) return 0;
   oti_threads* ts = rt->threads;
   if (!oti_procedure(rt->stack[first + 1])) {
@@ -1268,16 +1266,12 @@ static ot_value thread_value(ot_state* rt, ot_value v, const char* who) {
   return 0;
 }
 
-static ot_value self_builtin(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "%self", count, 0, 0)) return 0;
+BUILTIN(self_builtin) {
   if (!setup(rt)) return 0;
   return rt->threads->current->object;
 }
 
-static ot_value yield_builtin(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "%yield", count, 0, 0)) return 0;
+BUILTIN(yield_builtin) {
   oti_threads* ts = rt->threads;
   if (!ts || retried(rt, NULL)) return OT_NIL;
   if (!can_switch(rt) || rt->atomic || (!ts->run.head && !ts->timer_count && !ts->fd_waiters))
@@ -1289,8 +1283,7 @@ static ot_value yield_builtin(ot_state* rt, size_t first, size_t count) {
 
 /* (%sleep deadline): park until then. Where a thread can't be switched,
  * such as while a module loads, the whole process waits. */
-static ot_value sleep_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%sleep", count, 1, 1)) return 0;
+BUILTIN(sleep_builtin) {
   uint64_t deadline = 0;
   if (!deadline_arg(rt, "%sleep", rt->stack[first], &deadline)) return 0;
   if (rt->threads) retried(rt, NULL);
@@ -1305,8 +1298,7 @@ static ot_value sleep_builtin(ot_state* rt, size_t first, size_t count) {
  * bit 1 for reading and 2 for writing. Returns the ready ones the same way,
  * with bit 4 for an error or hangup, or :timeout. Where the thread can't be
  * switched, the whole process waits. */
-static ot_value wait_fds_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%wait-fds", count, 2, 2)) return 0;
+BUILTIN(wait_fds_builtin) {
   if (!setup(rt)) return 0;
   ot_value list = rt->stack[first];
   uint64_t deadline = 0;
@@ -1377,8 +1369,7 @@ static ot_value wait_fds_builtin(ot_state* rt, size_t first, size_t count) {
 
 /* (%thread-join t deadline): #t once t has finished, :timeout when the
  * deadline passes first. */
-static ot_value join_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%thread-join", count, 2, 2)) return 0;
+BUILTIN(join_builtin) {
   ot_value v = thread_value(rt, rt->stack[first], "thread/join");
   if (!v) return 0;
   uint64_t deadline = 0;
@@ -1391,32 +1382,28 @@ static ot_value join_builtin(ot_state* rt, size_t first, size_t count) {
   return wait_on(rt, &t->joiners, OT_NIL, deadline);
 }
 
-static ot_value status_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%thread-status", count, 1, 1)) return 0;
+BUILTIN(status_builtin) {
   ot_value v = thread_value(rt, rt->stack[first], "thread/status");
   if (!v) return 0;
   oti_thread* t = as_thread(v)->thread;
   return t ? thread_keyword(rt, state_name(t->state)) : as_thread(v)->status;
 }
 
-static ot_value result_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%thread-result", count, 1, 1)) return 0;
+BUILTIN(result_builtin) {
   ot_value v = thread_value(rt, rt->stack[first], "thread");
   return v ? as_thread(v)->result : 0;
 }
 
 ot_value oti_thread_name(ot_value thread) { return as_thread(thread)->name; }
 
-static ot_value name_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%thread-name", count, 1, 1)) return 0;
+BUILTIN(name_builtin) {
   ot_value v = thread_value(rt, rt->stack[first], "thread");
   return v ? as_thread(v)->name : 0;
 }
 
 /* Live threads, as an array; with daemons? #f, those join-all waits for:
  * all but daemons and the caller. */
-static ot_value threads_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%threads", count, 1, 1)) return 0;
+BUILTIN(threads_builtin) {
   bool all = oti_truth(rt->stack[first]);
   if (!setup(rt)) return 0;
   oti_threads* ts = rt->threads;
@@ -1431,8 +1418,7 @@ static ot_value threads_builtin(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value daemon_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%thread-daemon", count, 1, 1)) return 0;
+BUILTIN(daemon_builtin) {
   ot_value v = thread_value(rt, rt->stack[first], "thread/daemon!");
   if (!v) return 0;
   if (as_thread(v)->thread) as_thread(v)->thread->daemon = true;
@@ -1441,8 +1427,7 @@ static ot_value daemon_builtin(ot_state* rt, size_t first, size_t count) {
 
 /* (%thread-kill t reason): make t unwind, running its cleanups; try can't
  * catch it. Killing yourself unwinds at once. */
-static ot_value kill_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%thread-kill", count, 2, 2)) return 0;
+BUILTIN(kill_builtin) {
   ot_value v = thread_value(rt, rt->stack[first], "thread/kill!");
   if (!v) return 0;
   oti_thread* t = as_thread(v)->thread;
@@ -1462,8 +1447,7 @@ static ot_value kill_builtin(ot_state* rt, size_t first, size_t count) {
  * point, or as it wakes: a parked thread is woken for it. Queued thunks run
  * one at a time, in order. On the running thread it runs now, unless an
  * interrupt is already running there or queued before it. */
-static ot_value interrupt_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%thread-interrupt", count, 2, 2)) return 0;
+BUILTIN(interrupt_builtin) {
   ot_value v = thread_value(rt, rt->stack[first], "thread/interrupt!");
   if (!v) return 0;
   oti_thread* t = as_thread(v)->thread;
@@ -1484,8 +1468,7 @@ static ot_value interrupt_builtin(ot_state* rt, size_t first, size_t count) {
 
 /* Absolute monotonic milliseconds, matching dev/%clock. A deadline belongs
  * to its target thread and fires once; zero disables it, -1 queries it. */
-static ot_value watchdog_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%thread-watchdog", count, 2, 2)) return 0;
+BUILTIN(watchdog_builtin) {
   if (!ot_is_int(rt->stack[first]))
     return oti_fail_type(rt, "%thread-watchdog", "a deadline in milliseconds", rt->stack[first]);
   if (!setup(rt)) return 0;
@@ -1506,8 +1489,7 @@ static ot_value watchdog_builtin(ot_state* rt, size_t first, size_t count) {
 /* (%thread-data t) is t's Otium state, nil once t has ended, and
  * (%thread-data) the running thread's. (%thread-data t v) sets it, unless t
  * has ended: then it returns #f. */
-static ot_value data_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.thread/%thread-data", count, 0, 2)) return 0;
+BUILTIN(data_builtin) {
   if (!count) return setup(rt) ? as_thread(rt->threads->current->object)->data : 0;
   ot_value v = thread_value(rt, rt->stack[first], "thread");
   if (!v) return 0;
@@ -1519,18 +1501,13 @@ static ot_value data_builtin(ot_state* rt, size_t first, size_t count) {
 
 /* (%thread-exit-hook f): call (f t) as each thread t that has Otium state
  * ends. */
-static ot_value exit_hook_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.thread/%thread-exit-hook", count, 1, 1)) return 0;
+BUILTIN(exit_hook_builtin) {
   if (!setup(rt)) return 0;
   rt->threads->exit_hook = rt->stack[first];
   return OT_NIL;
 }
 
-/* --- Wait queues and atomic sections, for Otium's mutexes and condvars ---- */
-
-static ot_value make_waitq_builtin(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "%make-waitq", count, 0, 0)) return 0;
+ot_value oti_thread_make_waitq(ot_state* rt) {
   if (!setup(rt)) return 0;
   ot_value v = oti_alloc(rt, K_WAITQ, 0, OTI_BYTES(oti_waitq_obj, 0));
   if (!v) return 0;
@@ -1538,6 +1515,8 @@ static ot_value make_waitq_builtin(ot_state* rt, size_t first, size_t count) {
   OTI_CAST(oti_waitq_obj, K_WAITQ, v)->queue = (oti_waitq){0};
   return v;
 }
+
+BUILTIN(make_waitq_builtin) { return oti_thread_make_waitq(rt); }
 
 static oti_waitq* waitq_arg(ot_state* rt, ot_value v) {
   if (oti_kind(v, K_WAITQ)) return &OTI_CAST(oti_waitq_obj, K_WAITQ, v)->queue;
@@ -1560,8 +1539,6 @@ bool oti_thread_parked(ot_state* rt) {
 void oti_thread_io_retry(ot_state* rt) {
   if (rt->threads) retried(rt, NULL);
 }
-
-ot_value oti_thread_make_waitq(ot_state* rt) { return make_waitq_builtin(rt, 0, 0); }
 
 void oti_thread_io_wake(ot_state* rt, ot_value queue) {
   if (queue == OT_NIL) return;
@@ -1588,8 +1565,7 @@ ot_value oti_thread_io_wait(ot_state* rt, ot_value queue, int fd, bool writing, 
  * value, :timeout, or nil for an interrupt. An atomic section is released
  * while waiting and taken again after, which makes check-then-park safe.
  * With hold, it isn't: inside one, only the deadline can end the wait. */
-static ot_value park_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%park", count, 2, 3)) return 0;
+BUILTIN(park_builtin) {
   if (!setup(rt)) return 0;
   oti_waitq* q = waitq_arg(rt, rt->stack[first]);
   uint64_t deadline = 0;
@@ -1610,8 +1586,7 @@ static ot_value park_builtin(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value wake_one_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%wake-one", count, 1, 1)) return 0;
+BUILTIN(wake_one_builtin) {
   oti_waitq* q = waitq_arg(rt, rt->stack[first]);
   if (!q) return 0;
   if (!q->head) return OT_FALSE;
@@ -1619,8 +1594,7 @@ static ot_value wake_one_builtin(ot_state* rt, size_t first, size_t count) {
   return OT_TRUE;
 }
 
-static ot_value wake_all_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%wake-all", count, 1, 1)) return 0;
+BUILTIN(wake_all_builtin) {
   oti_waitq* q = waitq_arg(rt, rt->stack[first]);
   if (!q) return 0;
   while (q->head) wake(rt, q->head, OT_TRUE);
@@ -1629,8 +1603,7 @@ static ot_value wake_all_builtin(ot_state* rt, size_t first, size_t count) {
 
 /* (%atomic #t) enters a section no other thread preempts; (%atomic #f)
  * leaves it. Either returns the depth before. */
-static ot_value atomic_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%atomic", count, 1, 1)) return 0;
+BUILTIN(atomic_builtin) {
   size_t depth = rt->atomic;
   if (rt->stack[first] == OT_TRUE) rt->atomic++;
   else if (rt->atomic) rt->atomic--;
@@ -1639,8 +1612,7 @@ static ot_value atomic_builtin(ot_state* rt, size_t first, size_t count) {
 
 /* (%thread-deadline seconds): an absolute deadline for the waiting
  * builtins, or nil. Virtual under the test scheduler, so it sets that up. */
-static ot_value deadline_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%thread-deadline", count, 1, 1)) return 0;
+BUILTIN(deadline_builtin) {
   if (!setup(rt)) return 0;
   uint64_t deadline = 0;
   if (!deadline_after(rt, "%thread-deadline", rt->stack[first], &deadline)) return 0;
@@ -1648,19 +1620,13 @@ static ot_value deadline_builtin(ot_state* rt, size_t first, size_t count) {
 }
 
 /* Seconds on the scheduler's clock, virtual under the test scheduler. */
-static ot_value clock_builtin(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "%scheduler-clock", count, 0, 0)) return 0;
-  return oti_float(rt, (double)now(rt->threads) / 1e9);
-}
+BUILTIN(clock_builtin) { return oti_float(rt, (double)now(rt->threads) / 1e9); }
 
 /* (%thread-idle-ms): how long the running thread may block outside the
  * scheduler, as a UI loop does waiting for events, before another thread
  * needs to run. 0 when one is runnable, the milliseconds to the next timer or
  * watchdog, or nil when nothing is due. */
-static ot_value idle_ms_builtin(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "%thread-idle-ms", count, 0, 0)) return 0;
+BUILTIN(idle_ms_builtin) {
   oti_threads* ts = rt->threads;
   if (!ts) return OT_NIL;
   if (ts->run.head) return ot_int(0);
@@ -1672,8 +1638,7 @@ static ot_value idle_ms_builtin(ot_state* rt, size_t first, size_t count) {
  * when it isn't waiting. kind is :join, with the thread joined; :receive;
  * :wait-queue, with the queue; :io, with an array of the fds; or :sleep.
  * until is the deadline on the scheduler clock in seconds, or nil. */
-static ot_value waiting_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%thread-waiting", count, 1, 1)) return 0;
+BUILTIN(waiting_builtin) {
   ot_value v = thread_value(rt, rt->stack[first], "thread/waiting-on");
   if (!v) return 0;
   oti_thread* t = as_thread(v)->thread;
@@ -1715,30 +1680,30 @@ done:
 }
 
 const oti_builtin_def oti_thread_builtins[] = {
-    {B_SPAWN, "%spawn", spawn_builtin},
-    {B_SELF, "%self", self_builtin},
-    {B_YIELD, "%yield", yield_builtin},
-    {B_SLEEP, "%sleep", sleep_builtin},
-    {B_THREAD_JOIN, "%thread-join", join_builtin},
-    {B_THREAD_STATUS, "%thread-status", status_builtin},
-    {B_THREAD_RESULT, "%thread-result", result_builtin},
-    {B_THREAD_NAME, "%thread-name", name_builtin},
-    {B_THREADS, "%threads", threads_builtin},
-    {B_THREAD_DAEMON, "%thread-daemon", daemon_builtin},
-    {B_THREAD_KILL, "%thread-kill", kill_builtin},
-    {B_MAKE_WAITQ, "%make-waitq", make_waitq_builtin},
-    {B_PARK, "%park", park_builtin},
-    {B_WAKE_ONE, "%wake-one", wake_one_builtin},
-    {B_WAKE_ALL, "%wake-all", wake_all_builtin},
-    {B_ATOMIC, "%atomic", atomic_builtin},
-    {B_THREAD_DATA, "otium.thread/%thread-data", data_builtin},
-    {B_THREAD_EXIT_HOOK, "otium.thread/%thread-exit-hook", exit_hook_builtin},
-    {B_THREAD_DEADLINE, "%thread-deadline", deadline_builtin},
-    {B_SCHEDULER_CLOCK, "%scheduler-clock", clock_builtin},
-    {B_THREAD_INTERRUPT, "%thread-interrupt", interrupt_builtin},
-    {B_THREAD_WATCHDOG, "%thread-watchdog", watchdog_builtin},
-    {B_WAIT_FDS, "%wait-fds", wait_fds_builtin},
-    {B_THREAD_IDLE_MS, "%thread-idle-ms", idle_ms_builtin},
-    {B_THREAD_WAITING, "%thread-waiting", waiting_builtin},
-    {0, NULL, NULL},
+    {"%spawn", 3, 3, spawn_builtin},
+    {"%self", 0, 0, self_builtin},
+    {"%yield", 0, 0, yield_builtin},
+    {"%sleep", 1, 1, sleep_builtin},
+    {"%thread-join", 2, 2, join_builtin},
+    {"%thread-status", 1, 1, status_builtin},
+    {"%thread-result", 1, 1, result_builtin},
+    {"%thread-name", 1, 1, name_builtin},
+    {"%threads", 1, 1, threads_builtin},
+    {"%thread-daemon", 1, 1, daemon_builtin},
+    {"%thread-kill", 2, 2, kill_builtin},
+    {"%make-waitq", 0, 0, make_waitq_builtin},
+    {"%park", 2, 3, park_builtin},
+    {"%wake-one", 1, 1, wake_one_builtin},
+    {"%wake-all", 1, 1, wake_all_builtin},
+    {"%atomic", 1, 1, atomic_builtin},
+    {"otium.thread/%thread-data", 0, 2, data_builtin},
+    {"otium.thread/%thread-exit-hook", 1, 1, exit_hook_builtin},
+    {"%thread-deadline", 1, 1, deadline_builtin},
+    {"%scheduler-clock", 0, 0, clock_builtin},
+    {"%thread-interrupt", 2, 2, interrupt_builtin},
+    {"%thread-watchdog", 2, 2, watchdog_builtin},
+    {"%wait-fds", 2, 2, wait_fds_builtin},
+    {"%thread-idle-ms", 0, 0, idle_ms_builtin},
+    {"%thread-waiting", 1, 1, waiting_builtin},
+    {0},
 };

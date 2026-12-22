@@ -41,7 +41,6 @@ enum {
   D_BYTES,
   D_CELL,
   D_EOF,
-  D_OBJECT_CLASS,
 };
 
 typedef struct {
@@ -230,9 +229,6 @@ static bool fasl_datum(oti_fasl* f, unsigned depth) {
       if (cell == UINT32_MAX) return false;
       return fasl_push(rt, ot_int((intptr_t)cell));
     }
-    case D_OBJECT_CLASS:
-      if (!oti_classes_init(rt)) return false;
-      return fasl_push(rt, rt->classes[C_OBJECT]);
     default: return malformed(f);
   }
 }
@@ -252,8 +248,7 @@ static bool fasl_skip_datum(oti_fasl* f) {
     case D_TRUE:
     case D_FALSE:
     case D_EMPTY:
-    case D_EOF:
-    case D_OBJECT_CLASS: return true;
+    case D_EOF: return true;
     case D_INT: f_signed(f); return !f->bad;
     case D_CHAR: f_unsigned(f); return !f->bad;
     case D_FLOAT:

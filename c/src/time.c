@@ -10,9 +10,7 @@
 #define JIFFIES_PER_SECOND 1000
 #endif
 
-static ot_value time_current_jiffy(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "current-jiffy", count, 0, 0)) return 0;
+BUILTIN(time_current_jiffy) {
   struct timespec now;
   if (clock_gettime(CLOCK_MONOTONIC, &now)) return oti_fail(rt, "cannot read clock");
   uintmax_t limit = (uintmax_t)INTPTR_MAX / 2;
@@ -24,23 +22,17 @@ static ot_value time_current_jiffy(ot_state* rt, size_t first, size_t count) {
   return ot_int((intptr_t)((uintmax_t)now.tv_sec * JIFFIES_PER_SECOND + part));
 }
 
-static ot_value time_jiffies_second(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "jiffies-per-second", count, 0, 0)) return 0;
-  return ot_int(JIFFIES_PER_SECOND);
-}
+BUILTIN(time_jiffies_second) { return ot_int(JIFFIES_PER_SECOND); }
 
-static ot_value time_current_second(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "current-second", count, 0, 0)) return 0;
+BUILTIN(time_current_second) {
   struct timespec now;
   if (clock_gettime(CLOCK_REALTIME, &now)) return oti_fail(rt, "cannot read clock");
   return oti_float(rt, (double)now.tv_sec + (double)now.tv_nsec / 1e9);
 }
 
 const oti_builtin_def oti_time_builtins[] = {
-    {B_CURRENT_JIFFY, "current-jiffy", time_current_jiffy},
-    {B_JIFFIES_SECOND, "jiffies-per-second", time_jiffies_second},
-    {B_CURRENT_SECOND, "current-second", time_current_second},
-    {0, NULL, NULL},
+    {"current-jiffy", 0, 0, time_current_jiffy},
+    {"jiffies-per-second", 0, 0, time_jiffies_second},
+    {"current-second", 0, 0, time_current_second},
+    {0},
 };

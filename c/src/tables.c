@@ -369,7 +369,7 @@ ot_value oti_table_set(ot_state* rt, ot_value table, ot_value key, ot_value valu
   return table;
 }
 
-static ot_value table_table(ot_state* rt, size_t first, size_t count) {
+BUILTIN(table_table) {
   if (count % 2) return oti_fail(rt, "table needs key/value pairs");
   ot_value table = oti_table_new(rt);
   if (!table) return 0;
@@ -389,39 +389,15 @@ static ot_value table_table(ot_state* rt, size_t first, size_t count) {
   return table;
 }
 
-/* Checks the argument count, then that the first argument is a table. */
-static inline bool table_arguments(ot_state* rt, const char* who, size_t first, size_t count,
-                                   size_t min, size_t max) {
-  if (!oti_check_arity(rt, who, count, min, max)) return false;
-  if (oti_kind(rt->stack[first], K_TABLE)) return true;
-  return oti_type_error(rt, who, "table", rt->stack[first]);
-}
-
-static ot_value table_table_p(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "table?", count, 1, 1)) return 0;
-  return oti_kind(rt->stack[first], K_TABLE) ? OT_TRUE : OT_FALSE;
-}
-
-ot_value oti_table_length_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!table_arguments(rt, "length", first, count, 1, 1)) return 0;
-  return ot_int((intptr_t)oti_as_table(rt->stack[first])->count);
-}
-
-ot_value oti_table_get_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!table_arguments(rt, "get", first, count, 2, 3)) return 0;
+EXPORT_BUILTIN(oti_table_get_builtin) {
   uint32_t entry = find_pair(rt, rt->stack[first], rt->stack[first + 1], NULL);
   if (entry == PAIR_ABSENT) return count == 3 ? rt->stack[first + 2] : OT_NIL;
   return entry == PAIR_FAILED ? 0 : entries(rt->stack[first])[2 * (size_t)entry + 1];
 }
 
-ot_value oti_table_put_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "put!", count, 3, SIZE_MAX)) return 0;
+EXPORT_BUILTIN(oti_table_put_builtin) {
   /* A key without its value: one more argument would complete the pair. */
   if (!(count % 2) && !oti_check_arity(rt, "put!", count, count + 1, count + 1)) return 0;
-  if (!oti_kind(rt->stack[first], K_TABLE)) {
-    oti_type_error(rt, "put!", "table", rt->stack[first]);
-    return 0;
-  }
   for (size_t i = 1; i < count; i += 2)
     if (!oti_table_set(rt, rt->stack[first], rt->stack[first + i], rt->stack[first + i + 1]))
       return 0;
@@ -429,8 +405,7 @@ ot_value oti_table_put_builtin(ot_state* rt, size_t first, size_t count) {
 }
 
 /* The copy has no holes and room to take another pair. */
-ot_value oti_table_copy_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!table_arguments(rt, "copy", first, count, 1, 1)) return 0;
+EXPORT_BUILTIN(oti_table_copy_builtin) {
   ot_value copy = oti_table_new(rt);
   if (!copy) return 0;
   uint32_t live = oti_as_table(rt->stack[first])->count;
@@ -458,9 +433,10 @@ ot_value oti_table_copy_builtin(ot_state* rt, size_t first, size_t count) {
 }
 
 /* Shared by keys and values, which differ only in which half of each entry they take. */
-static ot_value table_keys_or_values(ot_state* rt, size_t first, size_t count, bool values) {
-  if (count == 1 && rt->stack[first] == OT_NIL) return oti_array_from(rt, first, 0);
-  if (!table_arguments(rt, values ? "values" : "keys", first, count, 1, 1)) return 0;
+BUILTIN(table_keys_or_values) {
+  if (rt->stack[first] == OT_NIL) return oti_array_from(rt, first, 0);
+  if (!oti_kind(rt->stack[first], K_TABLE))
+    return oti_fail_type(rt, self->name, "table", rt->stack[first]);
   ot_value array = oti_alloc(rt, K_ARRAY, 1, OTI_BYTES(oti_array_obj, 1));
   if (!array) return 0;
   ot_value table = rt->stack[first];
@@ -476,38 +452,18 @@ static ot_value table_keys_or_values(ot_state* rt, size_t first, size_t count, b
   size_t out = 0;
   for (size_t i = 0; i < oti_as_table(table)->used; i++)
     if (entries(table)[2 * i + 1] != OT_NIL)
-      oti_as_array_data(storage)->items[out++] = entries(table)[2 * i + values];
+      oti_as_array_data(storage)->items[out++] = entries(table)[2 * i + (size_t)self->op];
   oti_as_array(array)->data = storage;
   return array;
 }
 
-static ot_value table_keys(ot_state* rt, size_t first, size_t count) {
-  return table_keys_or_values(rt, first, count, false);
-}
-
-static ot_value table_values(ot_state* rt, size_t first, size_t count) {
-  return table_keys_or_values(rt, first, count, true);
-}
-
-/* Collection builtins with no table version, such as push! on a table. */
-static ot_value table_unsupported(ot_state* rt, size_t first, size_t count) {
-  if (!table_arguments(rt, "collection operation", first, count, 1, 1)) return 0;
-  return oti_fail(rt, "unsupported table operation");
-}
-
-ot_value oti_table_push_builtin(ot_state* rt, size_t first, size_t count) {
-  return table_unsupported(rt, first, count);
-}
-
-ot_value oti_table_pop_builtin(ot_state* rt, size_t first, size_t count) {
-  return table_unsupported(rt, first, count);
-}
+/* Both engines spread apply's arguments themselves, before any dispatch. */
+BUILTIN(table_apply) { return oti_fail(rt, "apply called as a plain builtin"); }
 
 /* General bounded table scan. Result: (revision next done? scanned entries).
  * Each entry is (key . value). Replacements are live; membership changes fail.
  * At most 64 entries and 512 physical slots per call, including tombstones. */
-static ot_value table_scan(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "table-scan", count, 3, 3)) return 0;
+BUILTIN(table_scan) {
   if (!oti_kind(rt->stack[first], K_TABLE))
     return oti_fail_type(rt, "table-scan", "a table", rt->stack[first]);
   if (!ot_is_int(rt->stack[first + 1]))
@@ -546,12 +502,11 @@ static ot_value table_scan(ot_state* rt, size_t first, size_t count) {
 }
 
 const oti_builtin_def oti_table_builtins[] = {
-    {B_TABLE_SCAN, "table-scan", table_scan},
-    {B_TABLE, "table", table_table},
-    {B_TABLE_P, "table?", table_table_p},
-    {B_KEYS, "keys", table_keys},
-    {B_VALUES, "values", table_values},
-    /* The VM handles apply before dispatch; this keeps the old fall-through. */
-    {B_APPLY, "apply", table_unsupported},
-    {0, NULL, NULL},
+    {"table-scan", 3, 3, table_scan},
+    {"table", 0, ANY, table_table},
+    {"table?", 1, 1, oti_kind_p, .op = K_TABLE},
+    {"keys", 1, 1, table_keys_or_values, .op = 0},
+    {"values", 1, 1, table_keys_or_values, .op = 1},
+    {"apply", 2, ANY, table_apply, .id = B_APPLY},
+    {0},
 };

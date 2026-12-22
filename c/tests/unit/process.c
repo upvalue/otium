@@ -56,19 +56,30 @@ TEST(memory_counters_stay_nonnegative) {
   uint64_t pauses = rt->heap.pause_nanoseconds;
   size_t limit = (size_t)(INTPTR_MAX / 2);
   rt->heap.allocated_bytes = 17;
-  CHECK_EQ_INT(ot_to_int(oti_builtin(rt, B_MEMORY_ALLOCATED, 0, 0)),
-               17 + (rt->heap.start ? rt->heap.used : 0));
+  CHECK_EQ_INT(
+      ot_to_int(oti_builtin(rt, (unsigned)oti_builtin_index("otium.memory/%allocated"), 0, 0)),
+      17 + (rt->heap.start ? rt->heap.used : 0));
   rt->heap.allocated_bytes = limit + 1;
-  CHECK_EQ_INT(ot_to_int(oti_builtin(rt, B_MEMORY_ALLOCATED, 0, 0)), limit);
+  CHECK_EQ_INT(
+      ot_to_int(oti_builtin(rt, (unsigned)oti_builtin_index("otium.memory/%allocated"), 0, 0)),
+      limit);
   rt->heap.allocated_bytes = SIZE_MAX;
-  CHECK_EQ_INT(ot_to_int(oti_builtin(rt, B_MEMORY_ALLOCATED, 0, 0)), limit);
+  CHECK_EQ_INT(
+      ot_to_int(oti_builtin(rt, (unsigned)oti_builtin_index("otium.memory/%allocated"), 0, 0)),
+      limit);
   rt->heap.collections = 17;
-  CHECK_EQ_INT(ot_to_int(oti_builtin(rt, B_MEMORY_COLLECTIONS, 0, 0)), 17);
+  CHECK_EQ_INT(
+      ot_to_int(oti_builtin(rt, (unsigned)oti_builtin_index("otium.memory/%collections"), 0, 0)),
+      17);
   rt->heap.collections = SIZE_MAX;
-  CHECK_EQ_INT(ot_to_int(oti_builtin(rt, B_MEMORY_COLLECTIONS, 0, 0)), limit);
+  CHECK_EQ_INT(
+      ot_to_int(oti_builtin(rt, (unsigned)oti_builtin_index("otium.memory/%collections"), 0, 0)),
+      limit);
   rt->heap.pause_nanoseconds = UINT64_MAX;
   rt->stack[0] = ot_int(6);
-  CHECK_EQ_INT(ot_to_int(oti_builtin(rt, B_MEMORY_HEAP_STAT, 0, 1)), limit);
+  CHECK_EQ_INT(
+      ot_to_int(oti_builtin(rt, (unsigned)oti_builtin_index("otium.memory/%heap-stat"), 0, 1)),
+      limit);
   rt->heap.allocated_bytes = allocated;
   rt->heap.collections = collections;
   rt->heap.pause_nanoseconds = pauses;

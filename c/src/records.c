@@ -17,8 +17,8 @@ ot_value oti_record_call(ot_state* rt, ot_value record, size_t first, size_t cou
                            : oti_as_record(record)->values[index];
 }
 
-static ot_value record_make_type(ot_state* rt, size_t first, size_t count) {
-  if (count != 3 || !oti_kind(rt->stack[first], K_SYMBOL) ||
+BUILTIN(record_make_type) {
+  if (!oti_kind(rt->stack[first], K_SYMBOL) ||
       (rt->stack[first + 2] != OT_TRUE && rt->stack[first + 2] != OT_FALSE))
     return oti_fail(rt, "invalid record type declaration");
   ot_value cursor = rt->stack[first + 1], slow = cursor, fast = cursor;
@@ -63,8 +63,7 @@ static ot_value record_make_type(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value record_new(ot_state* rt, size_t first, size_t count) {
-  if (!count) return oti_fail(rt, "record-new needs a record type");
+BUILTIN(record_new) {
   ot_value type = rt->stack[first];
   if (!oti_kind(type, K_RECORD_TYPE)) return oti_fail_type(rt, "record-new", "a record type", type);
   size_t fields = oti_record_type_fields(type);
@@ -77,38 +76,27 @@ static ot_value record_new(ot_state* rt, size_t first, size_t count) {
   return record;
 }
 
-static ot_value record_record_p(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "record?", count, 1, 1)) return 0;
-  return oti_kind(rt->stack[first], K_RECORD) ? OT_TRUE : OT_FALSE;
-}
-
-static ot_value record_type_p(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "record-type?", count, 1, 1)) return 0;
-  return oti_kind(rt->stack[first], K_RECORD_TYPE) ? OT_TRUE : OT_FALSE;
-}
-
-/* Check the argument count and that the first argument is a record. */
-static bool record_args(ot_state* rt, const char* who, size_t first, size_t count, size_t wanted) {
-  if (!oti_check_arity(rt, who, count, wanted, wanted)) return false;
+/* Whether the first argument is a record. */
+static bool record_args(ot_state* rt, const oti_builtin_def* self, size_t first) {
   return oti_kind(rt->stack[first], K_RECORD) ||
-         oti_type_error(rt, who, "a record", rt->stack[first]);
+         oti_type_error(rt, self->name, "a record", rt->stack[first]);
 }
 
-static ot_value record_type(ot_state* rt, size_t first, size_t count) {
-  if (!record_args(rt, "record-type", first, count, 1)) return 0;
+BUILTIN(record_type) {
+  if (!record_args(rt, self, first)) return 0;
   return oti_as_record(rt->stack[first])->type;
 }
 
-static ot_value record_ref(ot_state* rt, size_t first, size_t count) {
-  if (!record_args(rt, "record-ref", first, count, 2)) return 0;
+BUILTIN(record_ref) {
+  if (!record_args(rt, self, first)) return 0;
   ot_value record = rt->stack[first];
   size_t index = field_index(oti_as_record(record)->type, rt->stack[first + 1]);
   if (index == SIZE_MAX) return oti_fail(rt, "unknown record field");
   return oti_as_record(record)->values[index];
 }
 
-static ot_value record_set(ot_state* rt, size_t first, size_t count) {
-  if (!record_args(rt, "record-set!", first, count, 3)) return 0;
+BUILTIN(record_set) {
+  if (!record_args(rt, self, first)) return 0;
   ot_value record = rt->stack[first], type = oti_as_record(record)->type;
   size_t index = field_index(type, rt->stack[first + 1]);
   if (index == SIZE_MAX) return oti_fail(rt, "unknown record field");
@@ -119,9 +107,7 @@ static ot_value record_set(ot_state* rt, size_t first, size_t count) {
 /* The record at first, when it has the type at first + 1, checked for the
  * accessor whose cell is at first + 3, and the field index at first + 2.
  * The accessors defrecord defines call these. */
-static bool accessor_args(ot_state* rt, const char* who, size_t first, size_t count, size_t wanted,
-                          size_t* index) {
-  if (!oti_check_arity(rt, who, count, wanted, wanted)) return false;
+static bool accessor_args(ot_state* rt, size_t first, size_t* index) {
   ot_value record = rt->stack[first], type = rt->stack[first + 1], at = rt->stack[first + 2],
            cell = rt->stack[first + 3];
   if (!oti_kind(type, K_RECORD_TYPE) || !ot_is_int(at) || ot_to_int(at) < 0 ||
@@ -140,22 +126,21 @@ static bool accessor_args(ot_state* rt, const char* who, size_t first, size_t co
   return true;
 }
 
-static ot_value record_get_at(ot_state* rt, size_t first, size_t count) {
+BUILTIN(record_get_at) {
   size_t index;
-  if (!accessor_args(rt, "%record-get", first, count, 4, &index)) return 0;
+  if (!accessor_args(rt, first, &index)) return 0;
   return oti_as_record(rt->stack[first])->values[index];
 }
 
-static ot_value record_set_at(ot_state* rt, size_t first, size_t count) {
+BUILTIN(record_set_at) {
   size_t index;
-  if (!accessor_args(rt, "%record-set!", first, count, 5, &index)) return 0;
+  if (!accessor_args(rt, first, &index)) return 0;
   return oti_as_record(rt->stack[first])->values[index] = rt->stack[first + 4];
 }
 
 /* Define the global cell at first as a record accessor, which only another
  * call of this can change. */
-static ot_value record_define_accessor(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%define-accessor!", count, 2, 2)) return 0;
+BUILTIN(record_define_accessor) {
   ot_value cell = rt->stack[first];
   if (!ot_is_int(cell) || ot_to_int(cell) < 0 || (size_t)ot_to_int(cell) >= rt->global_count)
     return oti_fail_type(rt, "%define-accessor!", "a global cell number", cell);
@@ -185,15 +170,15 @@ ot_value oti_record_copy(ot_state* rt, ot_value record) {
 }
 
 const oti_builtin_def oti_record_builtins[] = {
-    {B_MAKE_RECORD_TYPE, "%make-record-type", record_make_type},
-    {B_RECORD_NEW, "record-new", record_new},
-    {B_RECORD_P, "record?", record_record_p},
-    {B_RECORD_TYPE_P, "record-type?", record_type_p},
-    {B_RECORD_TYPE, "record-type", record_type},
-    {B_RECORD_REF, "record-ref", record_ref},
-    {B_RECORD_SET, "record-set!", record_set},
-    {B_RECORD_GET_AT, "%record-get", record_get_at},
-    {B_RECORD_SET_AT, "%record-set!", record_set_at},
-    {B_DEFINE_ACCESSOR, "%define-accessor!", record_define_accessor},
-    {0, NULL, NULL},
+    {"%make-record-type", 3, 3, record_make_type},
+    {"record-new", 1, ANY, record_new},
+    {"record?", 1, 1, oti_kind_p, .op = K_RECORD},
+    {"record-type?", 1, 1, oti_kind_p, .op = K_RECORD_TYPE},
+    {"record-type", 1, 1, record_type},
+    {"record-ref", 2, 2, record_ref},
+    {"record-set!", 3, 3, record_set},
+    {"%record-get", 4, 4, record_get_at},
+    {"%record-set!", 5, 5, record_set_at},
+    {"%define-accessor!", 2, 2, record_define_accessor},
+    {0},
 };

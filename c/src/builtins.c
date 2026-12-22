@@ -16,58 +16,60 @@ static const oti_builtin_def* const builtin_modules[] = {
 #define BUILTIN_MODULES (sizeof(builtin_modules) / sizeof(*builtin_modules))
 
 int oti_builtin_index(const char* name) {
-  for (size_t m = 0; m < BUILTIN_MODULES; m++)
-    for (const oti_builtin_def* d = builtin_modules[m]; d->run; d++)
-      if (d->name && !strcmp(name, d->name)) return (int)d->id;
+  for (unsigned id = 1; id < OTI_BUILTIN_LIMIT; id++) {
+    const oti_builtin_def* d = oti_builtin_defs[id];
+    if (d && d->name && !strcmp(name, d->name)) return (int)id;
+  }
   return -1;
 }
 
-/* The first name builtin id is bound under, with its namespace prefix, or
- * NULL. Only for printing: it searches the tables. */
-const char* oti_builtin_name(unsigned id) {
-  for (size_t m = 0; m < BUILTIN_MODULES; m++)
-    for (const oti_builtin_def* d = builtin_modules[m]; d->run; d++)
-      if (d->id == id && d->name) return d->name;
-  return NULL;
-}
+const oti_builtin_def* oti_builtin_defs[OTI_BUILTIN_LIMIT];
 
-oti_builtin_fn oti_builtin_run[B_COUNT];
-
-/* Fill oti_builtin_run, the first time a state is created. Every id must be
- * defined exactly once. */
-static bool fill_builtin_run(ot_state* rt) {
+/* Fill oti_builtin_defs, the first time a state is created: named ids at
+ * their constants, then the rest in table order. */
+static bool number_builtins(ot_state* rt) {
   static bool filled;
   if (filled) return true;
+  unsigned next = B_NAMED;
   for (size_t m = 0; m < BUILTIN_MODULES; m++)
     for (const oti_builtin_def* d = builtin_modules[m]; d->run; d++) {
-      if (d->id >= B_COUNT || oti_builtin_run[d->id]) return oti_error(rt, "duplicate builtin");
-      oti_builtin_run[d->id] = d->run;
+      unsigned id = d->id ? d->id : next++;
+      if (id >= OTI_BUILTIN_LIMIT || oti_builtin_defs[id])
+        return oti_error(rt, "duplicate builtin, or too many");
+      oti_builtin_defs[id] = d;
     }
-  for (size_t i = 0; i < B_COUNT; i++)
-    if (!oti_builtin_run[i]) return oti_error(rt, "missing builtin");
   filled = true;
   return true;
 }
 
+ot_value oti_builtin_count_error(ot_state* rt, const oti_builtin_def* def, size_t first,
+                                 size_t count) {
+  /* A function that checks the count itself reports it its own way. */
+  if (def->own_arity) return def->run(rt, def, first, count);
+  oti_builtin_arity_error(rt, def->name ? def->name : "builtin", count, def->min,
+                          def->max == ANY ? SIZE_MAX : def->max);
+  return 0;
+}
+
+EXPORT_BUILTIN(oti_kind_p) { return ot_bool(oti_kind(rt->stack[first], (unsigned)self->op)); }
+
 /* Bind each named builtin. */
 bool oti_builtins(ot_state* rt) {
-  if (!fill_builtin_run(rt)) return false;
+  if (!number_builtins(rt)) return false;
   /* otium.generic has no bindings of its own: its names resolve to core's. */
   if (oti_namespace(rt, "otium.generic", 13) == UINT32_MAX) return false;
-  for (size_t m = 0; m < BUILTIN_MODULES; m++) {
-    for (const oti_builtin_def* d = builtin_modules[m]; d->run; d++) {
-      const char* full = d->name;
-      if (!full) continue;
-      /* A name such as otium.ffi/null binds null in otium.ffi. */
-      const char* slash = strncmp(full, "otium.", 6) ? NULL : strchr(full, '/');
-      const char* name = slash ? slash + 1 : full;
-      rt->current_namespace = slash ? oti_namespace(rt, full, (size_t)(slash - full)) : 0;
-      if (rt->current_namespace == UINT32_MAX) return false;
-      uint32_t global = oti_global(rt, name, strlen(name));
-      if (global == UINT32_MAX) return false;
-      oti_set_global(rt, global, ((ot_value)d->id << 8) | TAG_BUILTIN);
-      rt->global_info[global].builtin = (uint16_t)(d->id + 1);
-    }
+  for (unsigned id = 1; id < OTI_BUILTIN_LIMIT; id++) {
+    const char* full = oti_builtin_defs[id] ? oti_builtin_defs[id]->name : NULL;
+    if (!full) continue;
+    /* A name such as otium.ffi/null binds null in otium.ffi. */
+    const char* slash = strncmp(full, "otium.", 6) ? NULL : strchr(full, '/');
+    const char* name = slash ? slash + 1 : full;
+    rt->current_namespace = slash ? oti_namespace(rt, full, (size_t)(slash - full)) : 0;
+    if (rt->current_namespace == UINT32_MAX) return false;
+    uint32_t global = oti_global(rt, name, strlen(name));
+    if (global == UINT32_MAX) return false;
+    oti_set_global(rt, global, ((ot_value)id << 8) | TAG_BUILTIN);
+    rt->global_info[global].builtin = (uint16_t)(id + 1);
   }
   rt->current_namespace = 0;
   return true;
@@ -85,40 +87,26 @@ bool oti_number(ot_state* rt, const char* who, ot_value v, double* out) {
   return oti_type_error(rt, who, "a number", v);
 }
 
-/* The name of an arithmetic or comparison operator. */
-static const char* operator_name(unsigned id) {
-  return id == B_ADD   ? "+"
-         : id == B_SUB ? "-"
-         : id == B_MUL ? "*"
-         : id == B_DIV ? "/"
-         : id == B_LT  ? "<"
-         : id == B_LE  ? "<="
-         : id == B_GT  ? ">"
-         : id == B_GE  ? ">="
-                       : "=";
-}
-
 /* Record E0401 unless v is a number, naming the operator. */
-static bool number_operand(ot_state* rt, unsigned id, ot_value v) {
+static bool number_operand(ot_state* rt, const oti_builtin_def* self, ot_value v) {
   if (ot_is_int(v) || oti_kind(v, K_FLOAT)) return true;
-  const char* who = operator_name(id);
+  unsigned id = self->id;
   const char* what = id == B_DIV                                            ? "int or float"
                      : id == B_LT || id == B_LE || id == B_GT || id == B_GE ? "a real number"
                                                                             : "a number";
-  return oti_type_error(rt, who, what, v);
+  return oti_type_error(rt, self->name, what, v);
 }
 
-static ot_value arithmetic(ot_state* rt, unsigned id, size_t first, size_t count) {
-  if ((id == B_SUB || id == B_DIV) && !oti_check_arity(rt, operator_name(id), count, 1, SIZE_MAX))
-    return 0;
+BUILTIN(arithmetic) {
+  unsigned id = self->id;
   intptr_t integer = id == B_MUL || id == B_DIV ? 1 : 0;
   double real = 0;
   bool exact = !(id == B_DIV && count == 1);
   for (size_t j = 0; j < count; j++) {
     if (!ot_is_int(rt->stack[first + j])) {
       double ignored;
-      if (!number_operand(rt, id, rt->stack[first + j]) ||
-          !oti_number(rt, operator_name(id), rt->stack[first + j], &ignored))
+      if (!number_operand(rt, self, rt->stack[first + j]) ||
+          !oti_number(rt, self->name, rt->stack[first + j], &ignored))
         return 0;
       exact = false;
     }
@@ -128,7 +116,7 @@ static ot_value arithmetic(ot_state* rt, unsigned id, size_t first, size_t count
   if ((id == B_SUB || id == B_DIV) && count > 1) {
     ot_value v = rt->stack[first];
     if (exact) integer = ot_to_int(v);
-    else if (!oti_number(rt, operator_name(id), v, &real)) return 0;
+    else if (!oti_number(rt, self->name, v, &real)) return 0;
     i = 1;
   }
   for (; i < count; i++) {
@@ -154,7 +142,7 @@ static ot_value arithmetic(ot_state* rt, unsigned id, size_t first, size_t count
       integer = next;
     } else {
       double operand = 0;
-      if (!oti_number(rt, operator_name(id), v, &operand)) return 0;
+      if (!oti_number(rt, self->name, v, &operand)) return 0;
       if (exact) {
         exact = false;
         real = (double)integer;
@@ -186,18 +174,17 @@ int oti_integer_real(intptr_t integer, double real) {
   return (double)truncated < real ? -1 : (double)truncated > real ? 1 : 0;
 }
 
-static ot_value compare(ot_state* rt, unsigned id, size_t first, size_t count) {
+BUILTIN(compare) {
+  unsigned id = self->id;
   if (count < 2 && id == B_NUMEQ) {
-    return count && !number_operand(rt, id, rt->stack[first]) ? 0 : OT_TRUE;
+    return count && !number_operand(rt, self, rt->stack[first]) ? 0 : OT_TRUE;
   }
-  if (!oti_check_arity(rt, operator_name(id), count, 2, SIZE_MAX)) return 0;
   bool result = true;
   ot_value previous = OT_NIL;
   for (size_t i = 0; i < count; i++) {
     ot_value v = rt->stack[first + i];
     double current = 0;
-    if (!number_operand(rt, id, v) ||
-        (!ot_is_int(v) && !oti_number(rt, operator_name(id), v, &current)))
+    if (!number_operand(rt, self, v) || (!ot_is_int(v) && !oti_number(rt, self->name, v, &current)))
       return 0;
     if (i) {
       int order;
@@ -207,7 +194,7 @@ static ot_value compare(ot_state* rt, unsigned id, size_t first, size_t count) {
       } else if (ot_is_int(previous)) order = oti_integer_real(ot_to_int(previous), current);
       else {
         double left = 0;
-        if (!oti_number(rt, operator_name(id), previous, &left)) return 0;
+        if (!oti_number(rt, self->name, previous, &left)) return 0;
         if (ot_is_int(v)) {
           order = oti_integer_real(ot_to_int(v), left);
           if (order != 2) order = -order;
@@ -228,8 +215,7 @@ static ot_value compare(ot_state* rt, unsigned id, size_t first, size_t count) {
 }
 
 /* Quasiquote copies only the splice prefix; its final tail can be any value. */
-static ot_value quasi_append(ot_state* rt, size_t first, size_t count) {
-  if (count != 2) return oti_fail(rt, "invalid quasiquote splice arity");
+BUILTIN(quasi_append) {
   ot_value slow = rt->stack[first], fast = slow;
   while (oti_kind(fast, K_PAIR)) {
     fast = oti_cdr(fast);
@@ -260,8 +246,7 @@ static ot_value quasi_append(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value eval_in_namespace(ot_state* rt, size_t first, size_t count) {
-  if (count != 2) return oti_fail(rt, "invalid evaluator call");
+BUILTIN(eval_in_namespace) {
   uint32_t saved = rt->current_namespace;
   rt->current_namespace = (uint32_t)ot_to_int(rt->stack[first]);
   ot_value result = oti_eval_value(rt, rt->stack[first + 1]);
@@ -269,7 +254,7 @@ static ot_value eval_in_namespace(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value exit_builtin(ot_state* rt, size_t first, size_t count) {
+BUILTIN(exit_builtin) {
   if (count > 1 || (count && (!ot_is_int(rt->stack[first]) || ot_to_int(rt->stack[first]) < 0 ||
                               ot_to_int(rt->stack[first]) > 255))) {
     return oti_fail(rt, "exit status must be an integer from 0 to 255");
@@ -298,11 +283,11 @@ ot_value oti_list_from(ot_state* rt, size_t first, size_t count) {
 }
 
 /* remainder and modulo differ only in the sign of a nonzero result. */
-static ot_value remainder_modulo(ot_state* rt, bool modulo, size_t first, size_t count) {
-  if (!oti_check_arity(rt, modulo ? "modulo" : "remainder", count, 2, 2)) return 0;
+BUILTIN(remainder_modulo) {
+  bool modulo = self->id == B_MODULO;
   ot_value a = rt->stack[first], b = rt->stack[first + 1];
-  if (!ot_is_int(a)) return oti_fail_type(rt, modulo ? "modulo" : "remainder", "an integer", a);
-  if (!ot_is_int(b)) return oti_fail_type(rt, modulo ? "modulo" : "remainder", "an integer", b);
+  if (!ot_is_int(a)) return oti_fail_type(rt, self->name, "an integer", a);
+  if (!ot_is_int(b)) return oti_fail_type(rt, self->name, "an integer", b);
   intptr_t divisor = ot_to_int(b);
   if (!divisor) return oti_fail(rt, "division by zero");
   intptr_t r = ot_to_int(a) % divisor;
@@ -310,33 +295,15 @@ static ot_value remainder_modulo(ot_state* rt, bool modulo, size_t first, size_t
   return ot_int(r);
 }
 
-static ot_value eq_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "eq?", count, 2, 2)) return 0;
-  return ot_bool(rt->stack[first] == rt->stack[first + 1]);
-}
+BUILTIN(eq_builtin) { return ot_bool(rt->stack[first] == rt->stack[first + 1]); }
 
-static ot_value not_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "not", count, 1, 1)) return 0;
-  return ot_bool(!oti_truth(rt->stack[first]));
-}
+BUILTIN(not_builtin) { return ot_bool(!oti_truth(rt->stack[first])); }
 
-static ot_value null_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "null?", count, 1, 1)) return 0;
-  return ot_bool(rt->stack[first] == OT_EMPTY);
-}
+BUILTIN(null_builtin) { return ot_bool(rt->stack[first] == OT_EMPTY); }
 
-static ot_value nil_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "nil?", count, 1, 1)) return 0;
-  return ot_bool(rt->stack[first] == OT_NIL);
-}
+BUILTIN(nil_builtin) { return ot_bool(rt->stack[first] == OT_NIL); }
 
-static ot_value pair_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "pair?", count, 1, 1)) return 0;
-  return ot_bool(oti_kind(rt->stack[first], K_PAIR));
-}
-
-static ot_value integer_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "integer?", count, 1, 1)) return 0;
+BUILTIN(integer_builtin) {
   ot_value a = rt->stack[first];
   double real;
   if (ot_is_int(a)) return OT_TRUE;
@@ -345,14 +312,12 @@ static ot_value integer_builtin(ot_state* rt, size_t first, size_t count) {
   return ot_bool(isfinite(real) && trunc(real) == real);
 }
 
-static ot_value number_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "number?", count, 1, 1)) return 0;
+BUILTIN(number_builtin) {
   ot_value a = rt->stack[first];
   return ot_bool(ot_is_int(a) || oti_kind(a, K_FLOAT));
 }
 
-static ot_value cons_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "cons", count, 2, 2)) return 0;
+BUILTIN(cons_builtin) {
   ot_value pair = oti_alloc(rt, K_PAIR, 2, 0);
   if (pair) {
     oti_as_pair(pair)->car = rt->stack[first];
@@ -365,15 +330,13 @@ static bool pair_argument(ot_state* rt, const char* who, ot_value a) {
   return oti_kind(a, K_PAIR) || oti_type_error(rt, who, "a pair", a);
 }
 
-static ot_value car_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "car", count, 1, 1) || !pair_argument(rt, "car", rt->stack[first]))
-    return 0;
+BUILTIN(car_builtin) {
+  if (!pair_argument(rt, "car", rt->stack[first])) return 0;
   return oti_car(rt->stack[first]);
 }
 
-static ot_value cdr_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "cdr", count, 1, 1) || !pair_argument(rt, "cdr", rt->stack[first]))
-    return 0;
+BUILTIN(cdr_builtin) {
+  if (!pair_argument(rt, "cdr", rt->stack[first])) return 0;
   return oti_cdr(rt->stack[first]);
 }
 
@@ -385,101 +348,52 @@ static bool mutable_pair(ot_state* rt, ot_value a) {
   return oti_error(rt, "frozen table key");
 }
 
-static ot_value set_car_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "set-car!", count, 2, 2) || !mutable_pair(rt, rt->stack[first]))
-    return 0;
+BUILTIN(set_car_builtin) {
+  if (!mutable_pair(rt, rt->stack[first])) return 0;
   ot_value a = rt->stack[first];
   oti_as_pair(a)->car = rt->stack[first + 1];
   return a;
 }
 
-static ot_value set_cdr_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "set-cdr!", count, 2, 2) || !mutable_pair(rt, rt->stack[first]))
-    return 0;
+BUILTIN(set_cdr_builtin) {
+  if (!mutable_pair(rt, rt->stack[first])) return 0;
   ot_value a = rt->stack[first];
   oti_as_pair(a)->cdr = rt->stack[first + 1];
   return a;
 }
 
-static ot_value add_builtin(ot_state* rt, size_t first, size_t count) {
-  return arithmetic(rt, B_ADD, first, count);
-}
-
-static ot_value sub_builtin(ot_state* rt, size_t first, size_t count) {
-  return arithmetic(rt, B_SUB, first, count);
-}
-
-static ot_value mul_builtin(ot_state* rt, size_t first, size_t count) {
-  return arithmetic(rt, B_MUL, first, count);
-}
-
-static ot_value div_builtin(ot_state* rt, size_t first, size_t count) {
-  return arithmetic(rt, B_DIV, first, count);
-}
-
-static ot_value lt_builtin(ot_state* rt, size_t first, size_t count) {
-  return compare(rt, B_LT, first, count);
-}
-
-static ot_value le_builtin(ot_state* rt, size_t first, size_t count) {
-  return compare(rt, B_LE, first, count);
-}
-
-static ot_value gt_builtin(ot_state* rt, size_t first, size_t count) {
-  return compare(rt, B_GT, first, count);
-}
-
-static ot_value ge_builtin(ot_state* rt, size_t first, size_t count) {
-  return compare(rt, B_GE, first, count);
-}
-
-static ot_value numeq_builtin(ot_state* rt, size_t first, size_t count) {
-  return compare(rt, B_NUMEQ, first, count);
-}
-
-static ot_value remainder_builtin(ot_state* rt, size_t first, size_t count) {
-  return remainder_modulo(rt, false, first, count);
-}
-
-static ot_value modulo_builtin(ot_state* rt, size_t first, size_t count) {
-  return remainder_modulo(rt, true, first, count);
-}
+BUILTIN(list_builtin) { return oti_list_from(rt, first, count); }
 
 static const oti_builtin_def oti_core_builtins[] = {
-    {B_ADD, "+", add_builtin},
-    {B_SUB, "-", sub_builtin},
-    {B_MUL, "*", mul_builtin},
-    {B_DIV, "/", div_builtin},
-    {B_LT, "<", lt_builtin},
-    {B_LE, "<=", le_builtin},
-    {B_GT, ">", gt_builtin},
-    {B_GE, ">=", ge_builtin},
-    {B_NUMEQ, "=", numeq_builtin},
-    {B_REMAINDER, "remainder", remainder_builtin},
-    {B_MODULO, "modulo", modulo_builtin},
-    {B_EQ, "eq?", eq_builtin},
-    {B_NOT, "not", not_builtin},
-    {B_CONS, "cons", cons_builtin},
-    {B_CAR, "car", car_builtin},
-    {B_CDR, "cdr", cdr_builtin},
-    {B_LIST, "list", oti_list_from},
-    {B_NULL, "null?", null_builtin},
-    {B_NIL, "nil?", nil_builtin},
-    {B_PAIR, "pair?", pair_builtin},
-    {B_INTEGER, "integer?", integer_builtin},
-    {B_NUMBER, "number?", number_builtin},
-    {B_SET_CAR, "set-car!", set_car_builtin},
-    {B_SET_CDR, "set-cdr!", set_cdr_builtin},
-    {B_ERROR, "error", oti_raise},
-    {B_SIGNAL, "signal", oti_signal},
-    {B_EXIT, "exit", exit_builtin},
-    {B_READER_TOKENS, "otium.reader/tokens", oti_tokens},
-    {B_QQ_APPEND, "%qq-append", quasi_append},
-    {B_EVAL_IN_NAMESPACE, NULL, eval_in_namespace},
-    {0, NULL, NULL},
+    {"+", 0, ANY, arithmetic, .id = B_ADD},
+    {"-", 1, ANY, arithmetic, .id = B_SUB},
+    {"*", 0, ANY, arithmetic, .id = B_MUL},
+    {"/", 1, ANY, arithmetic, .id = B_DIV},
+    {"<", 2, ANY, compare, .id = B_LT},
+    {"<=", 2, ANY, compare, .id = B_LE},
+    {">", 2, ANY, compare, .id = B_GT},
+    {">=", 2, ANY, compare, .id = B_GE},
+    {"=", 0, ANY, compare, .id = B_NUMEQ},
+    {"remainder", 2, 2, remainder_modulo},
+    {"modulo", 2, 2, remainder_modulo, .id = B_MODULO},
+    {"eq?", 2, 2, eq_builtin, .id = B_EQ},
+    {"not", 1, 1, not_builtin, .id = B_NOT},
+    {"cons", 2, 2, cons_builtin, .id = B_CONS},
+    {"car", 1, 1, car_builtin, .id = B_CAR},
+    {"cdr", 1, 1, cdr_builtin, .id = B_CDR},
+    {"list", 0, ANY, list_builtin},
+    {"null?", 1, 1, null_builtin, .id = B_NULL},
+    {"nil?", 1, 1, nil_builtin},
+    {"pair?", 1, 1, oti_kind_p, .op = K_PAIR, .id = B_PAIR},
+    {"integer?", 1, 1, integer_builtin},
+    {"number?", 1, 1, number_builtin},
+    {"set-car!", 2, 2, set_car_builtin},
+    {"set-cdr!", 2, 2, set_cdr_builtin},
+    {"error", 1, ANY, oti_raise},
+    {"signal", 1, ANY, oti_signal},
+    {"exit", 0, ANY, exit_builtin},
+    {"otium.reader/tokens", 1, 1, oti_tokens},
+    {"%qq-append", 2, 2, quasi_append},
+    {NULL, 2, 2, eval_in_namespace, .id = B_EVAL_IN_NAMESPACE},
+    {0},
 };
-
-ot_value oti_builtin(ot_state* rt, unsigned id, size_t first, size_t count) {
-  if (id >= B_COUNT) return oti_fail(rt, "unknown builtin");
-  return oti_builtin_run[id](rt, first, count);
-}

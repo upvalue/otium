@@ -28,8 +28,7 @@ ot_value oti_param_call(ot_state* rt, ot_value param, size_t count) {
 /* What defparam and with-params compile to. A binding lasts until it is
  * unbound; leaving any other way, a try, cleanup or restart puts back the
  * count it recorded. */
-static ot_value param_make(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%make-param", count, 2, 2)) return 0;
+BUILTIN(param_make) {
   ot_value param = oti_alloc(rt, K_PARAM, 2, 0);
   if (!param) return 0;
   oti_as_param(param)->name = rt->stack[first];
@@ -37,13 +36,11 @@ static ot_value param_make(ot_state* rt, size_t first, size_t count) {
   return param;
 }
 
-static ot_value param_bind(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%bind-param", count, 2, 2)) return 0;
+BUILTIN(param_bind) {
   return oti_bind_param(rt, rt->stack[first], rt->stack[first + 1]) ? OT_NIL : 0;
 }
 
-static ot_value param_unbind(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%unbind-params", count, 1, 1)) return 0;
+BUILTIN(param_unbind) {
   ot_value n = rt->stack[first];
   if (!ot_is_int(n) || ot_to_int(n) < 0 || (size_t)ot_to_int(n) > rt->param_count)
     return oti_fail(rt, "invalid parameter stack");
@@ -52,8 +49,8 @@ static ot_value param_unbind(ot_state* rt, size_t first, size_t count) {
 }
 
 const oti_builtin_def oti_param_builtins[] = {
-    {B_MAKE_PARAM, "%make-param", param_make},
-    {B_BIND_PARAM, "%bind-param", param_bind},
-    {B_UNBIND_PARAMS, "%unbind-params", param_unbind},
-    {0, NULL, NULL},
+    {"%make-param", 2, 2, param_make},
+    {"%bind-param", 2, 2, param_bind},
+    {"%unbind-params", 1, 1, param_unbind},
+    {0},
 };

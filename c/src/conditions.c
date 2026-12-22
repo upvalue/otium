@@ -144,8 +144,7 @@ ot_value oti_error_condition(ot_state* rt) {
   return condition;
 }
 
-ot_value oti_raise(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "error", count, 1, SIZE_MAX)) return 0;
+EXPORT_BUILTIN(oti_raise) {
   ot_value condition = rt->stack[first];
   if (oti_kind(condition, K_STRING))
     condition = message_condition(rt, condition, first + 1, count - 1, NULL);
@@ -161,8 +160,7 @@ ot_value oti_raise(ot_state* rt, size_t first, size_t count) {
   return oti_fail(rt, "uncaught condition");
 }
 
-static ot_value condition_define(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "define-condition", count, 2, 2)) return 0;
+BUILTIN(condition_define) {
   ot_value values[] = {OT_NIL, OT_NIL};
   oti_roots roots;
   oti_roots_push(&rt->heap, &roots, values, 2);
@@ -191,8 +189,7 @@ done:
   return result;
 }
 
-static ot_value condition_of_type_p(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "condition-of-type?", count, 2, 2)) return 0;
+BUILTIN(condition_of_type_p) {
   ot_value values[] = {OT_NIL, OT_NIL};
   oti_roots roots;
   oti_roots_push(&rt->heap, &roots, values, 2);
@@ -222,13 +219,12 @@ done:
 }
 
 /* What handler-bind compiles to, with predicates and handlers alternating. */
-static ot_value handlers_bind(ot_state* rt, size_t first, size_t count) {
+BUILTIN(handlers_bind) {
   if (count % 2) return oti_fail(rt, "invalid handler bindings");
   return oti_install_handlers(rt, first, count / 2) ? OT_NIL : 0;
 }
 
-static ot_value handlers_unbind(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%unbind-handlers", count, 1, 1)) return 0;
+BUILTIN(handlers_unbind) {
   ot_value n = rt->stack[first];
   if (!ot_is_int(n) || ot_to_int(n) < 0 || (size_t)ot_to_int(n) > rt->handler_count)
     return oti_fail(rt, "invalid handler stack");
@@ -237,11 +233,11 @@ static ot_value handlers_unbind(ot_state* rt, size_t first, size_t count) {
 }
 
 const oti_builtin_def oti_condition_builtins[] = {
-    {B_BIND_HANDLERS, "%bind-handlers", handlers_bind},
-    {B_UNBIND_HANDLERS, "%unbind-handlers", handlers_unbind},
-    {B_DEFINE_CONDITION, "define-condition", condition_define},
-    {B_CONDITION_IS, "condition-of-type?", condition_of_type_p},
-    {0, NULL, NULL},
+    {"%bind-handlers", 0, ANY, handlers_bind},
+    {"%unbind-handlers", 1, 1, handlers_unbind},
+    {"define-condition", 2, 2, condition_define},
+    {"condition-of-type?", 2, 2, condition_of_type_p},
+    {0},
 };
 
 void oti_restore_handlers(ot_state* rt, size_t count, size_t top) {
@@ -305,8 +301,7 @@ static bool signal_handlers(ot_state* rt, ot_value condition) {
   return ok;
 }
 
-ot_value oti_signal(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "signal", count, 1, SIZE_MAX)) return 0;
+EXPORT_BUILTIN(oti_signal) {
   ot_value condition = rt->stack[first];
   if (oti_kind(condition, K_STRING))
     condition = message_condition(rt, condition, first + 1, count - 1, NULL);

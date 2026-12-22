@@ -1573,7 +1573,7 @@ static W h_builtin(ot_state* rt, W id, W argc) {
   }
   oti_copy_words(rt->stack + base, rt->native.args, argc);
   rt->sp = base + argc;
-  ot_value result = oti_builtin_run[id](rt, base, argc);
+  ot_value result = oti_builtin(rt, (unsigned)id, base, argc);
   rt->sp = base;
   if (result == OTI_PARKED) {
     oti_error(rt, "native compiler: a builtin called directly tried to wait");
@@ -1876,12 +1876,11 @@ static W dispatch(ot_state* rt) {
   size_t argc = rt->native.argc, base = rt->sp;
   /* Builtins, the common case, go straight to their function. */
   ot_value callee = rt->native.callee;
-  if ((callee & 255) == TAG_BUILTIN && callee != APPLY_VALUE && (callee >> 8) < B_COUNT &&
-      base + argc <= rt->stack_room) {
+  if ((callee & 255) == TAG_BUILTIN && callee != APPLY_VALUE && base + argc <= rt->stack_room) {
     /* A new thread has no VM stack until something needs one. */
     oti_copy_words(rt->stack + base, rt->native.args, argc);
     rt->sp = base + argc;
-    ot_value result = oti_builtin_run[callee >> 8](rt, base, argc);
+    ot_value result = oti_builtin(rt, (unsigned)(callee >> 8), base, argc);
     rt->sp = base;
     if (result == OTI_PARKED) oti_thread_wait(rt);
     if (!result || oti_failed(rt)) oti_native_raise(rt);

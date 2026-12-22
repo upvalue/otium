@@ -20,29 +20,24 @@ static bool numeric_integers(ot_state* rt, const char* who, size_t first, size_t
 }
 
 /* bitwise-and, bitwise-ior and bitwise-xor fold any number of integers. */
-static ot_value numeric_bit_fold(ot_state* rt, unsigned id, size_t first, size_t count) {
-  const char* who = id == B_BIT_AND   ? "bitwise-and"
-                    : id == B_BIT_IOR ? "bitwise-ior"
-                                      : "bitwise-xor";
-  if (!numeric_integers(rt, who, first, count)) return 0;
-  uintptr_t bits = id == B_BIT_AND ? UINTPTR_MAX : 0;
+BUILTIN(numeric_bit_fold) {
+  if (!numeric_integers(rt, self->name, first, count)) return 0;
+  uintptr_t bits = self->op == '&' ? UINTPTR_MAX : 0;
   for (size_t i = 0; i < count; i++) {
     uintptr_t n = (uintptr_t)ot_to_int(rt->stack[first + i]);
-    if (id == B_BIT_AND) bits &= n;
-    else if (id == B_BIT_IOR) bits |= n;
+    if (self->op == '&') bits &= n;
+    else if (self->op == '|') bits |= n;
     else bits ^= n;
   }
   return wrapped(bits);
 }
 
-static ot_value numeric_bit_not(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "bitwise-not", count, 1, 1)) return 0;
+BUILTIN(numeric_bit_not) {
   if (!numeric_integers(rt, "bitwise-not", first, count)) return 0;
   return wrapped(~(uintptr_t)ot_to_int(rt->stack[first]));
 }
 
-static ot_value numeric_bit_shift(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "bitwise-arithmetic-shift", count, 2, 2)) return 0;
+BUILTIN(numeric_bit_shift) {
   if (!numeric_integers(rt, "bitwise-arithmetic-shift", first, count)) return 0;
   intptr_t n = ot_to_int(rt->stack[first]), shift = ot_to_int(rt->stack[first + 1]);
   const intptr_t width = sizeof(ot_value) * CHAR_BIT - 1;
@@ -61,10 +56,9 @@ static ot_value numeric_bit_shift(ot_state* rt, size_t first, size_t count) {
   return wrapped((uintptr_t)n << shift);
 }
 
-/* min and max. */
-static ot_value numeric_extremum(ot_state* rt, unsigned id, size_t first, size_t count) {
-  const char* who = id == B_MIN ? "min" : "max";
-  if (!oti_check_arity(rt, who, count, 1, SIZE_MAX)) return 0;
+/* min and max. self->op is the order that makes a later argument the better one. */
+BUILTIN(numeric_extremum) {
+  const char* who = self->name;
   ot_value selected = rt->stack[first];
   double best;
   if (!oti_number(rt, who, selected, &best)) return 0;
@@ -83,7 +77,7 @@ static ot_value numeric_extremum(ot_state* rt, unsigned id, size_t first, size_t
       order = oti_integer_real(ot_to_int(v), best);
       if (order != 2) order = -order;
     } else order = best < n ? -1 : best > n ? 1 : 0;
-    if (isnan(n) || (!isnan(best) && (id == B_MIN ? order == 1 : order == -1))) {
+    if (isnan(n) || (!isnan(best) && order == self->op)) {
       selected = v;
       best = n;
     }
@@ -91,17 +85,16 @@ static ot_value numeric_extremum(ot_state* rt, unsigned id, size_t first, size_t
   return inexact ? oti_float(rt, best) : selected;
 }
 
-/* Check the argument count and convert every argument to a double. */
-static bool numeric_args(ot_state* rt, const char* who, size_t first, size_t count, size_t arity,
+/* The arguments, one or two, as doubles. */
+static bool numeric_args(ot_state* rt, const oti_builtin_def* self, size_t first, size_t count,
                          double* a, double* b) {
-  if (!oti_check_arity(rt, who, count, arity, arity)) return false;
-  if (!oti_number(rt, who, rt->stack[first], a)) return false;
-  return count != 2 || oti_number(rt, who, rt->stack[first + 1], b);
+  if (!oti_number(rt, self->name, rt->stack[first], a)) return false;
+  return count != 2 || oti_number(rt, self->name, rt->stack[first + 1], b);
 }
 
-static ot_value numeric_quotient(ot_state* rt, size_t first, size_t count) {
+BUILTIN(numeric_quotient) {
   double a, b;
-  if (!numeric_args(rt, "quotient", first, count, 2, &a, &b)) return 0;
+  if (!numeric_args(rt, self, first, count, &a, &b)) return 0;
   ot_value n = rt->stack[first], d = rt->stack[first + 1];
   if (!ot_is_int(n)) return oti_fail_type(rt, "quotient", "an integer", n);
   if (!ot_is_int(d)) return oti_fail_type(rt, "quotient", "an integer", d);
@@ -109,9 +102,9 @@ static ot_value numeric_quotient(ot_state* rt, size_t first, size_t count) {
   return wrapped((uintptr_t)(ot_to_int(n) / ot_to_int(d)));
 }
 
-static ot_value numeric_abs(ot_state* rt, size_t first, size_t count) {
+BUILTIN(numeric_abs) {
   double a;
-  if (!numeric_args(rt, "abs", first, count, 1, &a, NULL)) return 0;
+  if (!numeric_args(rt, self, first, count, &a, NULL)) return 0;
   ot_value value = rt->stack[first];
   if (ot_is_int(value)) {
     intptr_t n = ot_to_int(value);
@@ -120,69 +113,60 @@ static ot_value numeric_abs(ot_state* rt, size_t first, size_t count) {
   return oti_float(rt, fabs(a));
 }
 
+enum { IS_EXACT, IS_INEXACT, IS_FINITE, IS_INFINITE, IS_NAN };
+
 /* exact?, inexact?, finite?, infinite? and nan?. */
-static ot_value numeric_classify(ot_state* rt, const char* who, unsigned id, size_t first,
-                                 size_t count) {
+BUILTIN(numeric_classify) {
   double a;
-  if (!numeric_args(rt, who, first, count, 1, &a, NULL)) return 0;
-  ot_value value = rt->stack[first];
-  switch (id) {
-    case B_EXACT_P: return ot_bool(ot_is_int(value));
-    case B_INEXACT_P: return ot_bool(!ot_is_int(value));
-    case B_FINITE_P: return ot_bool(isfinite(a));
-    case B_INFINITE_P: return ot_bool(isinf(a));
+  if (!numeric_args(rt, self, first, count, &a, NULL)) return 0;
+  switch (self->op) {
+    case IS_EXACT: return ot_bool(ot_is_int(rt->stack[first]));
+    case IS_INEXACT: return ot_bool(!ot_is_int(rt->stack[first]));
+    case IS_FINITE: return ot_bool(isfinite(a));
+    case IS_INFINITE: return ot_bool(isinf(a));
     default: return ot_bool(isnan(a));
   }
 }
 
-static ot_value numeric_exact(ot_state* rt, size_t first, size_t count) {
+BUILTIN(numeric_exact) {
   double a;
-  if (!numeric_args(rt, "exact", first, count, 1, &a, NULL)) return 0;
+  if (!numeric_args(rt, self, first, count, &a, NULL)) return 0;
   ot_value value = rt->stack[first];
   if (ot_is_int(value)) return value;
   if (trunc(a) != a) return oti_fail_type(rt, "exact", "an integer-valued number", value);
   return integral(rt, a);
 }
 
-static ot_value numeric_inexact(ot_state* rt, size_t first, size_t count) {
+BUILTIN(numeric_inexact) {
   double a;
-  if (!numeric_args(rt, "inexact", first, count, 1, &a, NULL)) return 0;
+  if (!numeric_args(rt, self, first, count, &a, NULL)) return 0;
   ot_value value = rt->stack[first];
   return ot_is_int(value) ? oti_float(rt, a) : value;
 }
 
 /* floor, ceiling, round and truncate. */
-static ot_value numeric_rounding(ot_state* rt, const char* who, unsigned id, size_t first,
-                                 size_t count) {
+BUILTIN(numeric_rounding) {
   double a;
-  if (!numeric_args(rt, who, first, count, 1, &a, NULL)) return 0;
-  ot_value value = rt->stack[first];
-  if (ot_is_int(value)) return value;
-  double (*round_fn)(double) = id == B_FLOOR     ? floor
-                               : id == B_CEILING ? ceil
-                               : id == B_ROUND   ? round
-                                                 : trunc;
-  return integral(rt, round_fn(a));
+  if (!numeric_args(rt, self, first, count, &a, NULL)) return 0;
+  return ot_is_int(rt->stack[first]) ? rt->stack[first] : integral(rt, self->math(a));
 }
 
-/* One-argument libm wrappers. */
-static ot_value numeric_libm(ot_state* rt, const char* who, double (*fn)(double), size_t first,
-                             size_t count) {
+/* The functions of one argument from libm. */
+BUILTIN(numeric_libm) {
   double a;
-  if (!numeric_args(rt, who, first, count, 1, &a, NULL)) return 0;
-  return oti_float(rt, fn(a));
+  if (!numeric_args(rt, self, first, count, &a, NULL)) return 0;
+  return oti_float(rt, self->math(a));
 }
 
-static ot_value numeric_atan(ot_state* rt, size_t first, size_t count) {
+BUILTIN(numeric_atan) {
   double a, b = 0;
-  if (!oti_check_arity(rt, "atan", count, 1, 2)) return 0;
-  if (!numeric_args(rt, "atan", first, count, count, &a, &b)) return 0;
+  if (!numeric_args(rt, self, first, count, &a, &b)) return 0;
   return oti_float(rt, count == 2 ? atan2(a, b) : atan(a));
 }
 
-static ot_value numeric_expt(ot_state* rt, size_t first, size_t count) {
+BUILTIN(numeric_expt) {
   double a, b;
-  if (!numeric_args(rt, "expt", first, count, 2, &a, &b)) return 0;
+  if (!numeric_args(rt, self, first, count, &a, &b)) return 0;
   ot_value value = rt->stack[first], power = rt->stack[first + 1];
   if (ot_is_int(value) && ot_is_int(power) && ot_to_int(power) >= 0) {
     uintptr_t base = (uintptr_t)ot_to_int(value), exponent = (uintptr_t)ot_to_int(power),
@@ -197,126 +181,38 @@ static ot_value numeric_expt(ot_state* rt, size_t first, size_t count) {
   return oti_float(rt, pow(a, b));
 }
 
-static ot_value numeric_min(ot_state* rt, size_t first, size_t count) {
-  return numeric_extremum(rt, B_MIN, first, count);
-}
-
-static ot_value numeric_max(ot_state* rt, size_t first, size_t count) {
-  return numeric_extremum(rt, B_MAX, first, count);
-}
-
-static ot_value numeric_exact_p(ot_state* rt, size_t first, size_t count) {
-  return numeric_classify(rt, "exact?", B_EXACT_P, first, count);
-}
-
-static ot_value numeric_inexact_p(ot_state* rt, size_t first, size_t count) {
-  return numeric_classify(rt, "inexact?", B_INEXACT_P, first, count);
-}
-
-static ot_value numeric_finite_p(ot_state* rt, size_t first, size_t count) {
-  return numeric_classify(rt, "finite?", B_FINITE_P, first, count);
-}
-
-static ot_value numeric_infinite_p(ot_state* rt, size_t first, size_t count) {
-  return numeric_classify(rt, "infinite?", B_INFINITE_P, first, count);
-}
-
-static ot_value numeric_nan_p(ot_state* rt, size_t first, size_t count) {
-  return numeric_classify(rt, "nan?", B_NAN_P, first, count);
-}
-
-static ot_value numeric_floor(ot_state* rt, size_t first, size_t count) {
-  return numeric_rounding(rt, "floor", B_FLOOR, first, count);
-}
-
-static ot_value numeric_ceiling(ot_state* rt, size_t first, size_t count) {
-  return numeric_rounding(rt, "ceiling", B_CEILING, first, count);
-}
-
-static ot_value numeric_round(ot_state* rt, size_t first, size_t count) {
-  return numeric_rounding(rt, "round", B_ROUND, first, count);
-}
-
-static ot_value numeric_truncate(ot_state* rt, size_t first, size_t count) {
-  return numeric_rounding(rt, "truncate", B_TRUNCATE, first, count);
-}
-
-static ot_value numeric_sqrt(ot_state* rt, size_t first, size_t count) {
-  return numeric_libm(rt, "sqrt", sqrt, first, count);
-}
-
-static ot_value numeric_exp(ot_state* rt, size_t first, size_t count) {
-  return numeric_libm(rt, "exp", exp, first, count);
-}
-
-static ot_value numeric_log(ot_state* rt, size_t first, size_t count) {
-  return numeric_libm(rt, "log", log, first, count);
-}
-
-static ot_value numeric_sin(ot_state* rt, size_t first, size_t count) {
-  return numeric_libm(rt, "sin", sin, first, count);
-}
-
-static ot_value numeric_cos(ot_state* rt, size_t first, size_t count) {
-  return numeric_libm(rt, "cos", cos, first, count);
-}
-
-static ot_value numeric_tan(ot_state* rt, size_t first, size_t count) {
-  return numeric_libm(rt, "tan", tan, first, count);
-}
-
-static ot_value numeric_asin(ot_state* rt, size_t first, size_t count) {
-  return numeric_libm(rt, "asin", asin, first, count);
-}
-
-static ot_value numeric_acos(ot_state* rt, size_t first, size_t count) {
-  return numeric_libm(rt, "acos", acos, first, count);
-}
-
-static ot_value numeric_bit_and(ot_state* rt, size_t first, size_t count) {
-  return numeric_bit_fold(rt, B_BIT_AND, first, count);
-}
-
-static ot_value numeric_bit_ior(ot_state* rt, size_t first, size_t count) {
-  return numeric_bit_fold(rt, B_BIT_IOR, first, count);
-}
-
-static ot_value numeric_bit_xor(ot_state* rt, size_t first, size_t count) {
-  return numeric_bit_fold(rt, B_BIT_XOR, first, count);
-}
-
 const oti_builtin_def oti_numeric_builtins[] = {
-    {B_QUOTIENT, "quotient", numeric_quotient},
-    {B_ABS, "abs", numeric_abs},
-    {B_MIN, "min", numeric_min},
-    {B_MAX, "max", numeric_max},
-    {B_FLOOR, "floor", numeric_floor},
-    {B_CEILING, "ceiling", numeric_ceiling},
-    {B_ROUND, "round", numeric_round},
-    {B_TRUNCATE, "truncate", numeric_truncate},
-    {B_SQRT, "sqrt", numeric_sqrt},
-    {B_EXP, "exp", numeric_exp},
-    {B_LOG, "log", numeric_log},
-    {B_SIN, "sin", numeric_sin},
-    {B_COS, "cos", numeric_cos},
-    {B_TAN, "tan", numeric_tan},
-    {B_ASIN, "asin", numeric_asin},
-    {B_ACOS, "acos", numeric_acos},
-    {B_ATAN, "atan", numeric_atan},
-    {B_EXPT, "expt", numeric_expt},
-    {B_EXACT, "exact", numeric_exact},
-    {B_INEXACT, "inexact", numeric_inexact},
-    {B_EXACT_P, "exact?", numeric_exact_p},
-    {B_INEXACT_P, "inexact?", numeric_inexact_p},
-    {B_NAN_P, "nan?", numeric_nan_p},
-    {B_INFINITE_P, "infinite?", numeric_infinite_p},
-    {B_FINITE_P, "finite?", numeric_finite_p},
-    {B_BIT_AND, "bitwise-and", numeric_bit_and},
-    {B_BIT_IOR, "bitwise-ior", numeric_bit_ior},
-    {B_BIT_XOR, "bitwise-xor", numeric_bit_xor},
-    {B_BIT_NOT, "bitwise-not", numeric_bit_not},
-    {B_BIT_SHIFT, "bitwise-arithmetic-shift", numeric_bit_shift},
-    {0, NULL, NULL},
+    {"quotient", 2, 2, numeric_quotient},
+    {"abs", 1, 1, numeric_abs},
+    {"min", 1, ANY, numeric_extremum, .op = 1},
+    {"max", 1, ANY, numeric_extremum, .op = -1},
+    {"floor", 1, 1, numeric_rounding, .math = floor},
+    {"ceiling", 1, 1, numeric_rounding, .math = ceil},
+    {"round", 1, 1, numeric_rounding, .math = round},
+    {"truncate", 1, 1, numeric_rounding, .math = trunc},
+    {"sqrt", 1, 1, numeric_libm, .math = sqrt},
+    {"exp", 1, 1, numeric_libm, .math = exp},
+    {"log", 1, 1, numeric_libm, .math = log},
+    {"sin", 1, 1, numeric_libm, .math = sin},
+    {"cos", 1, 1, numeric_libm, .math = cos},
+    {"tan", 1, 1, numeric_libm, .math = tan},
+    {"asin", 1, 1, numeric_libm, .math = asin},
+    {"acos", 1, 1, numeric_libm, .math = acos},
+    {"atan", 1, 2, numeric_atan},
+    {"expt", 2, 2, numeric_expt},
+    {"exact", 1, 1, numeric_exact},
+    {"inexact", 1, 1, numeric_inexact},
+    {"exact?", 1, 1, numeric_classify, .op = IS_EXACT},
+    {"inexact?", 1, 1, numeric_classify, .op = IS_INEXACT},
+    {"nan?", 1, 1, numeric_classify, .op = IS_NAN},
+    {"infinite?", 1, 1, numeric_classify, .op = IS_INFINITE},
+    {"finite?", 1, 1, numeric_classify, .op = IS_FINITE},
+    {"bitwise-and", 0, ANY, numeric_bit_fold, .op = '&'},
+    {"bitwise-ior", 0, ANY, numeric_bit_fold, .op = '|'},
+    {"bitwise-xor", 0, ANY, numeric_bit_fold, .op = '^'},
+    {"bitwise-not", 1, 1, numeric_bit_not},
+    {"bitwise-arithmetic-shift", 2, 2, numeric_bit_shift},
+    {0},
 };
 
 /* Find the least significant-digit precision that round-trips, then use the

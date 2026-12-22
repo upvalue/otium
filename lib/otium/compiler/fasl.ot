@@ -70,7 +70,6 @@
          (for ((item :in x)) (datum! w item)))
         ((bytevector? x) (u8! w 13) (bytes! w x))
         ((eof-object? x) (u8! w 15))
-        ((eq? x (%native-object-class)) (u8! w 16))
         (else (error "native compiler: cannot write a literal to a fasl" x))))
 
 (def (cell! w cell)

@@ -182,30 +182,23 @@ static bool collection_on_table(ot_state* rt, size_t first, size_t count) {
   return count && oti_kind(rt->stack[first], K_TABLE);
 }
 
-static ot_value collection_array_p(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "array?", count, 1, 1)) return 0;
-  return oti_kind(rt->stack[first], K_ARRAY) ? OT_TRUE : OT_FALSE;
-}
+BUILTIN(array_builtin) { return oti_array_from(rt, first, count); }
 
-static ot_value collection_equal(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "equal?", count, 2, 2)) return 0;
-  return oti_equal(rt, rt->stack[first], rt->stack[first + 1], false);
-}
+BUILTIN(collection_equal) { return oti_equal(rt, rt->stack[first], rt->stack[first + 1], false); }
 
-static ot_value collection_get(ot_state* rt, size_t first, size_t count) {
-  if (collection_on_table(rt, first, count)) return oti_table_get_builtin(rt, first, count);
-  if (!oti_check_arity(rt, "get", count, 2, 3)) return 0;
+BUILTIN(collection_get) {
+  if (collection_on_table(rt, first, count)) return oti_table_get_builtin(rt, self, first, count);
   return get(rt, rt->stack[first], rt->stack[first + 1],
              count == 3 ? rt->stack[first + 2] : OT_NIL);
 }
 
-static ot_value collection_length(ot_state* rt, size_t first, size_t count) {
-  if (collection_on_table(rt, first, count)) return oti_table_length_builtin(rt, first, count);
-  if (!oti_check_arity(rt, "length", count, 1, 1)) return 0;
+BUILTIN(collection_length) {
+  if (oti_kind(rt->stack[first], K_TABLE))
+    return ot_int((intptr_t)oti_as_table(rt->stack[first])->count);
   ot_value a = rt->stack[first];
   if (a == OT_NIL || a == OT_EMPTY) return ot_int(0);
   if (oti_kind(a, K_BUFFER)) return ot_int((intptr_t)oti_as_buffer(a)->characters);
-  if (oti_kind(a, K_STRING)) return oti_string_length_builtin(rt, first, count);
+  if (oti_kind(a, K_STRING)) return oti_string_length_builtin(rt, self, first, count);
   if (oti_kind(a, K_PAIR)) {
     /* Count with one pointer and check for a cycle with another at half
      * its speed: they meet only in a cycle. */
@@ -229,9 +222,8 @@ static ot_value collection_length(ot_state* rt, size_t first, size_t count) {
   return ot_int((intptr_t)oti_as_array(a)->length);
 }
 
-static ot_value collection_put_mut(ot_state* rt, size_t first, size_t count) {
-  if (collection_on_table(rt, first, count)) return oti_table_put_builtin(rt, first, count);
-  if (!oti_check_arity(rt, "put!", count, 3, SIZE_MAX)) return 0;
+BUILTIN(collection_put_mut) {
+  if (collection_on_table(rt, first, count)) return oti_table_put_builtin(rt, self, first, count);
   /* A key without its value: one more argument would complete the pair. */
   if (!(count % 2) && !oti_check_arity(rt, "put!", count, count + 1, count + 1)) return 0;
   ot_value a = rt->stack[first];
@@ -257,9 +249,8 @@ static ot_value collection_put_mut(ot_state* rt, size_t first, size_t count) {
   return a;
 }
 
-static ot_value collection_push(ot_state* rt, size_t first, size_t count) {
-  if (collection_on_table(rt, first, count)) return oti_table_push_builtin(rt, first, count);
-  if (!oti_check_arity(rt, "push!", count, 1, SIZE_MAX)) return 0;
+BUILTIN(collection_push) {
+  if (collection_on_table(rt, first, count)) return oti_fail(rt, "unsupported table operation");
   ot_value a = rt->stack[first];
   if (!oti_kind(a, K_ARRAY)) return oti_fail_type(rt, "push!", "an array or table", a);
   size_t length = oti_as_array(a)->length;
@@ -270,9 +261,8 @@ static ot_value collection_push(ot_state* rt, size_t first, size_t count) {
   return a;
 }
 
-static ot_value collection_pop(ot_state* rt, size_t first, size_t count) {
-  if (collection_on_table(rt, first, count)) return oti_table_pop_builtin(rt, first, count);
-  if (!oti_check_arity(rt, "pop!", count, 1, 1)) return 0;
+BUILTIN(collection_pop) {
+  if (collection_on_table(rt, first, count)) return oti_fail(rt, "unsupported table operation");
   ot_value a = rt->stack[first];
   if (!oti_kind(a, K_ARRAY)) return oti_fail_type(rt, "pop!", "an array or table", a);
   if (!oti_as_array(a)->length) return OT_NIL;
@@ -282,14 +272,13 @@ static ot_value collection_pop(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value collection_copy(ot_state* rt, size_t first, size_t count) {
-  if (collection_on_table(rt, first, count)) return oti_table_copy_builtin(rt, first, count);
-  if (!oti_check_arity(rt, "copy", count, 1, 1)) return 0;
+BUILTIN(collection_copy) {
+  if (collection_on_table(rt, first, count)) return oti_table_copy_builtin(rt, self, first, count);
   ot_value a = rt->stack[first];
   if (oti_kind(a, K_INSTANCE)) return oti_instance_copy(rt, a);
   if (oti_kind(a, K_RECORD)) return oti_record_copy(rt, a);
   if (a == OT_NIL) return OT_NIL;
-  if (oti_kind(a, K_BYTEVECTOR)) return oti_bytes_copy_builtin(rt, first, count);
+  if (oti_kind(a, K_BYTEVECTOR)) return oti_bytes_copy_builtin(rt, self, first, count);
   if (!oti_kind(a, K_ARRAY))
     return oti_fail_type(rt, "copy", "an array, bytevector, table, record or instance", a);
   size_t length = oti_as_array(a)->length;
@@ -302,9 +291,9 @@ static ot_value collection_copy(ot_state* rt, size_t first, size_t count) {
 }
 
 const oti_builtin_def oti_collection_builtins[] = {
-    {B_ARRAY, "array", oti_array_from},      {B_ARRAY_P, "array?", collection_array_p},
-    {B_LENGTH, "length", collection_length}, {B_GET, "get", collection_get},
-    {B_PUT_MUT, "put!", collection_put_mut}, {B_PUSH, "push!", collection_push},
-    {B_POP, "pop!", collection_pop},         {B_COPY, "copy", collection_copy},
-    {B_EQUAL, "equal?", collection_equal},   {0, NULL, NULL},
+    {"array", 0, ANY, array_builtin},     {"array?", 1, 1, oti_kind_p, .op = K_ARRAY},
+    {"length", 1, 1, collection_length},  {"get", 2, 3, collection_get},
+    {"put!", 3, ANY, collection_put_mut}, {"push!", 1, ANY, collection_push},
+    {"pop!", 1, 1, collection_pop},       {"copy", 1, 1, collection_copy},
+    {"equal?", 2, 2, collection_equal},   {0},
 };

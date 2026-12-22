@@ -137,9 +137,8 @@ ot_value oti_instance_copy(ot_state* rt, ot_value instance) {
   return result;
 }
 
-static ot_value instance_define_class(ot_state* rt, size_t first, size_t count) {
+BUILTIN(instance_define_class) {
   if (!oti_classes_init(rt)) return 0;
-  if (count != 5) return oti_fail(rt, "invalid class declaration");
   /* Nothing else allocates on the managed heap until live is rooted. */
   const char* space = rt->namespaces[rt->current_namespace];
   ot_value owner = oti_intern(rt, K_SYMBOL, space, strlen(space));
@@ -238,9 +237,8 @@ static bool instance_property_check(ot_state* rt, ot_value* live, bool same_clas
   return true;
 }
 
-static ot_value instance_class_mount(ot_state* rt, size_t first, size_t count) {
+BUILTIN(instance_class_mount) {
   if (!oti_classes_init(rt)) return 0;
-  if (!oti_check_arity(rt, "class-mount", count, 1, 1)) return 0;
   ot_value live[] = {rt->stack[first], rt->stack[first], OT_NIL};
   oti_roots roots;
   oti_roots_push(&rt->heap, &roots, live, 3);
@@ -263,9 +261,8 @@ static ot_value instance_class_mount(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value instance_class_update(ot_state* rt, size_t first, size_t count) {
+BUILTIN(instance_class_update) {
   if (!oti_classes_init(rt)) return 0;
-  if (!oti_check_arity(rt, "class-update-properties!", count, 2, 2)) return 0;
   ot_value live[] = {rt->stack[first], rt->stack[first + 1]};
   oti_roots roots;
   oti_roots_push(&rt->heap, &roots, live, 2);
@@ -285,16 +282,9 @@ static ot_value instance_class_update(ot_state* rt, size_t first, size_t count) 
   return result;
 }
 
-static ot_value instance_instance_p(ot_state* rt, size_t first, size_t count) {
+BUILTIN(instance_slot_set) {
   if (!oti_classes_init(rt)) return 0;
-  if (!oti_check_arity(rt, "instance?", count, 1, 1)) return 0;
-  return oti_kind(rt->stack[first], K_INSTANCE) ? OT_TRUE : OT_FALSE;
-}
-
-static ot_value instance_slot_set(ot_state* rt, size_t first, size_t count) {
-  if (!oti_classes_init(rt)) return 0;
-  if (count != 3 || !oti_kind(rt->stack[first], K_INSTANCE) ||
-      !oti_kind(rt->stack[first + 1], K_KEYWORD))
+  if (!oti_kind(rt->stack[first], K_INSTANCE) || !oti_kind(rt->stack[first + 1], K_KEYWORD))
     return oti_fail(rt, "slot-set! needs an instance, keyword and value");
   ot_value instance = rt->stack[first];
   oti_roots root;
@@ -311,8 +301,10 @@ static ot_value instance_slot_set(ot_state* rt, size_t first, size_t count) {
 
 /* make, and class-properties when properties is set: property slots start as
  * nil and may not be passed. */
-static ot_value instance_make(ot_state* rt, size_t first, size_t count, bool properties) {
-  if (!count || !oti_kind(rt->stack[first], K_CLASS) || !(count % 2))
+BUILTIN(instance_make) {
+  bool properties = self->op;
+  if (!oti_classes_init(rt)) return 0;
+  if (!oti_kind(rt->stack[first], K_CLASS) || !(count % 2))
     return oti_fail(rt, "make needs a class and keyword/value pairs");
   ot_value class = rt->stack[first];
   if (oti_as_class(class)->abstract || oti_as_class(class)->builtin)
@@ -372,24 +364,14 @@ static ot_value instance_make(ot_state* rt, size_t first, size_t count, bool pro
   return result;
 }
 
-static ot_value instance_make_builtin(ot_state* rt, size_t first, size_t count) {
-  if (!oti_classes_init(rt)) return 0;
-  return instance_make(rt, first, count, false);
-}
-
-static ot_value instance_class_properties(ot_state* rt, size_t first, size_t count) {
-  if (!oti_classes_init(rt)) return 0;
-  return instance_make(rt, first, count, true);
-}
-
 /* Every instance builtin sets up the builtin classes first. */
 const oti_builtin_def oti_instance_builtins[] = {
-    {B_CLASS_DEFINE, "%define-class", instance_define_class},
-    {B_MAKE, "make", instance_make_builtin},
-    {B_INSTANCE_P, "instance?", instance_instance_p},
-    {B_SLOT_SET, "slot-set!", instance_slot_set},
-    {B_CLASS_PROPERTIES, "class-properties", instance_class_properties},
-    {B_CLASS_MOUNT, "class-mount", instance_class_mount},
-    {B_CLASS_UPDATE, "class-update-properties!", instance_class_update},
-    {0, NULL, NULL},
+    {"%define-class", 5, 5, instance_define_class},
+    {"make", 1, ANY, instance_make, .op = false},
+    {"instance?", 1, 1, oti_kind_p, .op = K_INSTANCE},
+    {"slot-set!", 3, 3, instance_slot_set},
+    {"class-properties", 1, ANY, instance_make, .op = true},
+    {"class-mount", 1, 1, instance_class_mount},
+    {"class-update-properties!", 2, 2, instance_class_update},
+    {0},
 };

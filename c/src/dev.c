@@ -18,37 +18,30 @@ static ot_value dev_string(ot_state* rt, const char* text) {
   return oti_text(rt, K_STRING, text, strlen(text));
 }
 
-static ot_value dev_integer(ot_state* rt, const char* who, size_t first, size_t count,
-                            intptr_t* out) {
-  if (!oti_check_arity(rt, who, count, 1, 1)) return 0;
+static ot_value dev_integer(ot_state* rt, const char* who, size_t first, intptr_t* out) {
   if (!ot_is_int(rt->stack[first])) return oti_fail_type(rt, who, "an integer", rt->stack[first]);
   *out = ot_to_int(rt->stack[first]);
   return OT_TRUE;
 }
 
-static ot_value dev_open(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.dev/%open", count, 1, 1)) return 0;
+BUILTIN(dev_open) {
   const char* path = dev_path(rt, "otium.dev/%open", rt->stack[first]);
   return path ? ot_bool(oti_dev_open(path) == 0) : 0;
 }
 
-static ot_value dev_close(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "otium.dev/%close", count, 0, 0)) return 0;
+BUILTIN(dev_close) {
   oti_dev_close();
   return OT_NIL;
 }
 
-static ot_value dev_poll(ot_state* rt, size_t first, size_t count) {
+BUILTIN(dev_poll) {
   intptr_t timeout;
-  if (!dev_integer(rt, "otium.dev/%transport-poll", first, count, &timeout)) return 0;
+  if (!dev_integer(rt, self->name, first, &timeout)) return 0;
   if (timeout < -1 || timeout > INT32_MAX) return oti_fail(rt, "poll timeout out of range");
   return ot_int(oti_dev_poll((int)timeout));
 }
 
-static ot_value dev_fds(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "otium.dev/%transport-fds", count, 0, 0)) return 0;
+BUILTIN(dev_fds) {
   size_t n = oti_dev_fds(NULL, 0), base = rt->sp;
   int* pairs = n ? malloc(n * sizeof(int)) : NULL;
   if (n && !pairs) return oti_fail(rt, "out of host memory");
@@ -65,21 +58,14 @@ static ot_value dev_fds(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value dev_next(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "otium.dev/%next", count, 0, 0)) return 0;
+BUILTIN(dev_next) {
   const char* text = oti_dev_next();
   return text ? dev_string(rt, text) : OT_FALSE;
 }
 
-static ot_value dev_client(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "otium.dev/%client", count, 0, 0)) return 0;
-  return ot_int(oti_dev_client());
-}
+BUILTIN(dev_client) { return ot_int(oti_dev_client()); }
 
-static ot_value dev_send(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.dev/%send", count, 2, 2)) return 0;
+BUILTIN(dev_send) {
   if (!ot_is_int(rt->stack[first]))
     return oti_fail_type(rt, "otium.dev/%send", "a client id", rt->stack[first]);
   const char* text = dev_path(rt, "otium.dev/%send", rt->stack[first + 1]);
@@ -88,26 +74,16 @@ static ot_value dev_send(ot_state* rt, size_t first, size_t count) {
   return OT_NIL;
 }
 
-static ot_value dev_pid(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "otium.dev/%pid", count, 0, 0)) return 0;
-  return ot_int(oti_dev_pid());
-}
+BUILTIN(dev_pid) { return ot_int(oti_dev_pid()); }
 
-static ot_value dev_uid(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "otium.dev/%uid", count, 0, 0)) return 0;
-  return ot_int(oti_dev_uid());
-}
+BUILTIN(dev_uid) { return ot_int(oti_dev_uid()); }
 
-static ot_value dev_private_directory(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.dev/%private-directory!", count, 1, 1)) return 0;
+BUILTIN(dev_private_directory) {
   const char* path = dev_path(rt, "otium.dev/%private-directory!", rt->stack[first]);
   return path ? ot_bool(oti_dev_private_directory(path)) : 0;
 }
 
-static ot_value dev_realpath(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.dev/%realpath", count, 1, 1)) return 0;
+BUILTIN(dev_realpath) {
   const char* path = dev_path(rt, "otium.dev/%realpath", rt->stack[first]);
   return path ? dev_string(rt, oti_dev_realpath(path)) : 0;
 }
@@ -122,9 +98,7 @@ static bool dev_push(ot_state* rt, ot_value* list, ot_value* value) {
   return true;
 }
 
-static ot_value dev_namespace_names(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "otium.dev/%namespace-names", count, 0, 0)) return 0;
+BUILTIN(dev_namespace_names) {
   ot_value v[] = {OT_EMPTY, OT_NIL};
   oti_roots roots;
   oti_roots_push(&rt->heap, &roots, v, 2);
@@ -150,8 +124,7 @@ static ot_value arity_mask(ot_state* rt, ot_value value) {
 
 /* Each binding defined in a namespace as (name kind public? doc arity-mask),
  * where arity-mask is #f for anything but an Otium function. */
-static ot_value dev_namespace_bindings(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.dev/%namespace-bindings", count, 1, 1)) return 0;
+BUILTIN(dev_namespace_bindings) {
   ot_value name = rt->stack[first];
   if (!oti_kind(name, K_SYMBOL))
     return oti_fail_type(rt, "otium.dev/%namespace-bindings", "a namespace symbol", name);
@@ -197,8 +170,7 @@ static ot_value dev_namespace_bindings(ot_state* rt, size_t first, size_t count)
 /* Catalog pages in stable runtime index order, not sorted. space=-1 lists
  * namespaces; otherwise it is a namespace ID. end=-1 captures a high watermark.
  * Result (next end rows); row (id bounded-name kind public? truncated?). */
-static ot_value dev_catalog(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.dev/%catalog", count, 3, 3)) return 0;
+BUILTIN(dev_catalog) {
   for (size_t i = 0; i < 3; i++)
     if (!ot_is_int(rt->stack[first + i]))
       return oti_fail_type(rt, "otium.dev/%catalog", "an integer cursor", rt->stack[first + i]);
@@ -263,9 +235,9 @@ static ot_value dev_catalog(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value dev_binding_value(ot_state* rt, size_t first, size_t count) {
+BUILTIN(dev_binding_value) {
   intptr_t id;
-  if (!dev_integer(rt, "otium.dev/%binding-value", first, count, &id)) return 0;
+  if (!dev_integer(rt, self->name, first, &id)) return 0;
   if (id < 0 || (size_t)id >= rt->global_count || !rt->global_info[id].defined ||
       oti_unbound(oti_global_value(rt, (uint32_t)id)))
     return oti_fail(rt, "binding no longer available");
@@ -273,8 +245,7 @@ static ot_value dev_binding_value(ot_state* rt, size_t first, size_t count) {
 }
 
 /* The same completeness scanner used by the CLI. Bounded input, no evaluation. */
-static ot_value dev_scan_source(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.dev/%scan-source", count, 1, 1)) return 0;
+BUILTIN(dev_scan_source) {
   if (!oti_kind(rt->stack[first], K_STRING))
     return oti_fail_type(rt, "otium.dev/%scan-source", "a source string", rt->stack[first]);
   size_t length = oti_bytes_length(rt->stack[first]);
@@ -293,8 +264,7 @@ static ot_value dev_scan_source(ot_state* rt, size_t first, size_t count) {
 
 /* Compile while in C, then let Otium call the resulting thunk so eval can
  * park. Namespace/import/macro declarations finish during preparation. */
-static ot_value dev_prepare_in(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.dev/%prepare-in", count, 2, 2)) return 0;
+BUILTIN(dev_prepare_in) {
   if (!oti_kind(rt->stack[first], K_SYMBOL))
     return oti_fail_type(rt, "otium.dev/%prepare-in", "a namespace symbol", rt->stack[first]);
   size_t length;
@@ -313,8 +283,7 @@ static ot_value dev_prepare_in(ot_state* rt, size_t first, size_t count) {
 /* Replace a param's default, the value it has outside any with-params. The
  * server sends output printed outside requests to clients this way, since
  * current-output-port's cell in otium.core can't be redefined. */
-static ot_value dev_set_param_default(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.dev/%set-param-default!", count, 2, 2)) return 0;
+BUILTIN(dev_set_param_default) {
   if (!oti_kind(rt->stack[first], K_PARAM))
     return oti_fail_type(rt, "otium.dev/%set-param-default!", "a param", rt->stack[first]);
   oti_as_param(rt->stack[first])->value = rt->stack[first + 1];
@@ -322,23 +291,23 @@ static ot_value dev_set_param_default(ot_state* rt, size_t first, size_t count) 
 }
 
 const oti_builtin_def oti_dev_builtins[] = {
-    {B_DEV_CATALOG, "otium.dev/%catalog", dev_catalog},
-    {B_DEV_BINDING_VALUE, "otium.dev/%binding-value", dev_binding_value},
-    {B_DEV_SCAN_SOURCE, "otium.dev/%scan-source", dev_scan_source},
-    {B_DEV_PREPARE_IN, "otium.dev/%prepare-in", dev_prepare_in},
-    {B_DEV_SET_PARAM_DEFAULT, "otium.dev/%set-param-default!", dev_set_param_default},
-    {B_DEV_OPEN, "otium.dev/%open", dev_open},
-    {B_DEV_CLOSE, "otium.dev/%close", dev_close},
-    {B_DEV_FDS, "otium.dev/%transport-fds", dev_fds},
-    {B_DEV_POLL, "otium.dev/%transport-poll", dev_poll},
-    {B_DEV_NEXT, "otium.dev/%next", dev_next},
-    {B_DEV_CLIENT, "otium.dev/%client", dev_client},
-    {B_DEV_SEND, "otium.dev/%send", dev_send},
-    {B_DEV_PID, "otium.dev/%pid", dev_pid},
-    {B_DEV_UID, "otium.dev/%uid", dev_uid},
-    {B_DEV_PRIVATE_DIRECTORY, "otium.dev/%private-directory!", dev_private_directory},
-    {B_DEV_REALPATH, "otium.dev/%realpath", dev_realpath},
-    {B_DEV_NAMESPACE_NAMES, "otium.dev/%namespace-names", dev_namespace_names},
-    {B_DEV_NAMESPACE_BINDINGS, "otium.dev/%namespace-bindings", dev_namespace_bindings},
-    {0, NULL, NULL},
+    {"otium.dev/%catalog", 3, 3, dev_catalog},
+    {"otium.dev/%binding-value", 1, 1, dev_binding_value},
+    {"otium.dev/%scan-source", 1, 1, dev_scan_source},
+    {"otium.dev/%prepare-in", 2, 2, dev_prepare_in},
+    {"otium.dev/%set-param-default!", 2, 2, dev_set_param_default},
+    {"otium.dev/%open", 1, 1, dev_open},
+    {"otium.dev/%close", 0, 0, dev_close},
+    {"otium.dev/%transport-fds", 0, 0, dev_fds},
+    {"otium.dev/%transport-poll", 1, 1, dev_poll},
+    {"otium.dev/%next", 0, 0, dev_next},
+    {"otium.dev/%client", 0, 0, dev_client},
+    {"otium.dev/%send", 2, 2, dev_send},
+    {"otium.dev/%pid", 0, 0, dev_pid},
+    {"otium.dev/%uid", 0, 0, dev_uid},
+    {"otium.dev/%private-directory!", 1, 1, dev_private_directory},
+    {"otium.dev/%realpath", 1, 1, dev_realpath},
+    {"otium.dev/%namespace-names", 0, 0, dev_namespace_names},
+    {"otium.dev/%namespace-bindings", 1, 1, dev_namespace_bindings},
+    {0},
 };

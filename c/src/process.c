@@ -49,25 +49,23 @@ static bool environment_string(ot_value value, bool name) {
 }
 
 /* The variable name for getenv and setenv!, or NULL after recording an error. */
-static const char* process_variable(ot_state* rt, const char* who, size_t first, size_t count,
-                                    size_t expected) {
-  if (!oti_check_arity(rt, who, count, expected, expected)) return NULL;
+static const char* process_variable(ot_state* rt, const oti_builtin_def* self, size_t first) {
   if (!environment_string(rt->stack[first], true)) {
-    oti_type_error(rt, who, "an environment variable name", rt->stack[first]);
+    oti_type_error(rt, self->name, "an environment variable name", rt->stack[first]);
     return NULL;
   }
   return (const char*)oti_bytes_data(rt->stack[first]);
 }
 
-static ot_value process_getenv(ot_state* rt, size_t first, size_t count) {
-  const char* name = process_variable(rt, "otium.process/getenv", first, count, 1);
+BUILTIN(process_getenv) {
+  const char* name = process_variable(rt, self, first);
   if (!name) return 0;
   const char* value = getenv(name);
   return value ? oti_text(rt, K_STRING, value, strlen(value)) : OT_NIL;
 }
 
-static ot_value process_setenv(ot_state* rt, size_t first, size_t count) {
-  const char* name = process_variable(rt, "otium.process/setenv!", first, count, 2);
+BUILTIN(process_setenv) {
+  const char* name = process_variable(rt, self, first);
   if (!name) return 0;
   ot_value value = rt->stack[first + 1];
   if (value != OT_NIL && !environment_string(value, false))
@@ -77,19 +75,9 @@ static ot_value process_setenv(ot_state* rt, size_t first, size_t count) {
   return OT_NIL;
 }
 
-static bool process_metadata(ot_state* rt, const char* who, size_t count) {
-  return oti_check_arity(rt, who, count, 0, 0);
-}
+BUILTIN(process_script_name) { return rt->process_values[1]; }
 
-static ot_value process_script_name(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!process_metadata(rt, "otium.process/script-name", count)) return 0;
-  return rt->process_values[1];
-}
-
-static ot_value process_arguments(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!process_metadata(rt, "otium.process/arguments", count)) return 0;
+BUILTIN(process_arguments) {
   ot_value live[] = {rt->process_values[0], OT_EMPTY, OT_NIL};
   oti_roots roots;
   oti_roots_push(&rt->heap, &roots, live, 3);
@@ -119,27 +107,20 @@ static ot_value memory_counter(uint64_t value) {
   return ot_int((intptr_t)(value > limit ? limit : value));
 }
 
-static ot_value memory_allocated(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!process_metadata(rt, "otium.memory/%allocated", count)) return 0;
+BUILTIN(memory_allocated) {
   const oti_heap* h = &rt->heap;
   uint64_t allocated = h->allocated_bytes, current = h->start ? h->used : 0;
   return memory_counter(current > UINT64_MAX - allocated ? UINT64_MAX : allocated + current);
 }
 
-static ot_value memory_collections(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!process_metadata(rt, "otium.memory/%collections", count)) return 0;
-  return memory_counter(rt->heap.collections);
-}
+BUILTIN(memory_collections) { return memory_counter(rt->heap.collections); }
 
 /* (%heap-stat n): one heap statistic as an integer, so reading it allocates
  * nothing. 0 live bytes after the last collection, 1 bytes in use, 2 the most
  * in use at a collection, 3 bytes held in blocks and large objects, 4 the
  * limit, 5 collections, 6 nanoseconds spent collecting, 7 the longest
  * collection, 8 bytes reclaimed, 9 bytes copied. */
-static ot_value memory_heap_stat(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "otium.memory/%heap-stat", count, 1, 1)) return 0;
+BUILTIN(memory_heap_stat) {
   ot_value n = rt->stack[first];
   if (!ot_is_int(n)) return oti_fail_type(rt, "otium.memory/%heap-stat", "an integer", n);
   const oti_heap* h = &rt->heap;
@@ -161,12 +142,12 @@ static ot_value memory_heap_stat(ot_state* rt, size_t first, size_t count) {
 }
 
 const oti_builtin_def oti_process_builtins[] = {
-    {B_PROCESS_ARGUMENTS, "otium.process/arguments", process_arguments},
-    {B_SCRIPT_NAME, "otium.process/script-name", process_script_name},
-    {B_PROCESS_GETENV, "otium.process/getenv", process_getenv},
-    {B_PROCESS_SETENV, "otium.process/setenv!", process_setenv},
-    {B_MEMORY_ALLOCATED, "otium.memory/%allocated", memory_allocated},
-    {B_MEMORY_COLLECTIONS, "otium.memory/%collections", memory_collections},
-    {B_MEMORY_HEAP_STAT, "otium.memory/%heap-stat", memory_heap_stat},
-    {0, NULL, NULL},
+    {"otium.process/arguments", 0, 0, process_arguments},
+    {"otium.process/script-name", 0, 0, process_script_name},
+    {"otium.process/getenv", 1, 1, process_getenv},
+    {"otium.process/setenv!", 2, 2, process_setenv},
+    {"otium.memory/%allocated", 0, 0, memory_allocated},
+    {"otium.memory/%collections", 0, 0, memory_collections},
+    {"otium.memory/%heap-stat", 1, 1, memory_heap_stat},
+    {0},
 };

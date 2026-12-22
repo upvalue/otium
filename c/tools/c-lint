@@ -33,6 +33,7 @@ TYPE_WORDS = re.compile(r'\bexpect(s|ed)?\b')
 ARITY_WORDS = re.compile(
     r'wrong number of|\btakes (no|one|two|three|\d+) arguments?\b'
     r'|\bneeds (an|one|two|three|at least \w+) arguments?\b|\bat most \w+ arguments?\b')
+BUILTIN = re.compile(r'(?:EXPORT_|PORT_)?BUILTIN\((\w+)\)')
 FUNCTION = re.compile(r'^(?:static\s+)?(?:inline\s+)?([A-Za-z_][\w ]*?[\w*])\s*\**\s*(\w+)\(')
 MALLOC = re.compile(r'\b(\w+) = malloc\(')
 
@@ -68,7 +69,10 @@ def functions(lines):
     current = (None, None)
     result = []
     for line in lines:
-        match = FUNCTION.match(line)
+        builtin = BUILTIN.match(line)
+        if builtin:
+            current = ('ot_value', builtin.group(1))
+        match = not builtin and FUNCTION.match(line)
         if match and not line.rstrip().endswith(';'):
             current = (match.group(1).split()[-1], match.group(2))
         result.append(current)

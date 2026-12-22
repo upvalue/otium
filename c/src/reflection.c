@@ -41,31 +41,16 @@ static const char* type_name(ot_value value) {
   return ":native";
 }
 
-static ot_value reflection_eof_object(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "eof-object", count, 0, 0)) return 0;
-  return OT_EOF;
-}
+BUILTIN(reflection_eof_object) { return OT_EOF; }
 
-static ot_value reflection_eof_object_p(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "eof-object?", count, 1, 1)) return 0;
-  return rt->stack[first] == OT_EOF ? OT_TRUE : OT_FALSE;
-}
+BUILTIN(reflection_eof_object_p) { return rt->stack[first] == OT_EOF ? OT_TRUE : OT_FALSE; }
 
-static ot_value reflection_buffer_p(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "buffer?", count, 1, 1)) return 0;
-  return oti_kind(rt->stack[first], K_BUFFER) ? OT_TRUE : OT_FALSE;
-}
-
-static ot_value reflection_type(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "type", count, 1, 1)) return 0;
+BUILTIN(reflection_type) {
   const char* name = type_name(rt->stack[first]);
   return oti_intern(rt, K_KEYWORD, name, strlen(name));
 }
 
-static ot_value reflection_current_ns(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!oti_check_arity(rt, "current-ns", count, 0, 0)) return 0;
+BUILTIN(reflection_current_ns) {
   const char* name = rt->namespaces[rt->current_namespace];
   return oti_intern(rt, K_SYMBOL, name, strlen(name));
 }
@@ -73,8 +58,7 @@ static ot_value reflection_current_ns(ot_state* rt, size_t first, size_t count) 
 /* (%binding-doc name): nil when name isn't bound where it's looked up from,
  * else a pair of the binding's namespace/name and its docstring or nil.
  * describe is in lib/otium/core.ot. */
-static ot_value reflection_binding_doc(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "%binding-doc", count, 1, 1)) return 0;
+BUILTIN(reflection_binding_doc) {
   ot_value value = rt->stack[first];
   if (!oti_kind(value, K_SYMBOL)) return oti_fail_type(rt, "describe", "a symbol", value);
   size_t n;
@@ -104,11 +88,11 @@ static ot_value reflection_binding_doc(ot_state* rt, size_t first, size_t count)
 }
 
 const oti_builtin_def oti_reflection_builtins[] = {
-    {B_TYPE, "type", reflection_type},
-    {B_EOF, "eof-object", reflection_eof_object},
-    {B_EOF_P, "eof-object?", reflection_eof_object_p},
-    {B_BUFFER_P, "buffer?", reflection_buffer_p},
-    {B_CURRENT_NS, "current-ns", reflection_current_ns},
-    {B_BINDING_DOC, "%binding-doc", reflection_binding_doc},
-    {0, NULL, NULL},
+    {"type", 1, 1, reflection_type},
+    {"eof-object", 0, 0, reflection_eof_object},
+    {"eof-object?", 1, 1, reflection_eof_object_p},
+    {"buffer?", 1, 1, oti_kind_p, .op = K_BUFFER},
+    {"current-ns", 0, 0, reflection_current_ns},
+    {"%binding-doc", 1, 1, reflection_binding_doc},
+    {0},
 };

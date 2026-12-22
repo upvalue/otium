@@ -151,8 +151,9 @@ static bool cache_fresh(ot_state* rt, ot_value cache) {
  * even when there's no memory to remember it. */
 static bool cache_store(ot_state* rt, size_t call, size_t n, const ot_value found[2]) {
   size_t rows = 2;
-  ot_value types[CACHE_ARGUMENTS], old = *method_cache(rt->stack[call]);
+  ot_value old = *method_cache(rt->stack[call]);
   if (cache_fresh(rt, old)) {
+    ot_value types[CACHE_ARGUMENTS];
     for (size_t i = 0; i < n; i++) types[i] = oti_dispatch_type(rt, rt->stack[call + 1 + i]);
     rows = cache_rows(old, n);
     ot_value* row = cache_find(old, types, n);
@@ -173,7 +174,7 @@ static bool cache_store(ot_state* rt, size_t call, size_t n, const ot_value foun
       const ot_value* from = oti_as_array_data(old)->items + 1 + (n + 2) * i;
       if (from[n] != OT_NIL) memcpy(cache_find(cache, from, n), from, (n + 2) * sizeof(ot_value));
     }
-  /* The allocation may have moved the classes. */
+  ot_value types[CACHE_ARGUMENTS];
   for (size_t i = 0; i < n; i++) types[i] = oti_dispatch_type(rt, rt->stack[call + 1 + i]);
   ot_value* row = cache_find(cache, types, n);
   memcpy(row, types, n * sizeof(ot_value));
@@ -315,36 +316,21 @@ static ot_value copy_signature(ot_state* rt, ot_value source) {
   return result;
 }
 
-static bool class_args(ot_state* rt, const char* who, size_t count, size_t needed) {
-  if (!oti_check_arity(rt, who, count, needed, needed)) return false;
-  return oti_classes_init(rt);
-}
-
-static ot_value class_class_p(ot_state* rt, size_t first, size_t count) {
-  if (!class_args(rt, "class?", count, 1)) return 0;
-  return oti_kind(rt->stack[first], K_CLASS) ? OT_TRUE : OT_FALSE;
-}
-
-static ot_value class_generic_p(ot_state* rt, size_t first, size_t count) {
-  if (!class_args(rt, "generic?", count, 1)) return 0;
-  return oti_kind(rt->stack[first], K_GENERIC) ? OT_TRUE : OT_FALSE;
-}
-
-static ot_value class_dispatch_type(ot_state* rt, size_t first, size_t count) {
-  if (!class_args(rt, "dispatch-type", count, 1)) return 0;
+BUILTIN(class_dispatch_type) {
+  if (!oti_classes_init(rt)) return 0;
   return oti_dispatch_type(rt, rt->stack[first]);
 }
 
-static ot_value class_subtype_p(ot_state* rt, size_t first, size_t count) {
-  if (!class_args(rt, "class-subtype?", count, 2)) return 0;
+BUILTIN(class_subtype_p) {
+  if (!oti_classes_init(rt)) return 0;
   ot_value child = rt->stack[first], parent = rt->stack[first + 1];
   if (!oti_kind(child, K_CLASS)) return oti_fail_type(rt, "class-subtype?", "a class", child);
   if (!oti_kind(parent, K_CLASS)) return oti_fail_type(rt, "class-subtype?", "a class", parent);
   return oti_subtype(child, parent) ? OT_TRUE : OT_FALSE;
 }
 
-static ot_value class_define_generic(ot_state* rt, size_t first, size_t count) {
-  if (!class_args(rt, "%define-generic", count, 3)) return 0;
+BUILTIN(class_define_generic) {
+  if (!oti_classes_init(rt)) return 0;
   ot_value v = rt->stack[first], n = rt->stack[first + 1];
   if (!oti_kind(v, K_SYMBOL) || !ot_is_int(n) || ot_to_int(n) < 0)
     return oti_fail(rt, "invalid generic declaration");
@@ -418,8 +404,8 @@ static bool class_same_method(ot_value method, ot_value signature, bool around) 
   return a == OT_EMPTY && oti_as_method(method)->around == around;
 }
 
-static ot_value class_define_method(ot_state* rt, size_t first, size_t count) {
-  if (!class_args(rt, "%define-method", count, 5)) return 0;
+BUILTIN(class_define_method) {
+  if (!oti_classes_init(rt)) return 0;
   if (!oti_kind(rt->stack[first], K_GENERIC)) return not_generic(rt, "defmethod");
   ot_value slots[] = {rt->stack[first], OT_NIL, OT_NIL, OT_NIL};
   oti_roots roots;
@@ -452,8 +438,7 @@ done:
   return result;
 }
 
-static ot_value class_remove_method(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "remove-method!", count, 2, 3)) return 0;
+BUILTIN(class_remove_method) {
   if (!oti_classes_init(rt)) return 0;
   if (!oti_kind(rt->stack[first], K_GENERIC)) return not_generic(rt, "remove-method!");
   ot_value slots[] = {rt->stack[first], OT_NIL};
@@ -491,8 +476,8 @@ done:
   return result;
 }
 
-static ot_value class_generic_methods(ot_state* rt, size_t first, size_t count) {
-  if (!class_args(rt, "generic-methods", count, 1)) return 0;
+BUILTIN(class_generic_methods) {
+  if (!oti_classes_init(rt)) return 0;
   if (!oti_kind(rt->stack[first], K_GENERIC)) return not_generic(rt, "generic-methods");
   ot_value slots[] = {OT_NIL, OT_NIL, OT_NIL, OT_EMPTY};
   oti_roots roots;
@@ -520,8 +505,7 @@ done:
 }
 
 /* The class's name qualified by its owner, as in user/Point. */
-static ot_value class_type_name(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "type-name", count, 1, 1)) return 0;
+BUILTIN(class_type_name) {
   if (!oti_kind(rt->stack[first], K_CLASS))
     return oti_fail_type(rt, "type-name", "a type descriptor", rt->stack[first]);
   oti_class_obj* c = oti_as_class(rt->stack[first]);
@@ -532,14 +516,14 @@ static ot_value class_type_name(ot_state* rt, size_t first, size_t count) {
 }
 
 const oti_builtin_def oti_class_builtins[] = {
-    {B_CLASS_P, "class?", class_class_p},
-    {B_DISPATCH_TYPE, "dispatch-type", class_dispatch_type},
-    {B_CLASS_SUBTYPE, "class-subtype?", class_subtype_p},
-    {B_GENERIC_P, "generic?", class_generic_p},
-    {B_GENERIC_METHODS, "generic-methods", class_generic_methods},
-    {B_GENERIC_DEFINE, "%define-generic", class_define_generic},
-    {B_GENERIC_METHOD, "%define-method", class_define_method},
-    {B_REMOVE_METHOD, "remove-method!", class_remove_method},
-    {B_TYPE_NAME, "type-name", class_type_name},
-    {0, NULL, NULL},
+    {"class?", 1, 1, oti_kind_p, .op = K_CLASS},
+    {"dispatch-type", 1, 1, class_dispatch_type},
+    {"class-subtype?", 2, 2, class_subtype_p},
+    {"generic?", 1, 1, oti_kind_p, .op = K_GENERIC},
+    {"generic-methods", 1, 1, class_generic_methods},
+    {"%define-generic", 3, 3, class_define_generic},
+    {"%define-method", 5, 5, class_define_method},
+    {"remove-method!", 2, 3, class_remove_method},
+    {"type-name", 1, 1, class_type_name},
+    {0},
 };

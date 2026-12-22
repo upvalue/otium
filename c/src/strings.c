@@ -140,7 +140,7 @@ static bool append_buffer(ot_state* rt, ot_value* buffer, const char* bytes, siz
   return true;
 }
 
-static ot_value string_str(ot_state* rt, size_t first, size_t count) {
+BUILTIN(string_str) {
   size_t n;
   char* bytes = display(rt, first, count, &n);
   if (!bytes) return 0;
@@ -149,8 +149,7 @@ static ot_value string_str(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value string_buffer(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "buffer", count, 0, 1)) return 0;
+BUILTIN(string_buffer) {
   size_t n;
   char* bytes = display(rt, first, count, &n);
   if (!bytes) return 0;
@@ -160,8 +159,7 @@ static ot_value string_buffer(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value string_buffer_push(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "buffer-push!", count, 1, SIZE_MAX)) return 0;
+BUILTIN(string_buffer_push) {
   if (!oti_kind(rt->stack[first], K_BUFFER))
     return oti_fail_type(rt, "buffer-push!", "a buffer", rt->stack[first]);
   size_t n;
@@ -173,8 +171,7 @@ static ot_value string_buffer_push(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value string_lt(ot_state* rt, size_t first, size_t count) {
-  if (!oti_check_arity(rt, "string<?", count, 2, SIZE_MAX)) return 0;
+BUILTIN(string_lt) {
   bool result = true;
   for (size_t i = 0; i < count; i++) {
     if (!oti_kind(rt->stack[first + i], K_STRING))
@@ -190,15 +187,8 @@ static ot_value string_lt(ot_state* rt, size_t first, size_t count) {
   return result ? OT_TRUE : OT_FALSE;
 }
 
-/* The single argument of a one-argument builtin, or 0 after recording an error. */
-static ot_value string_argument(ot_state* rt, const char* who, size_t first, size_t count) {
-  if (!oti_check_arity(rt, who, count, 1, 1)) return 0;
-  return rt->stack[first];
-}
-
-static ot_value string_buffer_string(ot_state* rt, size_t first, size_t count) {
-  ot_value value = string_argument(rt, "buffer->string", first, count);
-  if (!value) return 0;
+BUILTIN(string_buffer_string) {
+  ot_value value = rt->stack[first];
   if (!oti_kind(value, K_BUFFER)) return oti_fail_type(rt, "buffer->string", "a buffer", value);
   size_t n = oti_as_buffer(value)->length;
   return oti_text_from(rt, K_STRING, n ? oti_as_buffer(value)->data : OT_NIL, 0, n);
@@ -218,27 +208,24 @@ static const char* string_name_text(ot_state* rt, const char* who, ot_value valu
   return bytes;
 }
 
-static ot_value string_name(ot_state* rt, size_t first, size_t count) {
-  ot_value value = string_argument(rt, "name", first, count);
-  if (!value) return 0;
+BUILTIN(string_name) {
+  ot_value value = rt->stack[first];
   size_t n;
   const char* bytes = string_name_text(rt, "name", value, &n);
   if (!bytes) return 0;
   return oti_text_from(rt, K_STRING, value, oti_kind(value, K_KEYWORD) ? 1 : 0, n);
 }
 
-static ot_value string_symbol(ot_state* rt, size_t first, size_t count) {
-  ot_value value = string_argument(rt, "symbol", first, count);
-  if (!value) return 0;
+BUILTIN(string_symbol) {
+  ot_value value = rt->stack[first];
   size_t n;
   const char* bytes = string_name_text(rt, "symbol", value, &n);
   if (!bytes) return 0;
   return oti_kind(value, K_SYMBOL) ? value : oti_intern(rt, K_SYMBOL, bytes, n);
 }
 
-static ot_value string_to_list(ot_state* rt, size_t first, size_t count) {
-  ot_value value = string_argument(rt, "string->list", first, count);
-  if (!value) return 0;
+BUILTIN(string_to_list) {
+  ot_value value = rt->stack[first];
   if (!oti_kind(value, K_STRING)) return oti_fail_type(rt, "string->list", "a string", value);
   ot_value roots[3] = {value, OT_EMPTY, OT_EMPTY};
   oti_roots root;
@@ -265,9 +252,8 @@ static ot_value string_to_list(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value string_to_number(ot_state* rt, size_t first, size_t count) {
-  ot_value value = string_argument(rt, "string->number", first, count);
-  if (!value) return 0;
+BUILTIN(string_to_number) {
+  ot_value value = rt->stack[first];
   if (!oti_kind(value, K_STRING)) return oti_fail_type(rt, "string->number", "a string", value);
   size_t n;
   const char* bytes = oti_text_bytes(value, &n);
@@ -294,9 +280,8 @@ static ot_value string_to_number(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value string_integer_char(ot_state* rt, size_t first, size_t count) {
-  ot_value value = string_argument(rt, "integer->char", first, count);
-  if (!value) return 0;
+BUILTIN(string_integer_char) {
+  ot_value value = rt->stack[first];
   if (!ot_is_int(value)) return oti_fail_type(rt, "integer->char", "an integer code point", value);
   intptr_t cp = ot_to_int(value);
   if (cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
@@ -304,70 +289,45 @@ static ot_value string_integer_char(ot_state* rt, size_t first, size_t count) {
   return ((ot_value)cp << 8) | TAG_CHAR;
 }
 
-/* The code point of the single character argument. */
-static bool string_char_argument(ot_state* rt, const char* who, size_t first, size_t count,
-                                 uint32_t* cp) {
-  ot_value value = string_argument(rt, who, first, count);
-  if (!value) return false;
-  if ((value & 255) != TAG_CHAR) return oti_type_error(rt, who, "a character", value);
-  *cp = (uint32_t)(value >> 8);
-  return true;
+enum { UPCASE, DOWNCASE, WHITESPACE, ALPHABETIC, NUMERIC };
+
+/* What the char- builtins do with their character, by ASCII. */
+BUILTIN(string_char) {
+  ot_value value = rt->stack[first];
+  if ((value & 255) != TAG_CHAR) return oti_fail_type(rt, self->name, "a character", value);
+  uint32_t cp = (uint32_t)(value >> 8);
+  bool lower = cp >= 'a' && cp <= 'z', upper = cp >= 'A' && cp <= 'Z';
+  switch (self->op) {
+    case UPCASE: return lower ? value - (32 << 8) : value;
+    case DOWNCASE: return upper ? value + (32 << 8) : value;
+    case WHITESPACE: return ot_bool(cp == ' ' || (cp >= 9 && cp <= 13));
+    case ALPHABETIC: return ot_bool(lower || upper);
+    default: return ot_bool(cp >= '0' && cp <= '9');
+  }
 }
 
-static ot_value string_char_integer(ot_state* rt, size_t first, size_t count) {
-  uint32_t cp;
-  if (!string_char_argument(rt, "char->integer", first, count, &cp)) return 0;
-  return ot_int(cp);
-}
-
-static ot_value string_char_upcase(ot_state* rt, size_t first, size_t count) {
-  uint32_t cp;
-  if (!string_char_argument(rt, "char-upcase", first, count, &cp)) return 0;
-  if (cp >= 'a' && cp <= 'z') cp -= 32;
-  return ((ot_value)cp << 8) | TAG_CHAR;
-}
-
-static ot_value string_char_downcase(ot_state* rt, size_t first, size_t count) {
-  uint32_t cp;
-  if (!string_char_argument(rt, "char-downcase", first, count, &cp)) return 0;
-  if (cp >= 'A' && cp <= 'Z') cp += 32;
-  return ((ot_value)cp << 8) | TAG_CHAR;
-}
-
-static ot_value string_char_whitespace(ot_state* rt, size_t first, size_t count) {
-  uint32_t cp;
-  if (!string_char_argument(rt, "char-whitespace?", first, count, &cp)) return 0;
-  return cp == ' ' || (cp >= 9 && cp <= 13) ? OT_TRUE : OT_FALSE;
-}
-
-static ot_value string_char_alphabetic(ot_state* rt, size_t first, size_t count) {
-  uint32_t cp;
-  if (!string_char_argument(rt, "char-alphabetic?", first, count, &cp)) return 0;
-  return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') ? OT_TRUE : OT_FALSE;
-}
-
-static ot_value string_char_numeric(ot_state* rt, size_t first, size_t count) {
-  uint32_t cp;
-  if (!string_char_argument(rt, "char-numeric?", first, count, &cp)) return 0;
-  return cp >= '0' && cp <= '9' ? OT_TRUE : OT_FALSE;
+BUILTIN(string_char_integer) {
+  ot_value value = rt->stack[first];
+  if ((value & 255) != TAG_CHAR) return oti_fail_type(rt, self->name, "a character", value);
+  return ot_int((intptr_t)(value >> 8));
 }
 
 const oti_builtin_def oti_string_builtins[] = {
-    {B_STR, "str", string_str},
-    {B_STRING_LT, "string<?", string_lt},
-    {B_STRING_NUMBER, "string->number", string_to_number},
-    {B_BUFFER, "buffer", string_buffer},
-    {B_BUFFER_PUSH, "buffer-push!", string_buffer_push},
-    {B_BUFFER_STRING, "buffer->string", string_buffer_string},
-    {B_CHAR_INTEGER, "char->integer", string_char_integer},
-    {B_INTEGER_CHAR, "integer->char", string_integer_char},
-    {B_CHAR_UP, "char-upcase", string_char_upcase},
-    {B_CHAR_DOWN, "char-downcase", string_char_downcase},
-    {B_CHAR_SPACE, "char-whitespace?", string_char_whitespace},
-    {B_CHAR_ALPHA, "char-alphabetic?", string_char_alphabetic},
-    {B_CHAR_NUMERIC, "char-numeric?", string_char_numeric},
-    {B_NAME, "name", string_name},
-    {B_SYMBOL, "symbol", string_symbol},
-    {B_STRING_LIST, "string->list", string_to_list},
-    {0, NULL, NULL},
+    {"str", 0, ANY, string_str},
+    {"string<?", 2, ANY, string_lt},
+    {"string->number", 1, 1, string_to_number},
+    {"buffer", 0, 1, string_buffer},
+    {"buffer-push!", 1, ANY, string_buffer_push},
+    {"buffer->string", 1, 1, string_buffer_string},
+    {"char->integer", 1, 1, string_char_integer},
+    {"integer->char", 1, 1, string_integer_char},
+    {"char-upcase", 1, 1, string_char, .op = UPCASE},
+    {"char-downcase", 1, 1, string_char, .op = DOWNCASE},
+    {"char-whitespace?", 1, 1, string_char, .op = WHITESPACE},
+    {"char-alphabetic?", 1, 1, string_char, .op = ALPHABETIC},
+    {"char-numeric?", 1, 1, string_char, .op = NUMERIC},
+    {"name", 1, 1, string_name},
+    {"symbol", 1, 1, string_symbol},
+    {"string->list", 1, 1, string_to_list},
+    {0},
 };

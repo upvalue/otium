@@ -87,10 +87,10 @@ static inline ot_value oti_unbound_marker(uint32_t cell) {
 
 static inline bool oti_unbound(ot_value v) { return (v & 255) == V_UNBOUND; }
 
-/* Builtin procedures. Each module lists its builtins' names and functions in
- * an oti_builtin_def table; builtins.c combines them. The order here doesn't
- * matter. */
+/* The builtins C refers to by id. Each module lists its builtins in an
+ * oti_builtin_def table; builtins.c numbers the rest. */
 enum {
+  B_NONE,
   B_ADD,
   B_SUB,
   B_MUL,
@@ -100,320 +100,19 @@ enum {
   B_GT,
   B_GE,
   B_NUMEQ,
-  B_REMAINDER,
   B_MODULO,
   B_EQ,
   B_NOT,
   B_CONS,
   B_CAR,
   B_CDR,
-  B_LIST,
   B_NULL,
-  B_NIL,
   B_PAIR,
-  B_INTEGER,
-  B_NUMBER,
-  B_SET_CAR,
-  B_SET_CDR,
-  B_ERROR,
-  B_FFI_HAS_SYMBOL,
-  B_FFI_POINTER,
-  B_FFI_NULL,
-  B_FFI_POINTER_EQ,
-  B_FFI_FREE,
-  B_FFI_VIEW,
-  B_FFI_ALLOC_UTF8,
-  B_FFI_READ_UTF8,
-  B_FFI_COUNT,
-  B_FFI_BYTES,
-  B_FFI_COPY,
-  B_FFI_READ_BYTES,
-  B_FFI_WRITE_BYTES,
-  B_FFI_READ_UTF8_BYTES,
-  B_FFI_OWN,
-  B_FFI_CALLBACK,
-  B_FFI_FREE_CALLBACK,
-  B_FFI_CALLBACK_COUNT,
-  B_FFI_RAW_NULL,
-  B_FFI_RAW_SIZE,
-  B_FFI_RAW_ALIGN,
-  B_FFI_RAW_BIND,
-  B_FFI_RAW_OPEN,
-  B_FFI_LOADER_ERROR,
-  B_FFI_RAW_ALLOC,
-  B_FFI_RAW_REF,
-  B_FFI_RAW_SET,
-  B_FFI_FAIL,
-  B_FFI_ERROR_FIELD,
-  B_FFI_LAYOUT,
-  B_FFI_LAYOUT_DATA,
-  B_ARRAY,
-  B_ARRAY_P,
-  B_LENGTH,
-  B_GET,
-  B_PUT_MUT,
-  B_PUSH,
-  B_POP,
-  B_COPY,
-  B_EQUAL,
-  B_TABLE,
-  B_TABLE_P,
-  B_KEYS,
-  B_VALUES,
   B_APPLY,
-  B_SYMBOL_P,
-  B_KEYWORD_P,
-  B_STRING_P,
-  B_BOOLEAN_P,
-  B_LIST_P,
-  B_PROCEDURE_P,
-  B_FOREIGN_P,
-  B_SYMBOL_STRING,
-  B_STRING_SYMBOL,
-  B_KEYWORD,
-  B_GENSYM,
-  B_STRING_LENGTH,
-  B_STRING_REF,
-  B_SUBSTRING,
-  B_EXP_MACRO,
-  B_EXP_INVOKE,
-  B_EXP_LOCATE,
-  B_EXP_FAIL,
-  B_EXP_QUALIFY,
-  B_EXP_LOCAL,
-  B_STRING_APPEND,
-  B_NUMBER_STRING,
-  B_READ_STRING,
   B_EVAL,
-  B_INT_P,
-  B_FLOAT_P,
-  B_MACRO_P,
-  B_CHAR_P,
-  B_DEFINE_CONDITION,
-  B_CONDITION_IS,
-  B_CLASS_P,
-  B_DISPATCH_TYPE,
-  B_CLASS_SUBTYPE,
-  B_GENERIC_P,
-  B_GENERIC_METHODS,
-  B_GENERIC_DEFINE,
-  B_GENERIC_METHOD,
-  B_REMOVE_METHOD,
-  B_TYPE_NAME,
-  B_CLASS_DEFINE,
-  B_MAKE,
-  B_INSTANCE_P,
-  B_SLOT_SET,
-  B_CLASS_PROPERTIES,
-  B_CLASS_MOUNT,
-  B_CLASS_UPDATE,
-  B_MAKE_RECORD_TYPE,
-  B_RECORD_NEW,
-  B_RECORD_P,
-  B_RECORD_TYPE_P,
-  B_RECORD_TYPE,
-  B_RECORD_REF,
-  B_RECORD_SET,
-  B_RECORD_GET_AT,
-  B_RECORD_SET_AT,
-  B_DEFINE_ACCESSOR,
-  B_QUOTIENT,
-  B_ABS,
-  B_MIN,
-  B_MAX,
-  B_FLOOR,
-  B_CEILING,
-  B_ROUND,
-  B_TRUNCATE,
-  B_SQRT,
-  B_EXP,
-  B_LOG,
-  B_SIN,
-  B_COS,
-  B_TAN,
-  B_ASIN,
-  B_ACOS,
-  B_ATAN,
-  B_EXPT,
-  B_EXACT,
-  B_INEXACT,
-  B_EXACT_P,
-  B_INEXACT_P,
-  B_NAN_P,
-  B_INFINITE_P,
-  B_FINITE_P,
-  B_BIT_AND,
-  B_BIT_IOR,
-  B_BIT_XOR,
-  B_BIT_NOT,
-  B_BIT_SHIFT,
-  B_STR,
-  B_STRING_LT,
-  B_STRING_NUMBER,
-  B_BUFFER,
-  B_BUFFER_PUSH,
-  B_BUFFER_STRING,
-  B_CHAR_INTEGER,
-  B_INTEGER_CHAR,
-  B_CHAR_UP,
-  B_CHAR_DOWN,
-  B_CHAR_SPACE,
-  B_CHAR_ALPHA,
-  B_CHAR_NUMERIC,
-  B_NAME,
-  B_SYMBOL,
-  B_STRING_LIST,
-  B_TYPE,
-  B_EOF,
-  B_EOF_P,
-  B_BUFFER_P,
-  B_CURRENT_NS,
-  B_BINDING_DOC,
-  B_SIGNAL,
-  B_BYTES,
-  B_BYTES_P,
-  B_MAKE_BYTES,
-  B_BYTES_LENGTH,
-  B_BYTES_REF,
-  B_BYTES_SET,
-  B_BYTES_COPY,
-  B_BYTES_COPY_MUT,
-  B_BYTES_APPEND,
-  B_UTF8_STRING,
-  B_STRING_UTF8,
-  B_FIND_RESTART,
-  B_COMPUTE_RESTARTS,
-  B_RESTART_NAME,
-  B_RESTART_DESCRIPTION,
-  B_INVOKE_RESTART,
-  B_EXIT,
-  B_CURRENT_JIFFY,
-  B_JIFFIES_SECOND,
-  B_CURRENT_SECOND,
-  B_PORT_P,
-  B_INPUT_P,
-  B_OUTPUT_P,
-  B_INPUT_OPEN,
-  B_OUTPUT_OPEN,
-  B_OPEN_INPUT_STRING,
-  B_OPEN_OUTPUT_STRING,
-  B_GET_OUTPUT_STRING,
-  B_OPEN_INPUT_BYTES,
-  B_OPEN_OUTPUT_BYTES,
-  B_GET_OUTPUT_BYTES,
-  B_CLOSE_PORT,
-  B_READ_U8,
-  B_PEEK_U8,
-  B_READ_CHAR,
-  B_PEEK_CHAR,
-  B_PORT_POSITION,
-  B_PORT_FILL,
-  B_PORT_BYTE,
-  B_PORT_SCAN,
-  B_PORT_DATUM,
-  B_PORT_TAKE,
-  B_PORT_WRITE,
-  B_FLUSH_PORT,
-  B_DISPLAY_TO,
-  B_WRITE_TO,
-  B_DISPLAY_LINE_TO,
-  B_MAKE_INPUT_PORT,
-  B_MAKE_OUTPUT_PORT,
-  B_OPEN_PORTS,
-  B_STDIN,
-  B_STDOUT,
-  B_STDERR,
-  B_OPEN_INPUT_FILE,
-  B_OPEN_OUTPUT_FILE,
-  B_FILE_EXISTS,
-  B_DELETE_FILE,
-  B_RENAME_FILE,
-  B_FILE_INFO,
-  B_LIST_DIRECTORY,
-  B_MAKE_DIRECTORY,
-  B_FILE_LINK,
-  B_CURRENT_DIRECTORY,
-  B_PROCESS_ARGUMENTS,
-  B_SCRIPT_NAME,
-  B_PROCESS_GETENV,
-  B_PROCESS_SETENV,
-  B_MEMORY_ALLOCATED,
-  B_MEMORY_COLLECTIONS,
-  B_MEMORY_HEAP_STAT,
-  B_READER_TOKENS,
-  B_DEV_OPEN,
-  B_DEV_CLOSE,
-  B_DEV_POLL,
-  B_DEV_FDS,
-  B_DEV_NEXT,
-  B_DEV_CLIENT,
-  B_DEV_SEND,
-  B_DEV_PID,
-  B_DEV_UID,
-  B_DEV_PRIVATE_DIRECTORY,
-  B_DEV_REALPATH,
-  B_DEV_NAMESPACE_NAMES,
-  B_DEV_NAMESPACE_BINDINGS,
-  B_DEV_PREPARE_IN,
-  B_DEV_SET_PARAM_DEFAULT,
-  B_NATIVE_INSTALL,
-  B_BYTECODE_INSTALL,
-  B_NATIVE_CELL,
-  B_NATIVE_CELL_BUILTIN,
-  B_NATIVE_CELL_NAME,
-  B_NATIVE_NAMESPACE,
-  B_NATIVE_P,
-  B_SOURCE_OFFSET,
-  B_COMPILE_ERROR,
-  B_NATIVE_CELL_DEFINE,
-  B_NATIVE_CORE_CELL,
-  B_CORE_LOCKED,
-  B_NATIVE_BUILTIN,
-  B_READ_FORMS,
-  B_SET_NAMESPACE,
-  B_SYMBOL_SERIAL,
-  B_EVALUATE,
-  B_NATIVE_CELL_BOUND,
-  B_SPAWN,
-  B_SELF,
-  B_YIELD,
-  B_SLEEP,
-  B_THREAD_JOIN,
-  B_THREAD_STATUS,
-  B_THREAD_RESULT,
-  B_THREAD_NAME,
-  B_THREADS,
-  B_THREAD_DAEMON,
-  B_THREAD_KILL,
-  B_MAKE_WAITQ,
-  B_PARK,
-  B_WAKE_ONE,
-  B_WAKE_ALL,
-  B_ATOMIC,
-  B_THREAD_DATA,
-  B_THREAD_EXIT_HOOK,
-  B_THREAD_DEADLINE,
-  B_SCHEDULER_CLOCK,
-  B_THREAD_INTERRUPT,
-  B_WAIT_FDS,
-  B_THREAD_WATCHDOG,
-  B_THREAD_IDLE_MS,
-  B_THREAD_WAITING,
-  /* Calls the compiler makes. */
-  B_QQ_APPEND,
-  B_MAKE_PARAM,
-  B_BIND_PARAM,
-  B_UNBIND_PARAMS,
-  B_BIND_HANDLERS,
-  B_UNBIND_HANDLERS,
-  /* These have no name, so they aren't globals. */
+  /* This has no name, so it isn't a global. */
   B_EVAL_IN_NAMESPACE,
-  B_TABLE_SCAN,
-  B_TEXT_CHUNK,
-  B_DEV_CATALOG,
-  B_DEV_BINDING_VALUE,
-  B_DEV_SCAN_SOURCE,
-  B_COUNT
+  B_NAMED
 };
 
 /* Register VM opcodes. Register r of a frame is stack[base + r]; register 0
@@ -640,22 +339,57 @@ typedef struct {
   uint32_t length;
 } oti_global_info;
 
-_Static_assert(B_COUNT < UINT16_MAX, "builtin ids fit oti_global_info.builtin");
+/* A builtin's definition, and the function's first argument, so builtins that
+ * differ in a detail can share one. */
+typedef struct oti_builtin_def oti_builtin_def;
 
-/* A builtin reads its arguments from rt->stack[first, first + count). It
- * returns 0 after recording an error. */
-typedef ot_value (*oti_builtin_fn)(ot_state* rt, size_t first, size_t count);
+/* A builtin reads its arguments from rt->stack[first, first + count), and
+ * count has been checked against its definition. It returns 0 after recording
+ * an error. */
+typedef ot_value (*oti_builtin_fn)(ot_state* rt, const oti_builtin_def* self, size_t first,
+                                   size_t count);
 
-/* Each builtin's function by id. It is the same for every state, so it is
- * filled once, by the first oti_builtins. */
-extern oti_builtin_fn oti_builtin_run[B_COUNT];
+/* max for a builtin that takes any number of arguments. */
+#define ANY 255
 
-/* name is NULL for compiler-only helpers. A table ends with a NULL run. */
-typedef struct {
-  unsigned id;
+/* Definitions leave out the fields they don't need. */
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+
+struct oti_builtin_def {
+  /* As it is bound: otium.ffi/view binds view in otium.ffi. NULL for helpers
+   * only compilers use. */
   const char* name;
+  uint8_t min, max;
   oti_builtin_fn run;
-} oti_builtin_def;
+
+  /* What tells builtins sharing a function apart: a number the function
+   * defines, and a function it wraps. */
+  int op;
+
+  union {
+    double (*math)(double);
+    oti_builtin_fn inner;
+    ot_value (*port)(ot_state* rt, const oti_builtin_def* self, size_t first, size_t count,
+                     ot_value live[2]);
+  };
+
+  /* A B_ constant, for the few builtins C refers to. Others are numbered as
+   * the tables are read. */
+  uint16_t id;
+  /* The function checks the count itself. */
+  bool own_arity;
+};
+
+/* Define a builtin's function. Not all of them use every argument. */
+#define OTI_UNUSED __attribute__((unused))
+#define EXPORT_BUILTIN(fn)                                                                         \
+  ot_value fn(OTI_UNUSED ot_state* rt, OTI_UNUSED const oti_builtin_def* self,                     \
+              OTI_UNUSED size_t first, OTI_UNUSED size_t count)
+#define BUILTIN(fn) static EXPORT_BUILTIN(fn)
+
+/* The definitions by id, the same for every state. */
+#define OTI_BUILTIN_LIMIT 512
+extern const oti_builtin_def* oti_builtin_defs[OTI_BUILTIN_LIMIT];
 
 /* A source position in an error report and the function running there, by
  * its owned name or NULL. */
@@ -1135,8 +869,8 @@ char* oti_strndup(ot_state* rt, const char* s, size_t n);
 ot_value oti_error_condition(ot_state* rt);
 /* The condition for a saved error record, which stays as it is. */
 ot_value oti_condition_of(ot_state* rt, const oti_error_record* e);
-ot_value oti_raise(ot_state* rt, size_t first, size_t count);
-ot_value oti_signal(ot_state* rt, size_t first, size_t count);
+EXPORT_BUILTIN(oti_raise);
+EXPORT_BUILTIN(oti_signal);
 void oti_signal_error(ot_state* rt);
 void oti_restore_handlers(ot_state* rt, size_t count, size_t top);
 bool oti_install_handlers(ot_state* rt, size_t first, size_t count);
@@ -1149,7 +883,20 @@ bool oti_interrupt_point(ot_state* rt);
 void oti_drain_wake(ot_state* rt);
 uint64_t oti_symbol_id(ot_value symbol);
 void oti_symbol_set_id(ot_value symbol, uint64_t id);
-ot_value oti_builtin(ot_state* rt, unsigned id, size_t first, size_t count);
+/* Record E0301 for a call of a builtin, and return 0. */
+ot_value oti_builtin_count_error(ot_state* rt, const oti_builtin_def* def, size_t first,
+                                 size_t count);
+
+/* Call the builtin id. */
+static inline ot_value oti_builtin(ot_state* rt, unsigned id, size_t first, size_t count) {
+  const oti_builtin_def* def = oti_builtin_defs[id];
+  if (__builtin_expect(count < def->min || (count > def->max && def->max != ANY), 0))
+    return oti_builtin_count_error(rt, def, first, count);
+  return def->run(rt, def, first, count);
+}
+
+/* Whether an object has the kind in self->op: string?, array? and so on. */
+EXPORT_BUILTIN(oti_kind_p);
 int oti_builtin_index(const char* name);
 bool oti_enter(ot_state* rt, size_t call, size_t argc, bool tail);
 bool oti_leave(ot_state* rt, ot_value result);
@@ -1357,9 +1104,8 @@ const char* oti_dev_realpath(const char* path);
 void oti_port_repr(FILE* out, ot_value port);
 void oti_foreign_repr(FILE* out, ot_value v);
 ot_value oti_thread_name(ot_value thread);
-const char* oti_builtin_name(unsigned id);
 ot_value oti_read_source(ot_state* rt, const char* source, size_t length);
-ot_value oti_tokens(ot_state* rt, size_t first, size_t count);
+EXPORT_BUILTIN(oti_tokens);
 void oti_ports_destroy(ot_state* rt);
 ot_value oti_file_error(ot_state* rt, const char* op, ot_value path, int error);
 ot_value oti_ffi_error(ot_state* rt, const char* operation, const char* reason,
@@ -1761,13 +1507,10 @@ bool oti_procedure(ot_value v);
 
 /* The table, string and bytevector cases of the generic collection builtins,
  * which collections.c hands on with the same arguments. */
-ot_value oti_table_get_builtin(ot_state* rt, size_t first, size_t count);
-ot_value oti_table_length_builtin(ot_state* rt, size_t first, size_t count);
-ot_value oti_table_put_builtin(ot_state* rt, size_t first, size_t count);
-ot_value oti_table_push_builtin(ot_state* rt, size_t first, size_t count);
-ot_value oti_table_pop_builtin(ot_state* rt, size_t first, size_t count);
-ot_value oti_table_copy_builtin(ot_state* rt, size_t first, size_t count);
-ot_value oti_string_length_builtin(ot_state* rt, size_t first, size_t count);
-ot_value oti_bytes_copy_builtin(ot_state* rt, size_t first, size_t count);
+EXPORT_BUILTIN(oti_table_get_builtin);
+EXPORT_BUILTIN(oti_table_put_builtin);
+EXPORT_BUILTIN(oti_table_copy_builtin);
+EXPORT_BUILTIN(oti_string_length_builtin);
+EXPORT_BUILTIN(oti_bytes_copy_builtin);
 
 #endif

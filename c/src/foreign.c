@@ -1,4 +1,12 @@
 #include "internal.h"
+
+/* An FFI builtin's name in errors: open-library for %open, and others
+ * without their % mark. */
+static const char* foreign_operation(const oti_builtin_def* self) {
+  const char* name = strchr(self->name, '/') + 1;
+  return !strcmp(name, "%open") ? "open-library" : name + (*name == '%');
+}
+
 #ifdef OTIUM_FFI
 #include "foreign_types.h"
 #include <dlfcn.h>
@@ -380,7 +388,7 @@ static void memory_scalar(unsigned type, void* address, oti_foreign_slot* value,
 
 static ot_value layout_copy(ot_state* rt, ot_value value, unsigned depth, size_t* budget);
 
-static ot_value bind_function(ot_state* rt, size_t first) {
+BUILTIN(bind_function) {
   ot_value* args = rt->stack + first;
   if (!oti_kind(args[0], K_FOREIGN_LIBRARY)) return ffi_failure(rt, "type", "expected library");
   const char* name = c_string(rt, args[1]);
@@ -594,14 +602,9 @@ static void callback_entry(ffi_cif* cif, void* result, void** arguments, void* c
   oti_roots_pop(&rt->heap, &roots);
 }
 
-static ot_value foreign_callback_count(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (count) return ffi_failure(rt, "arity", "wrong number of callback arguments");
-  return ot_int((intptr_t)rt->foreign->callback_count);
-}
+BUILTIN(foreign_callback_count) { return ot_int((intptr_t)rt->foreign->callback_count); }
 
-static ot_value foreign_free_callback(ot_state* rt, size_t first, size_t count) {
-  if (count != 1) return ffi_failure(rt, "arity", "wrong number of callback arguments");
+BUILTIN(foreign_free_callback) {
   oti_foreign_state* state = rt->foreign;
   argument_context(rt, 0, "callback-pointer");
   if (!oti_kind(rt->stack[first], K_POINTER)) return ffi_failure(rt, "type", "expected callback");
@@ -619,8 +622,7 @@ static ot_value foreign_free_callback(ot_state* rt, size_t first, size_t count) 
   return OT_FALSE;
 }
 
-static ot_value foreign_callback(ot_state* rt, size_t first, size_t count) {
-  if (count != 3) return ffi_failure(rt, "arity", "wrong number of callback arguments");
+BUILTIN(foreign_callback) {
   oti_foreign_state* state = rt->foreign;
   argument_context(rt, 2, NULL);
   if (!oti_procedure(rt->stack[first + 2]))
@@ -959,14 +961,9 @@ static ot_value layout_copy(ot_state* rt, ot_value value, unsigned depth, size_t
   return result;
 }
 
-static bool foreign_arity(ot_state* rt, size_t count, size_t wanted) {
-  if (count != wanted) return oti_ffi_errorf(rt, "arity", "wrong number of arguments");
-  return true;
-}
-
 /* ffi/%layout, and ffi/%layout-data when data is set. */
-static ot_value foreign_layout(ot_state* rt, size_t first, size_t count, bool data) {
-  if (count != 1) return ffi_failure(rt, "arity", "layout operation needs one argument");
+BUILTIN(foreign_layout) {
+  bool data = self->op;
   ot_value input = rt->stack[first];
   if (data) {
     if (!oti_kind(input, K_FOREIGN_LAYOUT)) return OT_FALSE;
@@ -992,15 +989,13 @@ static ot_value foreign_layout(ot_state* rt, size_t first, size_t count, bool da
   return result;
 }
 
-static ot_value foreign_fail(ot_state* rt, size_t first, size_t count) {
-  if (count != 3) return ffi_failure(rt, "arity", "fail requires operation, reason and message");
+BUILTIN(foreign_fail) {
   const char *op = c_string(rt, rt->stack[first]), *reason = c_string(rt, rt->stack[first + 1]),
              *message = c_string(rt, rt->stack[first + 2]);
   return op && reason && message ? oti_ffi_error(rt, op, reason, message) : 0;
 }
 
-static ot_value foreign_error_field(ot_state* rt, size_t first, size_t count) {
-  if (count != 2) return ffi_failure(rt, "arity", "error-field needs two arguments");
+BUILTIN(foreign_error_field) {
   const char* field = c_string(rt, rt->stack[first + 1]);
   if (!field) return 0;
   if (!oti_kind(rt->stack[first], K_TABLE)) return OT_FALSE;
@@ -1009,25 +1004,13 @@ static ot_value foreign_error_field(ot_state* rt, size_t first, size_t count) {
   return key ? oti_table_get(rt, rt->stack[first], key, OT_FALSE) : 0;
 }
 
-static ot_value foreign_raw_null(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!foreign_arity(rt, count, 0)) return 0;
-  return rt->constants[rt->foreign->null_constant];
-}
+BUILTIN(foreign_raw_null) { return rt->constants[rt->foreign->null_constant]; }
 
-static ot_value foreign_loader_error(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!foreign_arity(rt, count, 0)) return 0;
+BUILTIN(foreign_loader_error) {
   return oti_text(rt, K_STRING, rt->foreign->loader_error, strlen(rt->foreign->loader_error));
 }
 
-static ot_value foreign_raw_bind(ot_state* rt, size_t first, size_t count) {
-  if (!foreign_arity(rt, count, 5)) return 0;
-  return bind_function(rt, first);
-}
-
-static ot_value foreign_raw_open(ot_state* rt, size_t first, size_t count) {
-  if (!foreign_arity(rt, count, 1)) return 0;
+BUILTIN(foreign_raw_open) {
   const char* name = c_string(rt, rt->stack[first]);
   if (!name) return 0;
   void* handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
@@ -1059,8 +1042,7 @@ static ot_value foreign_raw_open(ot_state* rt, size_t first, size_t count) {
   return result;
 }
 
-static ot_value foreign_raw_alloc(ot_state* rt, size_t first, size_t count) {
-  if (!foreign_arity(rt, count, 2)) return 0;
+BUILTIN(foreign_raw_alloc) {
   size_t size, alignment;
   if (!nonnegative(rt, rt->stack[first], &size) ||
       !nonnegative(rt, rt->stack[first + 1], &alignment))
@@ -1071,8 +1053,8 @@ static ot_value foreign_raw_alloc(ot_state* rt, size_t first, size_t count) {
 }
 
 /* ffi/%sizeof, and ffi/%alignof when align is set. */
-static ot_value foreign_raw_sizeof(ot_state* rt, size_t first, size_t count, bool align) {
-  if (!foreign_arity(rt, count, 1)) return 0;
+BUILTIN(foreign_raw_sizeof) {
+  bool align = self->op;
   int type = oti_foreign_scalar_code(rt, rt->stack[first], false);
   if (type < 0) return 0;
   return ot_int(
@@ -1080,8 +1062,8 @@ static ot_value foreign_raw_sizeof(ot_state* rt, size_t first, size_t count, boo
 }
 
 /* ffi/%ref, and ffi/%set! when set is set. The offset is in bytes. */
-static ot_value foreign_raw_ref(ot_state* rt, size_t first, size_t count, bool set) {
-  if (!foreign_arity(rt, count, set ? 4 : 3)) return 0;
+BUILTIN(foreign_raw_ref) {
+  bool set = self->op;
   oti_pointer p;
   size_t offset;
   argument_context(rt, 1, NULL);
@@ -1102,8 +1084,7 @@ static ot_value foreign_raw_ref(ot_state* rt, size_t first, size_t count, bool s
   return set ? OT_FALSE : from_foreign(rt, s, slot);
 }
 
-static ot_value foreign_copy(ot_state* rt, size_t first, size_t count) {
-  if (!foreign_arity(rt, count, 3)) return 0;
+BUILTIN(foreign_copy) {
   oti_pointer dest, src;
   size_t bytes;
   argument_context(rt, 0, "pointer");
@@ -1120,8 +1101,7 @@ static ot_value foreign_copy(ot_state* rt, size_t first, size_t count) {
   return OT_FALSE;
 }
 
-static ot_value foreign_write_bytes(ot_state* rt, size_t first, size_t count) {
-  if (count < 2 || count > 4) return ffi_failure(rt, "arity", "wrong number of arguments");
+BUILTIN(foreign_write_bytes) {
   oti_pointer dest;
   argument_context(rt, 0, "pointer");
   if (!pointer(rt, rt->stack[first], &dest)) return 0;
@@ -1142,8 +1122,8 @@ static ot_value foreign_write_bytes(ot_state* rt, size_t first, size_t count) {
 }
 
 /* ffi/read-bytes, and ffi/read-utf8-bytes when text is set. */
-static ot_value foreign_read_bytes(ot_state* rt, size_t first, size_t count, bool text) {
-  if (!foreign_arity(rt, count, 2)) return 0;
+BUILTIN(foreign_read_bytes) {
+  bool text = self->op;
   oti_pointer src;
   size_t bytes;
   argument_context(rt, 0, "pointer");
@@ -1168,8 +1148,7 @@ bool oti_foreign_owned(ot_value value) {
   return p.owner && !p.view;
 }
 
-static ot_value foreign_own(ot_state* rt, size_t first, size_t count) {
-  if (count != 2) return ffi_failure(rt, "arity", "own requires pointer and release procedure");
+BUILTIN(foreign_own) {
   oti_pointer p;
   argument_context(rt, 0, "pointer");
   if (!pointer(rt, rt->stack[first], &p)) return 0;
@@ -1238,32 +1217,19 @@ static ot_value release_pointer(ot_state* rt, ot_value value) {
   return result ? OT_FALSE : 0;
 }
 
-static ot_value foreign_allocation_count(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!foreign_arity(rt, count, 0)) return 0;
-  return ot_int((intptr_t)rt->foreign->allocations);
-}
+BUILTIN(foreign_allocation_count) { return ot_int((intptr_t)rt->foreign->allocations); }
 
-static ot_value foreign_allocation_bytes(ot_state* rt, size_t first, size_t count) {
-  (void)first;
-  if (!foreign_arity(rt, count, 0)) return 0;
-  return ot_int((intptr_t)rt->foreign->bytes);
-}
+BUILTIN(foreign_allocation_bytes) { return ot_int((intptr_t)rt->foreign->bytes); }
 
-static ot_value foreign_pointer_p(ot_state* rt, size_t first, size_t count) {
-  if (!foreign_arity(rt, count, 1)) return 0;
-  return oti_kind(rt->stack[first], K_POINTER) ? OT_TRUE : OT_FALSE;
-}
+BUILTIN(foreign_pointer_p) { return oti_kind(rt->stack[first], K_POINTER) ? OT_TRUE : OT_FALSE; }
 
-static ot_value foreign_null_p(ot_state* rt, size_t first, size_t count) {
-  if (!foreign_arity(rt, count, 1)) return 0;
+BUILTIN(foreign_null_p) {
   ot_value value = rt->stack[first];
   if (!oti_kind(value, K_POINTER)) return OT_FALSE;
   return !pointer_obj(value)->pointer.address ? OT_TRUE : OT_FALSE;
 }
 
-static ot_value foreign_has_symbol(ot_state* rt, size_t first, size_t count) {
-  if (!foreign_arity(rt, count, 2)) return 0;
+BUILTIN(foreign_has_symbol) {
   argument_context(rt, 0, NULL);
   if (!oti_kind(rt->stack[first], K_FOREIGN_LIBRARY))
     return ffi_failure(rt, "type", "expected library");
@@ -1276,8 +1242,7 @@ static ot_value foreign_has_symbol(ot_state* rt, size_t first, size_t count) {
   return !dlerror() && target ? OT_TRUE : OT_FALSE;
 }
 
-static ot_value foreign_alloc_utf8(ot_state* rt, size_t first, size_t count) {
-  if (!foreign_arity(rt, count, 1)) return 0;
+BUILTIN(foreign_alloc_utf8) {
   argument_context(rt, 0, "utf8");
   const char* s = c_string(rt, rt->stack[first]);
   if (!s) return 0;
@@ -1286,14 +1251,12 @@ static ot_value foreign_alloc_utf8(ot_state* rt, size_t first, size_t count) {
   return allocate_memory(rt, n + 1, s);
 }
 
-static ot_value foreign_free(ot_state* rt, size_t first, size_t count) {
-  if (!foreign_arity(rt, count, 1)) return 0;
+BUILTIN(foreign_free) {
   argument_context(rt, 0, "pointer");
   return release_pointer(rt, rt->stack[first]);
 }
 
-static ot_value foreign_pointer_eq(ot_state* rt, size_t first, size_t count) {
-  if (!foreign_arity(rt, count, 2)) return 0;
+BUILTIN(foreign_pointer_eq) {
   ot_value a = rt->stack[first], b = rt->stack[first + 1];
   argument_context(rt, 0, "pointer");
   if (!oti_kind(a, K_POINTER)) return ffi_failure(rt, "type", "expected pointer");
@@ -1302,8 +1265,7 @@ static ot_value foreign_pointer_eq(ot_state* rt, size_t first, size_t count) {
   return pointer_obj(a)->pointer.address == pointer_obj(b)->pointer.address ? OT_TRUE : OT_FALSE;
 }
 
-static ot_value foreign_view(ot_state* rt, size_t first, size_t count) {
-  if (!foreign_arity(rt, count, 3)) return 0;
+BUILTIN(foreign_view) {
   oti_pointer p;
   size_t offset, bytes;
   argument_context(rt, 0, "pointer");
@@ -1321,8 +1283,7 @@ static ot_value foreign_view(ot_state* rt, size_t first, size_t count) {
   return pointer_object(rt, p);
 }
 
-static ot_value foreign_read_utf8(ot_state* rt, size_t first, size_t count) {
-  if (!foreign_arity(rt, count, 2)) return 0;
+BUILTIN(foreign_read_utf8) {
   oti_pointer p;
   size_t limit;
   argument_context(rt, 0, "pointer");
@@ -1405,51 +1366,21 @@ ot_value oti_foreign_call(ot_state* rt, size_t callable, size_t first, size_t co
   return 0;
 }
 
-static ot_value foreign_bytes_read(ot_state* rt, size_t first, size_t count) {
-  return foreign_read_bytes(rt, first, count, false);
-}
-
-static ot_value foreign_utf8_bytes_read(ot_state* rt, size_t first, size_t count) {
-  return foreign_read_bytes(rt, first, count, true);
-}
-
-static ot_value foreign_raw_size(ot_state* rt, size_t first, size_t count) {
-  return foreign_raw_sizeof(rt, first, count, false);
-}
-
-static ot_value foreign_raw_align(ot_state* rt, size_t first, size_t count) {
-  return foreign_raw_sizeof(rt, first, count, true);
-}
-
-static ot_value foreign_raw_get(ot_state* rt, size_t first, size_t count) {
-  return foreign_raw_ref(rt, first, count, false);
-}
-
-static ot_value foreign_raw_set(ot_state* rt, size_t first, size_t count) {
-  return foreign_raw_ref(rt, first, count, true);
-}
-
-static ot_value foreign_layout_type(ot_state* rt, size_t first, size_t count) {
-  return foreign_layout(rt, first, count, false);
-}
-
-static ot_value foreign_layout_data(ot_state* rt, size_t first, size_t count) {
-  return foreign_layout(rt, first, count, true);
-}
-
-/* Run an FFI builtin, turning an FFI error into an ffi-error condition
+/* Runs an FFI builtin, turning an FFI error into an ffi-error condition
  * named after op and annotated with the argument context the builtin left. */
-static ot_value foreign_run(ot_state* rt, const char* op, oti_builtin_fn run, size_t first,
-                            size_t count) {
+BUILTIN(foreign_run) {
+  const char* op = foreign_operation(self);
   oti_foreign_error context = {SIZE_MAX, NULL};
   oti_foreign_error* previous = rt->foreign->error_context;
   rt->foreign->error_context = &context;
-  ot_value result = run(rt, first, count);
+  ot_value result = count < self->min || count > self->max
+                        ? ffi_failure(rt, "arity", "wrong number of arguments")
+                        : self->inner(rt, self, first, count);
   rt->foreign->error_context = previous;
   bool annotate = !result && new_ffi_error(rt);
   result = foreign_result(rt, result, op);
   if (annotate && rt->raised) {
-    if (run == foreign_raw_bind && count >= 2)
+    if (self->inner == bind_function && count >= 2)
       library_context(rt, rt->stack[first], rt->stack[first + 1]);
     if (context.argument != SIZE_MAX)
       condition_field(rt, ":argument", ot_int((intptr_t)context.argument));
@@ -1501,165 +1432,49 @@ ot_value oti_foreign_call(ot_state* rt, size_t callable, size_t first, size_t co
   return foreign_unavailable(rt, "call");
 }
 
-#define foreign_run(rt, op, run, first, count)                                                     \
-  ((void)(first), (void)(count), foreign_unavailable(rt, op))
+BUILTIN(foreign_run) { return foreign_unavailable(rt, foreign_operation(self)); }
 #endif
 
-static ot_value ffi_has_symbol_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "has-symbol?", foreign_has_symbol, first, count);
-}
+#ifdef OTIUM_FFI
+#define FFI(name, min, max, fn, op)                                                                \
+  {"otium.ffi/" name, min, max, foreign_run, op, .inner = fn, .own_arity = true}
+#else
+#define FFI(name, min, max, fn, op) {"otium.ffi/" name, min, max, foreign_run, .own_arity = true}
+#endif
 
-static ot_value ffi_pointer_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "pointer?", foreign_pointer_p, first, count);
-}
-
-static ot_value ffi_null_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "null-pointer?", foreign_null_p, first, count);
-}
-
-static ot_value ffi_pointer_eq_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "pointer=?", foreign_pointer_eq, first, count);
-}
-
-static ot_value ffi_free_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "free!", foreign_free, first, count);
-}
-
-static ot_value ffi_view_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "view", foreign_view, first, count);
-}
-
-static ot_value ffi_alloc_utf8_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "alloc-utf8", foreign_alloc_utf8, first, count);
-}
-
-static ot_value ffi_read_utf8_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "read-utf8", foreign_read_utf8, first, count);
-}
-
-static ot_value ffi_count_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "allocation-count", foreign_allocation_count, first, count);
-}
-
-static ot_value ffi_bytes_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "allocation-bytes", foreign_allocation_bytes, first, count);
-}
-
-static ot_value ffi_copy_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "copy!", foreign_copy, first, count);
-}
-
-static ot_value ffi_read_bytes_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "read-bytes", foreign_bytes_read, first, count);
-}
-
-static ot_value ffi_write_bytes_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "write-bytes!", foreign_write_bytes, first, count);
-}
-
-static ot_value ffi_read_utf8_bytes_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "read-utf8-bytes", foreign_utf8_bytes_read, first, count);
-}
-
-static ot_value ffi_own_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "own", foreign_own, first, count);
-}
-
-static ot_value ffi_callback_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "callback", foreign_callback, first, count);
-}
-
-static ot_value ffi_free_callback_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "free-callback!", foreign_free_callback, first, count);
-}
-
-static ot_value ffi_callback_count_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "callback-count", foreign_callback_count, first, count);
-}
-
-static ot_value ffi_raw_null_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "%null", foreign_raw_null, first, count);
-}
-
-static ot_value ffi_raw_size_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "sizeof", foreign_raw_size, first, count);
-}
-
-static ot_value ffi_raw_align_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "alignof", foreign_raw_align, first, count);
-}
-
-static ot_value ffi_raw_bind_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "bind", foreign_raw_bind, first, count);
-}
-
-static ot_value ffi_raw_open_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "open-library", foreign_raw_open, first, count);
-}
-
-static ot_value ffi_loader_error_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "loader-error", foreign_loader_error, first, count);
-}
-
-static ot_value ffi_raw_alloc_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "alloc", foreign_raw_alloc, first, count);
-}
-
-static ot_value ffi_raw_ref_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "ref", foreign_raw_get, first, count);
-}
-
-static ot_value ffi_raw_set_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "set!", foreign_raw_set, first, count);
-}
-
-static ot_value ffi_fail_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "foreign", foreign_fail, first, count);
-}
-
-static ot_value ffi_error_field_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "error-field", foreign_error_field, first, count);
-}
-
-static ot_value ffi_layout_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "layout", foreign_layout_type, first, count);
-}
-
-static ot_value ffi_layout_data_builtin(ot_state* rt, size_t first, size_t count) {
-  return foreign_run(rt, "layout", foreign_layout_data, first, count);
-}
-
+/* clang-format off */
 const oti_builtin_def oti_foreign_builtins[] = {
-    {B_FFI_HAS_SYMBOL, "otium.ffi/has-symbol?", ffi_has_symbol_builtin},
-    {B_FFI_POINTER, "otium.ffi/pointer?", ffi_pointer_builtin},
-    {B_FFI_NULL, "otium.ffi/null-pointer?", ffi_null_builtin},
-    {B_FFI_POINTER_EQ, "otium.ffi/pointer=?", ffi_pointer_eq_builtin},
-    {B_FFI_FREE, "otium.ffi/free!", ffi_free_builtin},
-    {B_FFI_VIEW, "otium.ffi/view", ffi_view_builtin},
-    {B_FFI_ALLOC_UTF8, "otium.ffi/alloc-utf8", ffi_alloc_utf8_builtin},
-    {B_FFI_READ_UTF8, "otium.ffi/read-utf8", ffi_read_utf8_builtin},
-    {B_FFI_COUNT, "otium.ffi/allocation-count", ffi_count_builtin},
-    {B_FFI_BYTES, "otium.ffi/allocation-bytes", ffi_bytes_builtin},
-    {B_FFI_COPY, "otium.ffi/copy!", ffi_copy_builtin},
-    {B_FFI_READ_BYTES, "otium.ffi/read-bytes", ffi_read_bytes_builtin},
-    {B_FFI_WRITE_BYTES, "otium.ffi/write-bytes!", ffi_write_bytes_builtin},
-    {B_FFI_READ_UTF8_BYTES, "otium.ffi/read-utf8-bytes", ffi_read_utf8_bytes_builtin},
-    {B_FFI_OWN, "otium.ffi/own", ffi_own_builtin},
-    {B_FFI_CALLBACK, "otium.ffi/%callback", ffi_callback_builtin},
-    {B_FFI_FREE_CALLBACK, "otium.ffi/free-callback!", ffi_free_callback_builtin},
-    {B_FFI_CALLBACK_COUNT, "otium.ffi/callback-count", ffi_callback_count_builtin},
-    {B_FFI_RAW_NULL, "otium.ffi/%null", ffi_raw_null_builtin},
-    {B_FFI_RAW_SIZE, "otium.ffi/%sizeof", ffi_raw_size_builtin},
-    {B_FFI_RAW_ALIGN, "otium.ffi/%alignof", ffi_raw_align_builtin},
-    {B_FFI_RAW_BIND, "otium.ffi/%bind", ffi_raw_bind_builtin},
-    {B_FFI_RAW_OPEN, "otium.ffi/%open", ffi_raw_open_builtin},
-    {B_FFI_LOADER_ERROR, "otium.ffi/%loader-error", ffi_loader_error_builtin},
-    {B_FFI_RAW_ALLOC, "otium.ffi/%alloc", ffi_raw_alloc_builtin},
-    {B_FFI_RAW_REF, "otium.ffi/%ref", ffi_raw_ref_builtin},
-    {B_FFI_RAW_SET, "otium.ffi/%set!", ffi_raw_set_builtin},
-    {B_FFI_FAIL, "otium.ffi/%fail", ffi_fail_builtin},
-    {B_FFI_ERROR_FIELD, "otium.ffi/%error-field", ffi_error_field_builtin},
-    {B_FFI_LAYOUT, "otium.ffi/%layout", ffi_layout_builtin},
-    {B_FFI_LAYOUT_DATA, "otium.ffi/%layout-data", ffi_layout_data_builtin},
-    {0, NULL, NULL},
+    FFI("has-symbol?", 2, 2, foreign_has_symbol, 0),
+    FFI("pointer?", 1, 1, foreign_pointer_p, 0),
+    FFI("null-pointer?", 1, 1, foreign_null_p, 0),
+    FFI("pointer=?", 2, 2, foreign_pointer_eq, 0),
+    FFI("free!", 1, 1, foreign_free, 0),
+    FFI("view", 3, 3, foreign_view, 0),
+    FFI("alloc-utf8", 1, 1, foreign_alloc_utf8, 0),
+    FFI("read-utf8", 2, 2, foreign_read_utf8, 0),
+    FFI("allocation-count", 0, 0, foreign_allocation_count, 0),
+    FFI("allocation-bytes", 0, 0, foreign_allocation_bytes, 0),
+    FFI("copy!", 3, 3, foreign_copy, 0),
+    FFI("read-bytes", 2, 2, foreign_read_bytes, false),
+    FFI("read-utf8-bytes", 2, 2, foreign_read_bytes, true),
+    FFI("write-bytes!", 2, 4, foreign_write_bytes, 0),
+    FFI("own", 2, 2, foreign_own, 0),
+    FFI("%callback", 3, 3, foreign_callback, 0),
+    FFI("free-callback!", 1, 1, foreign_free_callback, 0),
+    FFI("callback-count", 0, 0, foreign_callback_count, 0),
+    FFI("%null", 0, 0, foreign_raw_null, 0),
+    FFI("%sizeof", 1, 1, foreign_raw_sizeof, false),
+    FFI("%alignof", 1, 1, foreign_raw_sizeof, true),
+    FFI("%bind", 5, 5, bind_function, 0),
+    FFI("%open", 1, 1, foreign_raw_open, 0),
+    FFI("%loader-error", 0, 0, foreign_loader_error, 0),
+    FFI("%alloc", 2, 2, foreign_raw_alloc, 0),
+    FFI("%ref", 3, 3, foreign_raw_ref, false),
+    FFI("%set!", 4, 4, foreign_raw_ref, true),
+    FFI("%fail", 3, 3, foreign_fail, 0),
+    FFI("%error-field", 2, 2, foreign_error_field, 0),
+    FFI("%layout", 1, 1, foreign_layout, false),
+    FFI("%layout-data", 1, 1, foreign_layout, true),
+    {0},
 };
+/* clang-format on */

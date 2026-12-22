@@ -25,17 +25,16 @@ static volatile sig_atomic_t interrupt_requested;
 /* The runtime the handlers interrupt, once it exists. */
 static ot_state* volatile interrupt_runtime;
 
+#ifndef __EMSCRIPTEN__
 static void request(void) {
   if (interrupt_runtime) ot_request_interrupt(interrupt_runtime, 1);
   else interrupt_requested = 1;
 }
 
-#ifndef __EMSCRIPTEN__
 static void interrupt_handler(int signal_number) {
   (void)signal_number;
   request();
 }
-#endif
 
 /* Native code runs on small stacks with no room for a signal frame, so the
  * handlers here run on a stack of their own. */
@@ -48,6 +47,7 @@ static bool signal_stack(void) {
   done = true;
   return true;
 }
+#endif
 
 #define SOURCE_LIMIT (16u * 1024u * 1024u)
 

@@ -47,7 +47,13 @@ static inline bool value_int_mul(ot_value a, ot_value b, ot_value* out) {
   return true;
 }
 
-static inline bool value_is_ptr(ot_value v) { return v != 0 && (v & 7) == 0; }
+/* A pointer to a pair has this in its low three bits, and to anything else
+ * zero, so telling a pair takes no load. */
+#define OTI_PAIR_TAG 4
+
+static inline bool value_is_ptr(ot_value v) { return v != 0 && (v & 3) == 0; }
+
+static inline bool value_is_pair(ot_value v) { return (v & 7) == OTI_PAIR_TAG; }
 
 typedef struct oti_roots oti_roots;
 
@@ -238,6 +244,18 @@ struct oti_large {
 /* Closures keep their code, a word the collector skips, ahead of their
  * captured values. internal.h checks that K_CLOSURE has this number. */
 #define OTI_CODE_PREFIX_KIND 3
+/* Objects of this kind are pointed to with OTI_PAIR_TAG. */
+#define OTI_PAIR_KIND 1
+
+/* Where an object is: its pointer without the tag. */
+static inline oti_object_header* object_header(ot_value object) {
+  return (oti_object_header*)(object & ~(ot_value)7);
+}
+
+/* The pointer to an object of kind at p. */
+static inline ot_value object_pointer(void* p, uint32_t kind) {
+  return (ot_value)p | (kind == OTI_PAIR_KIND ? OTI_PAIR_TAG : 0);
+}
 
 /* The header of a new object smaller than OTI_LARGE_MIN. */
 static inline oti_object_header object_new_header(uint32_t kind, uint32_t fields, size_t size) {
@@ -245,10 +263,10 @@ static inline oti_object_header object_new_header(uint32_t kind, uint32_t fields
       OTI_HEADER | (kind & 255) << OTI_KIND_SHIFT | (uint32_t)(size / 8) << OTI_SIZE_SHIFT, fields};
 }
 
-static inline uint32_t object_info(ot_value object) { return ((oti_object_header*)object)->info; }
+static inline uint32_t object_info(ot_value object) { return object_header(object)->info; }
 
 static inline const oti_large* object_large(ot_value object) {
-  return (const oti_large*)object - 1;
+  return (const oti_large*)object_header(object) - 1;
 }
 
 /* The object's bytes, header included, and how many traced fields it has. */
@@ -261,7 +279,7 @@ static inline size_t object_size(ot_value object) {
 static inline uint32_t object_field_count(ot_value object) {
   if (__builtin_expect(object_info(object) & OTI_IS_LARGE, 0))
     return (uint32_t)object_large(object)->fields;
-  return ((oti_object_header*)object)->fields & OTI_COUNT_MASK;
+  return object_header(object)->fields & OTI_COUNT_MASK;
 }
 
 static inline uint32_t object_kind(ot_value object) {
@@ -269,7 +287,7 @@ static inline uint32_t object_kind(ot_value object) {
 }
 
 static inline ot_value* object_fields(ot_value object) {
-  oti_object_header* o = (oti_object_header*)object;
+  oti_object_header* o = object_header(object);
   return (ot_value*)(o + 1) + (object_kind(object) == OTI_CODE_PREFIX_KIND);
 }
 
@@ -278,7 +296,7 @@ static inline void* object_bytes(ot_value object) {
 }
 
 static inline uint32_t object_hash_bits(ot_value object) {
-  return ((oti_object_header*)object)->fields >> OTI_HASH_SHIFT;
+  return object_header(object)->fields >> OTI_HASH_SHIFT;
 }
 
 /* Objects get an identity the first time it's asked for, taken from their
@@ -288,7 +306,7 @@ static inline uint32_t object_identity(ot_value object) {
   if (!identity) {
     identity = (uint32_t)(object >> 3) & OTI_HASH_MASK;
     if (!identity) identity = 1;
-    ((oti_object_header*)object)->fields |= identity << OTI_HASH_SHIFT;
+    object_header(object)->fields |= identity << OTI_HASH_SHIFT;
   }
   return identity;
 }
@@ -298,15 +316,13 @@ static inline uint32_t object_identity(ot_value object) {
 static inline uint32_t object_text_hash(ot_value object) { return object_hash_bits(object); }
 
 static inline void object_set_text_hash(ot_value object, uint32_t hash) {
-  ((oti_object_header*)object)->fields |= (hash & OTI_HASH_MASK) << OTI_HASH_SHIFT;
+  object_header(object)->fields |= (hash & OTI_HASH_MASK) << OTI_HASH_SHIFT;
 }
 
 static inline bool object_frozen(ot_value object) {
   return (object_info(object) & OTI_FROZEN) != 0;
 }
 
-static inline void object_freeze(ot_value object) {
-  ((oti_object_header*)object)->info |= OTI_FROZEN;
-}
+static inline void object_freeze(ot_value object) { object_header(object)->info |= OTI_FROZEN; }
 
 #endif

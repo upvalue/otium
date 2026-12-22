@@ -85,9 +85,12 @@
 
 (def offset-kind 1)
 
-(def offset-car 8)
+;; A pair's pointer is its address plus this, OTI_PAIR_TAG in c/src/heap.h.
+(def pair-tag 4)
 
-(def offset-cdr 16)
+(def offset-car 4)
+
+(def offset-cdr 12)
 
 (def offset-bytes-length 8)
 
@@ -402,17 +405,22 @@
 
 (def (allocate-inline fc kind fields bytes offset)
   (let ((size (+ header-bytes (* 8 fields) bytes))
+        (tag (if (= kind kind-pair)
+                 pair-tag
+                 0))
         (p (vreg! fc))
         (top (raw! fc))
         (slow (label! fc))
         (join (label! fc)))
     (emit! fc [:op2 :add 0 top [:alloc] [:imm size]])
     (emit! fc [:cmpj :gt top [:state sf-heap-end] slow])
-    (emit! fc [:mov p [:alloc]])
+    (if (= tag 0)
+        (emit! fc [:mov p [:alloc]])
+        (emit! fc [:op2 :add 0 p [:alloc] [:imm tag]]))
     (emit! fc [:mov [:alloc] top])
     ;; oti_object_header in c/src/heap.h: a set bit, the kind from bit 8, the
     ;; size in 8-byte units from bit 16 and the field count from bit 32.
-    (emit! fc [:mov [:mem p 0] [:imm (+ 1 (* kind 256) (* size 8192) (* fields 4294967296))]])
+    (emit! fc [:mov [:mem p (- tag)] [:imm (+ 1 (* kind 256) (* size 8192) (* fields 4294967296))]])
     (emit! fc [:label join])
     (cold! fc [:label slow])
     (cold-ccall! fc h-alloc [[:imm kind] [:imm fields] [:imm bytes]] p offset)
@@ -614,7 +622,9 @@
     (emit! fc [:cmpj :ne k [:imm kind] otherwise])))
 
 (def (pair-check fc x slow)
-  (kind-check fc x kind-pair slow))
+  (let ((t (raw! fc)))
+    (emit! fc [:op2 :and 0 t x [:imm 7]])
+    (emit! fc [:cmpj :ne t [:imm pair-tag] slow])))
 
 (def (both-fixnums fc a b slow)
   (cond
@@ -1300,7 +1310,7 @@
     (pair-check fc x slow)
     ;; A frozen pair, a table's key, has bit 6 of its header set.
     (let ((k (raw! fc)))
-      (emit! fc [:load8 k [:mem x 0]])
+      (emit! fc [:load8 k [:mem x (- pair-tag)]])
       (emit! fc [:op2u :and :zero k [:imm 64]])
       (emit! fc [:jcond :nonzero slow]))
     (emit! fc

@@ -75,8 +75,6 @@ static inline unsigned char* heap_block_at(oti_chunk* c, size_t i) {
   return (unsigned char*)c + (i << OTI_BLOCK_BITS);
 }
 
-static inline oti_object_header* heap_header(ot_value v) { return (oti_object_header*)v; }
-
 static inline ot_value heap_large_object(oti_large* l) { return (ot_value)(l + 1); }
 
 /* --- Memory ------------------------------------------------------------------ */
@@ -364,7 +362,7 @@ static bool heap_pop(oti_heap* h, ot_value* v) {
 /* Mark the object v, the lines it covers and its block, and queue it to have
  * its fields traced. Small objects mark only their first line. */
 static void heap_mark(oti_heap* h, ot_value v) {
-  oti_object_header* o = heap_header(v);
+  oti_object_header* o = object_header(v);
   uint8_t epoch = (uint8_t)h->epoch;
   o->info = (o->info & ~(OTI_MARK_MASK | OTI_RECLAIM)) | h->epoch << OTI_MARK_SHIFT;
   size_t size = object_size(v);
@@ -383,7 +381,7 @@ static void heap_mark(oti_heap* h, ot_value v) {
   if (object_field_count(v)) heap_push(h, v);
 }
 
-static inline ot_value heap_forwarded(ot_value v) { return *(ot_value*)v; }
+static inline ot_value heap_forwarded(ot_value v) { return *(ot_value*)object_header(v); }
 
 /* Bump space for evacuated objects, in free blocks. Running out ends
  * evacuation for this collection; what is left is marked in place. */
@@ -404,7 +402,7 @@ static unsigned char* heap_evacuation_space(oti_heap* h, size_t size) {
 
 /* Copy v out of its block and leave its new address behind. */
 static ot_value heap_evacuate(oti_heap* h, ot_value v) {
-  oti_object_header* o = heap_header(v);
+  oti_object_header* o = object_header(v);
   size_t size = object_size(v);
   unsigned char* p = heap_evacuation_space(h, size);
   if (!p) return 0;
@@ -413,8 +411,8 @@ static ot_value heap_evacuate(oti_heap* h, ot_value v) {
   if (size <= 64)
     for (size_t i = 0; i < size; i += 8) __builtin_memcpy(p + i, (unsigned char*)o + i, 8);
   else memcpy(p, o, size);
-  ot_value copy = (ot_value)p;
-  *(ot_value*)v = copy;
+  ot_value copy = object_pointer(p, object_kind(v));
+  *(ot_value*)o = copy;
   h->copied_bytes += size;
   return copy;
 }
@@ -676,7 +674,8 @@ static bool heap_verify_visit(oti_verify* v, ot_value value) {
   if (!(info & OTI_HEADER)) problem = "a forwarded object";
   else if (!heap_marked(v->heap, info)) problem = "an unmarked object";
   else if (size % 8 || !object_kind(value) ||
-           (size_t)((unsigned char*)object_bytes(value) - (unsigned char*)value) > size)
+           (size_t)((unsigned char*)object_bytes(value) - (unsigned char*)object_header(value)) >
+               size)
     problem = "a bad header";
   else if (size < OTI_LARGE_MIN) {
     uint8_t state = heap_block_info((void*)value)->state;
@@ -797,7 +796,7 @@ ot_value oti_heap_survivor(oti_heap* h, ot_value v) {
   return heap_marked(h, info) ? v : 0;
 }
 
-void oti_heap_pin(ot_value v) { heap_header(v)->info |= OTI_PINNED; }
+void oti_heap_pin(ot_value v) { object_header(v)->info |= OTI_PINNED; }
 
 bool oti_heap_contains(const oti_heap* h, ot_value v) {
   for (const oti_chunk* c = h->chunks; c; c = c->next)
@@ -893,9 +892,10 @@ ot_value oti_heap_alloc(oti_heap* h, uint32_t kind, uint32_t fields, size_t byte
     o->info |= OTI_IS_LARGE;
     ((oti_large*)o - 1)->fields = fields;
   }
-  ot_value* slots = object_fields((ot_value)o);
+  ot_value object = object_pointer(o, kind);
+  ot_value* slots = object_fields(object);
   for (uint32_t i = 0; i < fields; i++) slots[i] = OT_NIL;
   memset((unsigned char*)o + base, 0, size - base);
   oti_heap_fill(h);
-  return (ot_value)o;
+  return object;
 }

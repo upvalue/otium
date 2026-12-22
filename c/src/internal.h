@@ -81,6 +81,7 @@ _Static_assert(K_CLOSURE == 3 && K_BYTEVECTOR == 12, "kinds lower.ot numbers");
 enum { V_UNBOUND = 18, TAG_CHAR = 22, TAG_BUILTIN = 26 };
 
 _Static_assert(K_CLOSURE == OTI_CODE_PREFIX_KIND, "closures skip their code word");
+_Static_assert(K_PAIR == OTI_PAIR_KIND, "pairs have a tag of their own");
 
 /* An unbound global cell holds V_UNBOUND with its cell number above the tag,
  * so code that finds it there can name the global. */
@@ -836,7 +837,7 @@ static inline ot_value oti_alloc(ot_state* rt, uint32_t kind, uint32_t fields, s
       h->used += size;
       *o = object_new_header(kind, fields, size);
       if (size > base) memset((unsigned char*)o + base, 0, size - base);
-      return (ot_value)o;
+      return object_pointer(o, kind);
     }
   }
   return oti_alloc_slow(rt, kind, fields, bytes);
@@ -1100,7 +1101,8 @@ bool oti_foreign_owned(ot_value value);
 ot_value oti_foreign_call(ot_state* rt, size_t callable, size_t first, size_t count);
 
 static inline bool oti_kind(ot_value v, unsigned kind) {
-  return value_is_ptr(v) && object_kind(v) == kind;
+  if (kind == K_PAIR) return value_is_pair(v);
+  return v != 0 && (v & 7) == 0 && object_kind(v) == kind;
 }
 
 static inline bool oti_truth(ot_value v) { return v != OT_NIL && v != OT_FALSE; }
@@ -1372,7 +1374,9 @@ typedef struct {
 
 OTI_FIELDS_ONLY(oti_record_type_obj, 1);
 
-static inline oti_pair_obj* oti_as_pair(ot_value v) { return OTI_CAST(oti_pair_obj, K_PAIR, v); }
+static inline oti_pair_obj* oti_as_pair(ot_value v) {
+  return (oti_pair_obj*)((unsigned char*)OTI_CAST(void, K_PAIR, v) - OTI_PAIR_TAG);
+}
 
 /* Pairs that start lists read for the expander carry the list's source offset
  * as trailing bytes, so expanded code keeps its position. */

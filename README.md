@@ -60,6 +60,6 @@ I wrote at Recurse Center in late 2025. That code is now archived but remains
 on commit `d8ab8cddd50575f3b061e3e30381a8942d1cde9f` for reference. Its site is
 up at [otium.sh/legacy](https://otium.sh/legacy).
 
-## Credits
+## License
 
-See LICENSE.txt for details.
+See COPYING.md for license and dependency licenses.

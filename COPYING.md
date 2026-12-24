@@ -28,3 +28,5 @@ THE SOFTWARE.
 
 Otium also has dependencies on:
 
+- sljit, BSD 2-clause license
+- SDL3 and SDL3_ttf, zlib

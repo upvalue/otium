@@ -47,6 +47,25 @@
 (check 'arity (reason (fn () (bool-call))))
 (check 'arity (reason (fn () (bool-call #t #f))))
 
+;; Variadic arguments. Twelve of them overflow the registers on every ABI.
+(check 0.0 ((ffi/bind lib "sum_varargs" '(utf8 :varargs) 'double #f) ""))
+(check -4.5 ((ffi/bind lib "sum_varargs" '(utf8 :varargs int i64 double utf8) 'double #t) "ilds" -20 10 0.5 "hello"))
+(check 78.0
+       (apply (ffi/bind lib
+                        "sum_varargs"
+                        '(utf8 :varargs int double int double int double int double int double int double)
+                        'double
+                        #f)
+              "idididididid"
+              (range 1 13)))
+(check 'arity (reason (fn () ((ffi/bind lib "sum_varargs" '(utf8 :varargs int) 'double #f) "i"))))
+(for-each (fn (types) (check 'signature (reason (fn () (ffi/bind lib "sum_varargs" types 'double #f)))))
+          '((:varargs int)
+            (utf8 :varargs float)
+            (utf8 :varargs u8)
+            (utf8 :varargs bool)
+            (utf8 :varargs int :varargs int)))
+
 (def byte-call (ffi/bind lib "echo_u8" '(u8) 'u8 #t))
 
 (check 255 (byte-call 255))

@@ -409,11 +409,17 @@ BUILTIN(bind_function) {
   if (!name) return 0;
   if (args[4] != OT_TRUE && args[4] != OT_FALSE)
     return ffi_failure(rt, "type", "expected collection safety boolean");
+  size_t fixed = NOT_VARIADIC;
+  if (count > 5 && args[5] != OT_FALSE) {
+    if (!ot_is_int(args[5]) || ot_to_int(args[5]) < 0)
+      return ffi_failure(rt, "type", "expected variadic argument position");
+    fixed = (size_t)ot_to_int(args[5]);
+  }
   oti_library* library = library_obj(args[0])->library;
   dlerror();
   void* target = dlsym(library->handle, name);
   if (dlerror() || !target) return ffi_failure(rt, "symbol", "symbol not found");
-  oti_signature* s = oti_foreign_signature(rt, &rt->foreign->signatures, args[2], args[3]);
+  oti_signature* s = oti_foreign_signature(rt, &rt->foreign->signatures, args[2], args[3], fixed);
   if (!s) return 0;
   oti_foreign_binding* b = malloc(sizeof(*b));
   if (!b) return ffi_failure(rt, "allocation", "out of host memory");
@@ -617,8 +623,8 @@ BUILTIN(foreign_callback) {
   argument_context(rt, 2, NULL);
   if (!oti_procedure(rt->stack[first + 2]))
     return ffi_failure(rt, "type", "expected callback procedure");
-  oti_signature* sig =
-      oti_foreign_signature(rt, &state->signatures, rt->stack[first], rt->stack[first + 1]);
+  oti_signature* sig = oti_foreign_signature(rt, &state->signatures, rt->stack[first],
+                                             rt->stack[first + 1], NOT_VARIADIC);
   if (!sig) return 0;
   if (sig->result >= 22) return ffi_failure(rt, "signature", "invalid callback result");
   for (size_t i = 0; i < sig->count; i++)
@@ -1392,7 +1398,7 @@ const oti_builtin_def oti_foreign_builtins[] = {
     FFI("%null", 0, 0, foreign_raw_null, 0),
     FFI("%sizeof", 1, 1, foreign_raw_sizeof, false),
     FFI("%alignof", 1, 1, foreign_raw_sizeof, true),
-    FFI("%bind", 5, 5, bind_function, 0),
+    FFI("%bind", 5, 6, bind_function, 0),
     FFI("%open", 1, 1, foreign_raw_open, 0),
     FFI("%loader-error", 0, 0, foreign_loader_error, 0),
     FFI("%alloc", 2, 2, foreign_raw_alloc, 0),

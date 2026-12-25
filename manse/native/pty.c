@@ -2,8 +2,8 @@
 //
 // Starting a child on a PTY needs setsid and TIOCSCTTY between fork and exec,
 // where only async-signal-safe calls are allowed; macOS's posix_spawn has no
-// file action for a controlling terminal. ioctl is variadic, which the FFI
-// cannot call yet. Everything else about PTYs lives in manse/pty.ot.
+// file action for a controlling terminal. Everything else about PTYs lives in
+// manse/pty.ot.
 
 // NSIG, cfmakeraw, ECHOKE and ECHOCTL are BSD names glibc hides in strict C.
 #ifndef _DEFAULT_SOURCE

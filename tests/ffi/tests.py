@@ -18,7 +18,7 @@ def math(t):
 
 @test('ffi')
 def fixture(t):
-    ffi(t, 'tests/ffi/common.ot', stdout='ffi: 222 checks passed\n')
+    ffi(t, 'tests/ffi/common.ot', stdout='ffi: 231 checks passed\n')
 
 
 @test('ffi callbacks')

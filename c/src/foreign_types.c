@@ -369,9 +369,13 @@ static bool call_type(ot_state* rt, oti_signature* s, ot_value v, unsigned* id, 
 }
 
 oti_signature* oti_foreign_signature(ot_state* rt, oti_signature** cache, ot_value arguments,
-                                     ot_value result) {
-  oti_signature wanted = {0};
+                                     ot_value result, size_t fixed) {
+  oti_signature wanted = {.fixed = fixed};
   if (!oti_foreign_list_length(rt, arguments, MAX_ARGUMENTS, &wanted.count)) return 0;
+  if (fixed != NOT_VARIADIC && fixed > wanted.count) {
+    oti_ffi_errorf(rt, "signature", "invalid variadic argument position");
+    return NULL;
+  }
   bool valid = call_type(rt, &wanted, result, &wanted.result, &wanted.result_type);
   ot_value list = arguments;
   for (size_t i = 0; valid && i < wanted.count; i++, list = oti_cdr(list)) {
@@ -384,7 +388,7 @@ oti_signature* oti_foreign_signature(ot_state* rt, oti_signature** cache, ot_val
   }
   oti_signature* s;
   for (s = *cache; s; s = s->next) {
-    if (s->count != wanted.count || s->result != wanted.result ||
+    if (s->count != wanted.count || s->fixed != wanted.fixed || s->result != wanted.result ||
         memcmp(s->arguments, wanted.arguments, s->count * sizeof(unsigned)) ||
         !same_abi_type(s->result_type, wanted.result_type))
       continue;
@@ -408,8 +412,14 @@ oti_signature* oti_foreign_signature(ot_state* rt, oti_signature** cache, ot_val
       return NULL;
     }
     *s = wanted;
-    if (ffi_prep_cif(&s->cif, FFI_DEFAULT_ABI, (unsigned)s->count, s->result_type,
-                     s->argument_types) != FFI_OK) {
+    /* Some ABIs, such as arm64 macOS, pass variadic arguments differently. */
+    ffi_status status =
+        s->fixed == NOT_VARIADIC
+            ? ffi_prep_cif(&s->cif, FFI_DEFAULT_ABI, (unsigned)s->count, s->result_type,
+                           s->argument_types)
+            : ffi_prep_cif_var(&s->cif, FFI_DEFAULT_ABI, (unsigned)s->fixed, (unsigned)s->count,
+                               s->result_type, s->argument_types);
+    if (status != FFI_OK) {
       oti_foreign_free_abi_nodes(s->nodes);
       free(s);
       oti_ffi_errorf(rt, "signature", "unsupported ABI");

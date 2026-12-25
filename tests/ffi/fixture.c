@@ -1,4 +1,5 @@
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -34,6 +35,21 @@ const char* echo_utf8(const char* text) { return text; }
 const char* bad_utf8(void) { return "\xc0\xaf"; }
 
 const char* empty_utf8(void) { return ""; }
+
+/* Each letter of types names an argument: i int, l int64_t, d double, s string. */
+double sum_varargs(const char* types, ...) {
+  va_list args;
+  va_start(args, types);
+  double sum = 0;
+  for (; *types; types++) {
+    if (*types == 'i') sum += va_arg(args, int);
+    else if (*types == 'l') sum += (double)va_arg(args, int64_t);
+    else if (*types == 'd') sum += va_arg(args, double);
+    else sum += (double)strlen(va_arg(args, const char*));
+  }
+  va_end(args);
+  return sum;
+}
 
 static int count;
 

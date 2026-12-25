@@ -220,12 +220,30 @@
       ((< (car d) KIND_STRUCT) (car d))
       (else d))))
 
+;; C widens these when it passes them through `...`, so no variadic function
+;; reads one.
+(def- %promoted
+  '((bool . int) (i8 . int) (u8 . int) (i16 . int) (u16 . int) (short . int) (ushort . int) (float . double)))
+
+(def- (%check-varargs arguments fixed)
+  (when (= fixed 0) (%fail "bind" "signature" "expected a fixed argument before :varargs" 2))
+  (for ((t :in arguments) (i := 0 (+ i 1)))
+    (when (>= i fixed)
+      (let ((promoted (assq t %promoted)))
+        (when promoted
+          (%fail "bind" "signature" (str "C passes a variadic " t " as " (cdr promoted) "; declare it as that") 2))))))
+
 (def (bind library name arguments result collect-safe?)
+  "Return a procedure calling the C function name in library. arguments lists its types. For a variadic function, put :varargs where the prototype has `...`, then the types this binding passes there: '(pointer int :varargs long). collect-safe? is #t for calls that may block or run long."
   (unless (or (eq? collect-safe? #t) (eq? collect-safe? #f))
     (%fail "bind" "type" "expected collection safety boolean" 4 'bool))
-  (if (list? arguments)
-      (%bind library name (map (fn (t) (%call-type t #f)) arguments) (%call-type result #t) collect-safe?)
-      (%fail "bind" "signature" "expected argument type list" 2)))
+  (unless (list? arguments) (%fail "bind" "signature" "expected argument type list" 2))
+  (let ((fixed (or (find-index (fn (t) (eq? t :varargs)) arguments) #f))
+        (types (if fixed
+                   (append (take fixed arguments) (drop (+ fixed 1) arguments))
+                   arguments)))
+    (when fixed (%check-varargs types fixed))
+    (%bind library name (map (fn (t) (%call-type t #f)) types) (%call-type result #t) collect-safe? fixed)))
 
 (def- (%callback-type t result?)
   (let ((k (car (%describe t "callback"))))

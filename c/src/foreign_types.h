@@ -17,6 +17,7 @@ typedef struct {
 } oti_scalar;
 
 #define MAX_ARGUMENTS 64
+#define NOT_VARIADIC SIZE_MAX
 
 enum { AGGREGATE = 23, UNION_TYPE = 24, ARRAY_TYPE = 25 };
 typedef struct oti_abi_node oti_abi_node;
@@ -30,6 +31,8 @@ typedef struct oti_signature oti_signature;
 struct oti_signature {
   oti_signature* next;
   size_t count;
+  /* How many arguments the prototype names before its `...`, or NOT_VARIADIC. */
+  size_t fixed;
   unsigned arguments[MAX_ARGUMENTS], result;
   ffi_cif cif;
   ffi_type *argument_types[MAX_ARGUMENTS], *result_type;
@@ -42,7 +45,7 @@ int oti_foreign_scalar_code(ot_state* rt, ot_value value, bool memory);
 bool oti_foreign_list_length(ot_state* rt, ot_value list, size_t limit, size_t* count);
 void oti_foreign_free_abi_nodes(oti_abi_node* node);
 oti_signature* oti_foreign_signature(ot_state* rt, oti_signature** cache, ot_value arguments,
-                                     ot_value result);
+                                     ot_value result, size_t fixed);
 
 static inline ot_value list_item(ot_value list, size_t index) {
   while (index--) list = oti_cdr(list);

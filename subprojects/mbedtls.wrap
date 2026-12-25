@@ -1,0 +1,6 @@
+[wrap-file]
+directory = mbedtls-4.1.2
+source_url = https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-4.1.2/mbedtls-4.1.2.tar.bz2
+source_filename = mbedtls-4.1.2.tar.bz2
+source_hash = 392215e5e4846df04e2f4c4516079303bd73edde837d8f3e68fb4d4d7ddf0126
+patch_directory = mbedtls

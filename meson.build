@@ -163,6 +163,23 @@ if ui
     input: 'native/ui/ui-test-config.ot.in')
 endif
 
+# Connections, with TLS from an installed Mbed TLS or else the pinned subproject.
+# 4.1 is a long-term release; update the pin for its security fixes.
+net = get_option('net')
+mbedtls = [dependency('mbedtls', version: ['>= 4.1', '< 5'], required: false),
+  dependency('mbedx509', version: ['>= 4.1', '< 5'], required: false),
+  dependency('mbedcrypto', required: false)]
+if not (mbedtls[0].found() and mbedtls[1].found() and mbedtls[2].found())
+  mbedtls_project = subproject('mbedtls', required: net,
+    default_options: ['warning_level=0', 'werror=false', 'c_std=c99'])
+  mbedtls = mbedtls_project.found() ? [mbedtls_project.get_variable('mbedtls_dep')] : []
+endif
+if net.allowed() and mbedtls.length() > 0
+  net_library = shared_library('otium-net', 'native/net/net.c',
+    dependencies: mbedtls + [dependency('threads')], gnu_symbol_visibility: 'hidden',
+    override_options: native_options)
+endif
+
 # manse, the development environment built on Otium.
 subdir('manse/native')
 

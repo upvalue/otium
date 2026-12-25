@@ -7,5 +7,7 @@ option('vm_switch', type: 'boolean', value: false,
 option('ui', type: 'feature', value: 'auto', description: 'SDL3, SDL3_ttf and Yoga UI bridge')
 option('webgpu', type: 'feature', value: 'auto',
   description: 'WebGPU UI backend through a prebuilt wgpu-native, on Linux x86-64 and macOS arm64')
+option('net', type: 'feature', value: 'auto',
+  description: 'Connections and TLS, through an installed Mbed TLS or a downloaded one')
 option('native', type: 'feature', value: 'auto',
   description: 'Native code compiler, for x86-64 and arm64 on Linux and macOS')

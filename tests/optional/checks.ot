@@ -149,7 +149,7 @@
 (check 20 (expanded-once))
 (check 12 (expanded-once 2))
 
-(check "array parameter compatibility" 3 ((fn [x &optional (y 2)] (+ x y)) 1))
+(check "array before an optional parameter" 3 ((fn (array &optional (y 2)) (+ array y)) 1))
 (check "arity code"
        "E0301"
        (try

@@ -77,7 +77,8 @@
 
 ;; Parameter lists.
 (check "ampersand rest" '(2 3) ((fn (a & rest) rest) 1 2 3))
-(check "array spelling" '(1 (2)) ((fn [a & rest] (list a rest)) 1 2))
+(check "array as a first parameter" '(1 2) ((fn (array start) (list array start)) 1 2))
+(check "array as the only parameter" 1 ((fn (array) array) 1))
 (check "dotted rest" '(2 3) ((fn (a . rest) rest) 1 2 3))
 (check "rest symbol" '(1 2) ((fn args args) 1 2))
 (check "duplicate parameter" #t (fails? '(fn (x x) x)))

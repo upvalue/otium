@@ -152,14 +152,11 @@
 
 ;; --- parameter lists ---------------------------------------------------------
 
-;; Accepts (a b), (a . rest), rest, (a & rest), and the [a b] spelling.
+;; Accepts (a b), (a . rest), rest and (a & rest). [a b] reads as (array a b),
+;; which is a list of three parameters; lint reports it.
 ;; Returns (dotted-parameters . bound-names).
 (def- (exp-params params form)
-  (exp-param-list (if (exp-head-is? params 'array)
-                      (cdr params)
-                      params)
-                  '()
-                  form))
+  (exp-param-list params '() form))
 
 (def- (exp-param! p seen form)
   (if (or (eq? p '&) (eq? p '&optional)) (exp-fail "E0103" "macroexpand: misplaced parameter marker" form))
@@ -371,9 +368,7 @@
 
 (def- (exp-fn form scope)
   (exp-shape! form 2 #f)
-  (let ((params (if (exp-head-is? (car (cdr form)) 'array)
-                    (cdr (car (cdr form)))
-                    (car (cdr form))))
+  (let ((params (car (cdr form)))
         (forms (cdr (cdr form))))
     (if (exp-has-optionals? params)
         (let scan ((ps params)
@@ -525,14 +520,7 @@
 ;; template, made each time the template is evaluated. Quoted data, ns and
 ;; require specs, core form names and the words core forms use as markers
 ;; stay bare.
-(def- exp-sq-bare
-  '(else
-     catch
-     &
-     &optional
-     _
-     array
-     table))
+(def- exp-sq-bare '(else catch & &optional _ array table))
 
 (def- (exp-syntax-quote x)
   (let ((autos (exp-sq-autos x 1 '()))
@@ -755,7 +743,8 @@
             ((eq? head 'defmacro) (exp-defmacro form))
             ((eq? head 'defparam)
              (exp-shape! form 3 4)
-             (let ((name (exp-top-name! (exp-name! (car (cdr form)) form) form))) (exp-value-definition form name (cdr (cdr form)) '())))
+             (let ((name (exp-top-name! (exp-name! (car (cdr form)) form) form)))
+               (exp-value-definition form name (cdr (cdr form)) '())))
             ((or (eq? head 'ns) (eq? head 'require)) (exp-module-form form))
             ((exp-memq head expander-declarations) (exp-expr (exp-declaration form head) '()))
             (else (exp-expr form '()))))

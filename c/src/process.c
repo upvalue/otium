@@ -56,6 +56,22 @@ BUILTIN(process_setenv) {
 
 BUILTIN(process_script_name) { return rt->process_values[1]; }
 
+/* (on-interrupt! 'app.main/interrupted): have ^C call the global with that
+ * name on the main thread instead of ending the program, or nil to end it. */
+BUILTIN(process_on_interrupt) {
+  ot_value name = rt->stack[first];
+  uint32_t global = UINT32_MAX;
+  if (name != OT_NIL) {
+    if (!oti_kind(name, K_SYMBOL)) return oti_fail_type(rt, self->name, "a symbol or nil", name);
+    size_t length;
+    const char* text = oti_text_bytes(name, &length);
+    global = oti_lookup_global(rt, text, length);
+    if (global == UINT32_MAX) return oti_fail(rt, "on-interrupt!: no global has that name");
+  }
+  rt->interrupt_handler = global;
+  return OT_NIL;
+}
+
 /* A new list each time, since callers may change theirs. */
 BUILTIN(process_arguments) {
   size_t base = rt->sp;
@@ -112,5 +128,6 @@ const oti_builtin_def oti_process_builtins[] = {
     {"otium.memory/%allocated", 0, 0, memory_allocated},
     {"otium.memory/%collections", 0, 0, memory_collections},
     {"otium.memory/%heap-stat", 1, 1, memory_heap_stat},
+    {"otium.process/on-interrupt!", 1, 1, process_on_interrupt},
     {0},
 };

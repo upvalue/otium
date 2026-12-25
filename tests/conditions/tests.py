@@ -44,3 +44,15 @@ def port_interrupt(t):
     stdout, stderr = process.communicate(timeout=10)
     t.check(':quit\n' in stdout, 'resource cleanup missed interrupt outcome', stdout, stderr)
     t.check(process.returncode != 0, 'interrupted read exited successfully')
+
+
+@test('conditions on-interrupt')
+def on_interrupt(t):
+    process = t.spawn(t.command('tests/conditions/on-interrupt.ot'), text=True)
+    t.check(process.stdout.readline() == 'no such handler\n', 'accepted a missing handler')
+    for expected in ('ready', '1', '2'):
+        line = process.stdout.readline()
+        t.check(line == expected + '\n', 'expected', expected, 'got', line)
+        process.send_signal(signal.SIGINT)
+    stdout, stderr = process.communicate(timeout=10)
+    t.check(stdout == '3\ncleanup\n' and process.returncode == 130, process.returncode, stdout, stderr)

@@ -1,0 +1,31 @@
+;; tests.py sends SIGINT after each line, until the handler returns #t.
+(ns interrupts)
+(require otium.process :as process)
+(require otium.thread :as thread)
+
+(def (say text)
+  (println text)
+  (flush-output-port))
+
+(def count 0)
+
+(def (handle _)
+  nil)
+
+(println (try
+           (process/on-interrupt! 'interrupts/missing)
+           (catch (error? _) "no such handler")))
+
+(process/on-interrupt! 'interrupts/handle)
+
+;; Defined again, the new one is called.
+(def (handle _)
+  (set! count (+ count 1))
+  (say count)
+  (= count 3))
+
+(defer
+  (begin
+    (say "ready")
+    (while #t (thread/sleep 10)))
+  (say "cleanup"))

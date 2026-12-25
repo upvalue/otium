@@ -1,0 +1,91 @@
+;; Run by tests/agent/tests.py.
+(require agent.command :as command)
+(require otium.process :as process)
+(require otium.test :refer (check report))
+(require otium.thread :as thread)
+
+(def (sh script &optional (seconds 10))
+  (let ((out (buffer))
+        (result (command/run "/bin/sh" ["sh" "-c" script] seconds (fn (text) (buffer-push! out text)))))
+    (put! result :out (buffer->string out))))
+
+;; Tables are equal only to themselves, so compare how they print.
+(def (same name result expected)
+  (check name (str expected) (str result)))
+
+(def (is name result expected)
+  (check name expected result))
+
+(def (alive? pid)
+  (= 0 ((sh (str "kill -0 " pid)) :exit)))
+
+(def (seconds-of f)
+  (let ((start (current-jiffy)))
+    (f)
+    (/ (- (current-jiffy) start) (jiffies-per-second) 1.0)))
+
+(same "output, errors and status" (sh "echo out; echo err >&2; exit 3") {:exit 3 :out "out\nerr\n"})
+(same "a signal" (sh "kill -9 $$") {:signal 9 :out ""})
+(same "no input" (sh "cat; echo done") {:exit 0 :out "done\n"})
+(is "no terminal" ((sh "true < /dev/tty") :exit) 1)
+(is "a missing program" ((command/run "/no/such" ["such"] 5 (fn (_) nil)) :exit) 127)
+(is "arguments arrive whole"
+    (let ((out (buffer)))
+      (command/run "/bin/echo" ["echo" "a b" "é\"'"] 5 (fn (text) (buffer-push! out text)))
+      (buffer->string out))
+    "a b é\"'\n")
+(is "a lot of output" (string-length ((sh "head -c 3000000 /dev/zero | tr '\\0' x") :out)) 3000000)
+(is "characters split between reads" ((sh "printf '\\303'; sleep 0.1; printf '\\251'") :out) "é")
+(is "bytes that aren't text" ((sh "printf 'a\\377b\\303'") :out) "a�b�")
+(is "a character cut short"
+    ((sh "printf 'long enough to halve \\360\\237x and on, \\342\\202\\254'") :out)
+    "long enough to halve ��x and on, €")
+
+(same "a timeout keeps the output" (sh "echo begun; sleep 30" 0.3) {:timeout 0.3 :out "begun\n"})
+(is "a timeout asks first" ((sh "trap 'echo bye; exit' TERM; echo hi; while :; do :; done" 0.3) :out) "hi\nbye\n")
+(is "a timeout stops what it started"
+    (let ((result (sh "sleep 30 & echo $!; wait" 0.3))) (alive? (string-trim (result :out))))
+    #f)
+(is "endless output still times out" ((sh "yes" 0.3) :timeout) 0.3)
+
+(def left nil)
+
+(is "something left running doesn't hold it up" (< (seconds-of (fn () (set! left (sh "sleep 30 & echo $!")))) 1) #t)
+(is "and keeps running" (alive? (string-trim (left :out))) #t)
+(sh (str "kill " (string-trim (left :out))))
+
+;; Stopping the thread that waits for a program stops the program.
+(def pid nil)
+
+(def waiter
+  (thread/spawn (fn ()
+                  (command/run "/bin/sh"
+                               ["sh" "-c" "echo $$; sleep 30"]
+                               60
+                               (fn (text) (set! pid (string-trim text)))))))
+
+(while (not pid) (thread/sleep 0.01))
+(thread/kill! waiter :stopped)
+(thread/join waiter)
+(is "stopping the thread stops the program" (alive? pid) #f)
+
+(set! pid nil)
+
+(def stubborn
+  (thread/spawn (fn ()
+                  (command/run "/bin/sh"
+                               ["sh" "-c" "trap '' TERM; echo $$; while :; do sleep 0.1; done"]
+                               60
+                               (fn (text) (set! pid (string-trim text)))))))
+
+(while (not pid) (thread/sleep 0.01))
+(thread/kill! stubborn :stopped)
+(thread/sleep 0.2)
+(thread/kill! stubborn :again)
+(thread/join stubborn)
+(thread/sleep 0.1)
+(is "even when it won't stop and the cleanup is cut short"
+    (not (contains? ((sh (str "ps -o stat= -p " pid)) :out) "S"))
+    #t)
+
+(report "agent command")

@@ -183,6 +183,9 @@ endif
 # manse, the development environment built on Otium.
 subdir('manse/native')
 
+# The agent, which runs commands.
+subdir('agent/native')
+
 # Tests. tests/run lists the tests defined in tests.py files, and each runs as
 # tests/run NAME from the source root; the launcher finds this build through
 # OTIUM_BUILD.
@@ -211,7 +214,7 @@ needed = {'': [otium], 'ffi': ffi_fixtures,
   'c-host': [foreign_control, ffi_extra, extension_demo, otium_amalgamation] + ffi_fixtures}
 if net.allowed() and mbedtls.length() > 0
   features += 'net'
-  needed += {'net': [net_library]}
+  needed += {'net': [net_library, agent_native]}
 endif
 if ui
   # Display tests share the window server and the build's ui-test-artifacts/, so

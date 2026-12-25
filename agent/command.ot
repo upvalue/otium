@@ -1,0 +1,189 @@
+;; agent/command.ot -- run a program and read what it prints.
+;;
+;; Waiting parks only the calling thread. The program gets no input and no
+;; terminal, so one that asks for a password fails instead of hanging.
+
+(ns agent.command)
+
+(require otium.ffi :as ffi)
+(require otium.process :as process)
+(require otium.thread :as thread)
+
+(ffi/defbindings native
+                 %load!
+                 ((private %spawn) "agent_spawn" (utf8 pointer pointer) int #f)
+                 ((private %read) "agent_read" (int pointer size-t) long #f)
+                 ((private %ended) "agent_ended" (int) int #f)
+                 ((private %stop) "agent_stop" (int int) void #f)
+                 ((private %stop-rest) "agent_stop_rest" (int) void #f)
+                 ((private %close) "agent_close" (int) void #f))
+
+(def- (load!)
+  (unless native
+    (let ((build (process/getenv "OTIUM_BUILD")))
+      (unless build (error "agent: OTIUM_BUILD is not set; run through ./otium"))
+      (%load! (list (str build "/agent/native/libagent-native.so")
+                    (str build "/agent/native/libagent-native.dylib"))))))
+
+;; --- Decoding ---------------------------------------------------------------
+
+;; How many bytes a character starting with this one takes.
+(def- (width byte)
+  (cond
+    ((< byte 192) 1)
+    ((< byte 224) 2)
+    ((< byte 240) 3)
+    (else 4)))
+
+;; Where an unfinished character at the end of bytes starts, or their length.
+(def- (whole-end bytes)
+  (let ((size (bytevector-length bytes)))
+    (let loop ((i (- size 1)))
+      (cond
+        ((or (< i 0) (< i (- size 3))) size)
+        ((< 127 (bytevector-u8-ref bytes i) 192) (loop (- i 1)))
+        ((> (+ i (width (bytevector-u8-ref bytes i))) size) i)
+        (else size)))))
+
+(def- (decode bytes start end)
+  (try
+    (utf8->string bytes start end)
+    (catch (error? _)
+      (if (<= (- end start) 4)
+          (decode-short bytes start end)
+          ;; Halve it, between characters, so that only the parts around bad
+          ;; bytes are taken apart.
+          (let ((middle (let loop ((i (quotient (+ start end) 2)))
+                          (if (and (> i (+ start 1)) (< 127 (bytevector-u8-ref bytes i) 192))
+                              (loop (- i 1))
+                              i))))
+            (str (decode bytes start middle) (decode bytes middle end)))))))
+
+(def- (decode-short bytes start end)
+  (if (>= start end)
+      ""
+      (let ((next (min end (+ start (width (bytevector-u8-ref bytes start)))))
+            (text (try
+                    (utf8->string bytes start next)
+                    (catch (error? _) nil))))
+        (if text
+            (str text (decode-short bytes next end))
+            (str "�" (decode-short bytes (+ start 1) end))))))
+
+;; --- Running ----------------------------------------------------------------
+
+;; What one call reads at most.
+(def- SIZE 65536)
+
+;; How long a program has to end by itself when asked, before it is killed.
+(def- GRACE 2)
+
+(defclass Child
+  pid
+  fd
+  memory
+  ;; As agent_ended gives it.
+  (status :init nil)
+  ;; Bytes of a character that hasn't all arrived.
+  (rest :init (bytevector)))
+
+(def- (after seconds)
+  (+ (current-jiffy) (exact (round (* seconds (jiffies-per-second))))))
+
+(def- (past? time)
+  (>= (current-jiffy) time))
+
+(def- (start path arguments)
+  (let ((argv (ffi/alloc 'pointer (+ (length arguments) 1)))
+        (fd (ffi/alloc 'i32 1))
+        (owned []))
+    (defer
+      (begin
+        (for ((text :in arguments) (i :range 0 (length arguments)))
+          (push! owned (ffi/alloc-utf8 text))
+          (ffi/set! argv 'pointer i (last owned)))
+        (ffi/set! argv 'pointer (length arguments) ffi/null)
+        ;; Nothing may stop this thread between starting it and noting its pid.
+        (thread/atomically (let ((pid (%spawn path argv fd)))
+                             (when (< pid 0) (error (str "command: could not start " path ", errno " (- pid))))
+                             (make Child :pid pid :fd (ffi/ref fd 'i32 0) :memory (ffi/alloc 'u8 SIZE)))))
+      (for-each ffi/free! owned)
+      (ffi/free! argv)
+      (ffi/free! fd))))
+
+(def- (ended? child)
+  (unless (child :status) (let ((status (%ended (child :pid)))) (unless (= status -1) (set! (child :status) status))))
+  (child :status))
+
+;; Whether the program ends before that time.
+(def- (ends-by? child time)
+  (let loop ((pause 0.001))
+    (cond
+      ((ended? child) #t)
+      ((past? time) #f)
+      (else (thread/sleep pause) (loop (min 0.05 (* 2 pause)))))))
+
+(def- (stop! child)
+  ;; Killing a thread that is already cleaning up ends the cleanup, so the
+  ;; program is killed however the wait ends.
+  (defer
+    (unless (ended? child)
+      (%stop (child :pid) 0)
+      (ends-by? child (after GRACE)))
+    (unless (ended? child) (%stop (child :pid) 1))
+    (%stop-rest (child :pid)))
+  (ends-by? child (after GRACE)))
+
+;; Pass on what has been printed. Returns :more, :wait or :end.
+(def- (read-some! child emit)
+  (let ((n (%read (child :fd) (child :memory) SIZE)))
+    (cond
+      ((= n -1) :wait)
+      ((<= n 0) :end)
+      (else (let ((bytes (bytevector-append (child :rest) (ffi/read-bytes (child :memory) n)))
+                  (end (whole-end bytes)))
+              (set! (child :rest) (bytevector-copy bytes end))
+              (when (> end 0) (emit (decode bytes 0 end)))
+              :more)))))
+
+;; Read until the program is done or the time is up, and return whether it is
+;; done. What it leaves running may hold on to its output, so when the program
+;; itself has ended only what is there already gets read.
+(def- (follow! child emit deadline)
+  (let loop ()
+    (let ((over? (ended? child)))
+      (if (past? deadline)
+          over?
+          (match (read-some! child emit)
+            (:more (loop))
+            (:end (ends-by? child deadline))
+            (_ (or over?
+                   (begin
+                     (%wait-fds [(child :fd) 1] (%thread-deadline 0.05))
+                     (loop)))))))))
+
+(def (run path arguments seconds emit)
+  "Run the program at path, an absolute path, and wait for it. arguments has its own name first. emit is called with its output and errors as text, as they arrive.
+Returns {:exit status}, {:signal number} when a signal ended it, or {:timeout seconds} when it ran for that long and was stopped along with everything it had started. If this thread is stopped, so is the program. What it leaves in the background keeps running."
+  (load!)
+  (let ((child nil)
+        (finished? #f))
+    (defer
+      (begin
+        (set! child (start path arguments))
+        (set! finished? (follow! child emit (after seconds)))
+        (unless finished?
+          (stop! child)
+          ;; Its last words, though not from anything that got away.
+          (let loop ((left 16)) (when (and (> left 0) (eq? (read-some! child emit) :more)) (loop (- left 1)))))
+        (when (> (bytevector-length (child :rest)) 0) (emit "�"))
+        (cond
+          ((not finished?) {:timeout seconds})
+          ((< (child :status) 0) (error "command: lost track of the program"))
+          ((>= (child :status) 256) {:signal (- (child :status) 256)})
+          (else {:exit (child :status)})))
+      (when child
+        (defer
+          (unless finished? (stop! child))
+          (%close (child :fd))
+          (ffi/free! (child :memory)))))))

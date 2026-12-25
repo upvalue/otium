@@ -1,0 +1,2 @@
+; agent and llm modules are named under this directory's parent, so that is the load path.
+(paths "..")

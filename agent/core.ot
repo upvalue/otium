@@ -1,0 +1,304 @@
+;; agent/core.ot -- an agent: a conversation with a model that can use tools.
+;;
+;; An agent runs on a thread of its own and knows nothing about how it is
+;; shown. An interface tells it things with the functions here and gets back
+;; {:agent agent :event event} messages, which it takes with receive.
+;;
+;;   (def agent (agent/start {:provider (llm/openrouter) :model "..." :tools [shell/tool]}))
+;;   (agent/say! agent "What does this project do?")
+;;   (receive ({:event event} ...))
+;;
+;; Events are tables with a :type:
+;;   :start      work on something that was said begins
+;;   :text       more :text of the model's answer
+;;   :reasoning  more :text of its reasoning, from models that show it
+;;   :retry      asking the model again in :seconds, because of :error
+;;   :approval   may the tool :name run with :arguments? answer! with its :id
+;;   :tool       the tool :name begins to run with :arguments; :id
+;;   :output     more :text from the tool with that :id
+;;   :result     the whole :text the model gets back for the tool with that :id,
+;;               also when it was refused or never ran
+;;   :status     after each reply: :requests so far this turn, :context tokens,
+;;               :cost in dollars since the start or nil, :seconds this turn
+;;   :done       the turn is over. :reason is :finished, :stopped, :limit for
+;;               too many requests, :cut-off for a reply that was too long, or
+;;               :error, with the condition in :error
+;;
+;; A tool is a table with :name, :description, :parameters, a JSON Schema, and
+;; :run, called with the arguments and a function to pass output to as it
+;; comes. It returns the text for the model.
+
+(ns agent.core)
+
+(require llm.chat :as llm)
+(require otium.thread :as thread :refer (receive self send))
+
+(defclass Agent
+  provider
+  ;; What every request has, besides the messages.
+  request
+  tools
+  ;; The conversation. Only added to, so that the model's server can reuse its
+  ;; work on what came before.
+  (messages :init [])
+  (watchers :init [])
+  ;; Whether to ask before running a tool.
+  (ask? :init #t)
+  ;; The most requests in one turn.
+  (limit :init 200)
+  (cost :init nil)
+  (thread :init nil)
+  ;; The thread working on a turn, what it came to, and what is waiting to be said.
+  (worker :init nil)
+  (outcome :init nil)
+  (stopping? :init #f)
+  (waiting :init [])
+  ;; The text of a reply that hasn't all arrived.
+  (partial :init nil))
+
+(def- (tell agent event)
+  (for-each (fn (watcher) (send watcher {:agent agent :event event})) (agent :watchers)))
+
+;; --- Tools ------------------------------------------------------------------
+
+(def- (fits? value type)
+  (cond
+    ((equal? type "string") (string? value))
+    ((equal? type "integer") (int? value))
+    ((equal? type "number") (number? value))
+    ((equal? type "boolean") (or (eq? value #t) (eq? value #f)))
+    ((equal? type "array") (array? value))
+    ((equal? type "object") (table? value))
+    (else #t)))
+
+(def (problem-with arguments parameters)
+  "What is wrong with a tool's arguments, or nil. Checks which there are and their types, but not inside arrays and objects."
+  (let ((known (get parameters "properties" {}))
+        (missing (find (fn (name) (nil? (get arguments name))) (get parameters "required" []))))
+    (if missing
+        (str "\"" missing "\" is missing")
+        (for next ((name value :in arguments))
+          => nil
+          (let ((parameter (get known name)))
+            (cond
+              ((nil? parameter) (str "there is no \"" name "\""))
+              ((not (fits? value (get parameter "type")))
+               (str "\"" name "\" should be of type " (get parameter "type")))
+              (else (next))))))))
+
+(def- (allowed? agent call)
+  (or (not (agent :ask?))
+      (begin
+        (tell agent {:type :approval :id (call :id) :name (call :name) :arguments (call :arguments)})
+        (receive ({:answer answer :id (== (call :id))}
+                  (when (eq? answer :always) (set! (agent :ask?) #f))
+                  (not (eq? answer :no)))))))
+
+;; Run a call and return the text for the model.
+(def- (run-call agent call)
+  (let ((id (call :id))
+        (arguments (call :arguments))
+        (tool (find (fn (tool) (equal? (tool :name) (call :name))) (agent :tools)))
+        (problem (cond
+                   ((not tool) (str "there is no tool called " (call :name)))
+                   ((call :problem) (str "the arguments could not be read: " (call :problem)))
+                   (else (problem-with arguments (tool :parameters))))))
+    (cond
+      (problem (str "Nothing was run: " problem "."))
+      ((not (allowed? agent call)) "Nothing was run: the user said no to this.")
+      (else (tell agent {:type :tool :id id :name (call :name) :arguments arguments})
+            (try
+              ((tool :run) arguments (fn (text) (tell agent {:type :output :id id :text text})))
+              (catch (error? c) (str "The tool failed: " (condition-message c))))))))
+
+(def- (answer-call! agent call text)
+  (push! (agent :messages) (llm/tool-result call text))
+  (tell agent {:type :result :id (call :id) :name (call :name) :text text}))
+
+;; --- Turns ------------------------------------------------------------------
+
+(def- (seconds-since start)
+  (quotient (- (current-jiffy) start) (jiffies-per-second)))
+
+(def- (ask-model agent)
+  (let ((request (copy (agent :request))))
+    (put! request :messages (agent :messages))
+    (unless (empty? (agent :tools))
+      (put! request
+            :tools (map (fn (tool) (llm/tool (tool :name) (tool :description) (tool :parameters))) (agent :tools))))
+    (set! (agent :partial) (buffer))
+    (let ((reply (llm/stream (agent :provider)
+                             request
+                             (fn (event)
+                               (when (eq? (event :type) :text) (buffer-push! (agent :partial) (event :text)))
+                               ;; :tool comes when the whole call is here.
+                               (unless (eq? (event :type) :tool-call) (tell agent event))))))
+      (thread/atomically (set! (agent :partial) nil) (push! (agent :messages) (reply :message)))
+      reply)))
+
+(def- (status-of agent reply requests start)
+  (let ((usage (or (reply :usage) {}))
+        (cost (get usage "cost")))
+    (when (number? cost) (set! (agent :cost) (+ (or (agent :cost) 0) cost)))
+    {:type :status
+     :requests requests
+     :context (+ (get usage "prompt_tokens" 0) (get usage "completion_tokens" 0))
+     :cost (agent :cost)
+     :seconds (seconds-since start)}))
+
+(def (dollars cost)
+  "A cost as text, to a hundredth of a cent."
+  (let ((units (number->string (exact (round (* cost 10000)))))
+        (padded (str (string-repeat "0" (max 0 (- 5 (string-length units)))) units))
+        (point (- (string-length padded) 4)))
+    (str "$" (substring padded 0 point) "." (substring padded point))))
+
+;; The line that lets the model keep an eye on what it is using. It goes at
+;; the end of the last result.
+(def- (status-line agent status)
+  (str "\n[request "
+       (status :requests)
+       " of "
+       (agent :limit)
+       ", "
+       (status :context)
+       " tokens of context"
+       (if (status :cost)
+           (str ", " (dollars (status :cost)))
+           "")
+       ", "
+       (status :seconds)
+       " s]"))
+
+;; Work until the model answers without asking for a tool. Returns the :reason
+;; for the :done event.
+(def- (work agent)
+  (let ((start (current-jiffy)))
+    (let loop ((requests 1))
+      (let ((reply (ask-model agent))
+            (calls (llm/tool-calls reply))
+            (status (status-of agent reply requests start))
+            (final (- (length calls) 1)))
+        (tell agent status)
+        (for ((call :in calls) (i :range 0 (length calls)))
+          (let ((text (run-call agent call)))
+            (answer-call! agent
+                          call
+                          (if (= i final)
+                              (str text (status-line agent status))
+                              text))))
+        (cond
+          ((and (empty? calls) (equal? (reply :finish-reason) "length")) :cut-off)
+          ((empty? calls) :finished)
+          ((>= requests (agent :limit)) :limit)
+          (else (loop (+ requests 1))))))))
+
+;; A turn that broke off can leave a reply without its end, and calls without
+;; results, which the API wants to see before anything else is said.
+(def- (tidy! agent)
+  (let ((text (and (agent :partial) (buffer->string (agent :partial))))
+        (messages (agent :messages))
+        (asked (let loop ((i (- (length messages) 1)))
+                 (cond
+                   ((< i 0) nil)
+                   ((equal? ((messages i) "role") "tool") (loop (- i 1)))
+                   (else i)))))
+    (set! (agent :partial) nil)
+    (when (and asked (equal? ((messages asked) "role") "assistant"))
+      (let ((answered (map (fn (message) (message "tool_call_id")) (drop (+ asked 1) messages))))
+        (for-each (fn (call)
+                    (unless (contains? answered (call :id))
+                      (answer-call! agent call "This was stopped by the user before it finished.")))
+                  (llm/tool-calls {:message (messages asked)}))))
+    (when (and text (not (equal? (string-trim text) ""))) (push! messages {"role" "assistant" "content" text}))))
+
+;; --- The agent's thread -----------------------------------------------------
+
+(def- (begin-turn! agent)
+  (for-each (fn (text) (push! (agent :messages) (llm/user text))) (agent :waiting))
+  (set! (agent :waiting) [])
+  (set! (agent :outcome) nil)
+  (set! (agent :stopping?) #f)
+  (tell agent {:type :start})
+  (set! (agent :worker)
+        (thread/spawn-named 'agent-turn
+                            (fn ()
+                              (set! (agent :outcome)
+                                    (try
+                                      {:reason (work agent)}
+                                      (catch (error? c) {:reason :error :error c}))))))
+  (thread/monitor (agent :worker)))
+
+(def- (end-turn! agent)
+  (let ((outcome (or (agent :outcome) {:reason :stopped})))
+    (set! (agent :worker) nil)
+    (tidy! agent)
+    (tell agent {:type :done :reason (outcome :reason) :error (outcome :error)})
+    (unless (empty? (agent :waiting)) (begin-turn! agent))))
+
+;; Only once a turn: a second kill! would cut short what the first began, such
+;; as waiting for a command to end.
+(def- (stop-worker! agent)
+  (when (and (agent :worker) (not (agent :stopping?)))
+    (set! (agent :stopping?) #t)
+    (thread/kill! (agent :worker) :stopped)))
+
+(def- (serve agent)
+  (when (receive ({:say text} (push! (agent :waiting) text) (unless (agent :worker) (begin-turn! agent)) #t)
+                 ({:stop _}
+                  ;; What was waiting to be said is dropped with the turn.
+                  (set! (agent :waiting) [])
+                  (stop-worker! agent)
+                  #t)
+                 ({:answer answer :id id} (when (agent :worker) (send (agent :worker) {:answer answer :id id})) #t)
+                 ({:exit worker} (when (eq? worker (agent :worker)) (end-turn! agent)) #t)
+                 (:call :close (when (agent :worker)
+                                 (thread/kill! (agent :worker) :stopped)
+                                 (thread/join (agent :worker)))
+                        #f))
+    (serve agent)))
+
+;; --- For interfaces ---------------------------------------------------------
+
+(def (start options)
+  "Start an agent, whose events go to the calling thread. options has:
+  :provider  as llm/provider returns it
+  :model     the model's name
+  :system    text that tells the model what it is doing; none
+  :tools     the tools it may use; none
+  :ask?      whether to ask before running a tool; #t
+  :limit     the most requests to the model in one turn; 200
+  :request   more options for llm/stream, such as {:max-tokens 8000}; none"
+  (let ((request (copy (get options :request {})))
+        (agent (make Agent
+                     :provider (options :provider)
+                     :request request
+                     :tools (get options :tools [])
+                     :ask? (get options :ask? #t)
+                     :limit (get options :limit 200))))
+    (put! request :model (options :model))
+    (when (options :system) (push! (agent :messages) (llm/system (options :system))))
+    (push! (agent :watchers) (self))
+    (set! (agent :thread) (thread/spawn-named 'agent serve agent))
+    (thread/daemon! (agent :thread))
+    agent))
+
+(def (watch! agent watcher)
+  "Send events to one more thread."
+  (thread/atomically (push! (agent :watchers) watcher)))
+
+(def (say! agent text)
+  "Say something to the agent. During a turn it waits for the next one."
+  (send (agent :thread) {:say text}))
+
+(def (stop! agent)
+  "Stop the turn, and what it is running. The conversation stays."
+  (send (agent :thread) {:stop #t}))
+
+(def (answer! agent id answer)
+  "Answer an :approval event: :yes, :no, or :always, which also stops the asking."
+  (send (agent :thread) {:answer answer :id id}))
+
+(def (close! agent)
+  "End the agent, once anything it is running has been stopped."
+  (thread/call (agent :thread) :close 10))

@@ -1,0 +1,305 @@
+;; An agent in a terminal, without taking the screen over:
+;;   ./otium -L . agent/console.ot -- --model MODEL [MESSAGE]
+;; With a message it does that one thing and exits. Without, it reads a
+;; message from each line. The model's answers go to standard output, and
+;; everything else to standard error.
+;;
+;; It uses OPENROUTER_API_KEY, or the server in LLM_URL, such as
+;; http://localhost:11434/v1, with LLM_KEY if that needs one.
+
+(ns agent.console)
+
+(require agent.core :as agent)
+(require agent.prompt :as prompt)
+(require agent.shell :as shell)
+(require llm.chat :as llm)
+(require otium.cli :as cli)
+(require otium.ffi :as ffi)
+(require otium.process :as process)
+(require otium.thread :as thread :refer (receive self send))
+
+(ffi/defbindings libc %load! ((private %isatty) "isatty" (int) int #f))
+
+;; --- Showing things ---------------------------------------------------------
+
+;; :agent    the agent
+;; :main     the thread that shows events and reads answers
+;; :busy?    whether a turn is going on
+;; :stopped? whether ^C has asked for it to stop
+;; :reading? whether a thread is waiting for a line of input
+;; :ended?   whether the input has ended
+;; :color?   whether to dim what isn't the answer
+;; :after    what was shown last: :text, :note, or nil at the start of a line
+;; :lines    how many lines of the running tool's output have been shown
+(defonce state {:lines 0})
+
+;; The code of a character as it is usually written, in base 16.
+(def- (code-of c)
+  (let loop ((n (char->integer c))
+             (text ""))
+    (let ((more (str (string-ref "0123456789abcdef" (modulo n 16)) text)))
+      (if (< n 16)
+          more
+          (loop (quotient n 16) more)))))
+
+;; Characters that could move the cursor, or show text in another order than it
+;; has. A command has to look like what it is when someone is asked to allow it.
+(def- (unsafe? c)
+  (let ((n (char->integer c)))
+    (or (and (< n 32) (not (= n 10)) (not (= n 9)))
+        (<= 127 n 159)
+        (<= 8202 n 8207)
+        (<= 8232 n 8238)
+        (<= 8288 n 8303)
+        (= n 65279))))
+
+(def (visible text)
+  "Text with its control characters written out."
+  (if (find unsafe? (string->list text))
+      (apply str
+             (map (fn (c)
+                    (cond
+                      ((not (unsafe? c)) (string c))
+                      ((eq? c #\return) "")
+                      (else (str "<" (code-of c) ">"))))
+                  (string->list text)))
+      text))
+
+(def- (ends-line? text)
+  (string-ends-with? text "\n"))
+
+;; Each kind of text starts on a line of its own.
+(def- (show kind text port)
+  (unless (equal? text "")
+    (when (and (state :after) (not (eq? (state :after) kind)))
+      (newline (if (eq? (state :after) :text)
+                   (current-output-port)
+                   (current-error-port)))
+      (flush-output-port (current-output-port)))
+    (write-string text port)
+    (flush-output-port port)
+    (put! state
+          :after (if (ends-line? text)
+                     nil
+                     kind))))
+
+(def- (dim text)
+  (if (state :color?)
+      (str "\e[2m" text "\e[0m")
+      text))
+
+(def- (note text)
+  (show :note (str (dim (visible text)) "\n") (current-error-port)))
+
+;; How much of a tool's output to show. The model gets more.
+(def- LINES 20)
+
+(def- (show-output text)
+  (let ((left (- LINES (state :lines)))
+        (lines (string-split (visible text) "\n"))
+        (breaks (- (length lines) 1)))
+    (put! state :lines (+ (state :lines) breaks))
+    (when (> left 0)
+      (let ((part (string-join "\n" (take left lines))))
+        (show :output (str (dim part)
+                           (if (>= breaks left)
+                               "\n"
+                               ""))
+              (current-error-port))))))
+
+(def- (describe-call event)
+  (let ((arguments (event :arguments)))
+    (if (equal? (event :name) "shell")
+        (str "# " (arguments "description") "\n$ " (arguments "command"))
+        (str (event :name) " " arguments))))
+
+(def- (status-text event)
+  (str (event :context)
+       " tokens"
+       (if (event :cost)
+           (str ", " (agent/dollars (event :cost)))
+           "")
+       ", "
+       (event :seconds)
+       " s"))
+
+;; --- Input ------------------------------------------------------------------
+
+;; Ask for a line, which comes as a {:line text} message, or {:line #f} when
+;; there are no more. ^C can leave a thread still waiting for the last one
+;; asked for, which then serves.
+(def- (ask-line! question)
+  (show :question question (current-error-port))
+  (put! state :after nil)
+  (cond
+    ((state :ended?) (send (state :main) {:line #f}))
+    ((not (state :reading?))
+     (put! state :reading? #t)
+     (thread/daemon! (thread/spawn (fn ()
+                                     (let ((line (read-line)))
+                                       (put! state :reading? #f)
+                                       (when (eof-object? line) (put! state :ended? #t))
+                                       (send (state :main) {:line (and (not (eof-object? line)) line)}))))))
+    (else nil)))
+
+(def- QUESTION "Run this? yes, no, or always for the rest of the session: ")
+
+(def- (answer-of line)
+  (let ((word (and line (string-downcase (string-trim line)))))
+    (cond
+      ((not word) :no)
+      ((contains? ["y" "yes"] word) :yes)
+      ((contains? ["n" "no"] word) :no)
+      ((contains? ["a" "always"] word) :always)
+      (else nil))))
+
+(def- (on-line line)
+  (cond
+    ((state :asking)
+     (let ((answer (answer-of line)))
+       (if answer
+           (begin
+             (agent/answer! (state :agent) (state :asking) answer)
+             (put! state :asking nil))
+           (ask-line! QUESTION)))
+     nil)
+    ((not line) 0)
+    ((equal? (string-trim line) "") (ask-line! "> ") nil)
+    (else (say! line) nil)))
+
+(def- (say! text)
+  (put! state :busy? #t)
+  (put! state :stopped? #f)
+  (agent/say! (state :agent) text))
+
+;; --- Events -----------------------------------------------------------------
+
+(def- (on-done event)
+  (put! state :busy? #f)
+  (put! state :asking nil)
+  (case (event :reason)
+    ((:stopped) (note "stopped"))
+    ((:limit) (note "stopped: too many requests in one turn"))
+    ((:cut-off) (note "the answer was too long and is cut short"))
+    ((:error) (note (condition-message (event :error))))
+    (else (show :note "" (current-error-port))))
+  (when (eq? (state :after) :text)
+    (newline)
+    (flush-output-port)
+    (put! state :after nil))
+  (cond
+    ((not (state :once?)) (ask-line! "> ") nil)
+    ((eq? (event :reason) :finished) 0)
+    (else 1)))
+
+;; Show an event. Returns the status to exit with, or nil to go on.
+(def- (on-event event)
+  (case (event :type)
+    ((:text) (show :text (visible (event :text)) (current-output-port)) nil)
+    ((:reasoning) (show :reasoning (dim (visible (event :text))) (current-error-port)) nil)
+    ((:retry)
+     (note (str (condition-message (event :error)) "; trying again in " (exact (ceiling (event :seconds))) " s"))
+     nil)
+    ((:approval)
+     (note (describe-call event))
+     (put! state :asking (event :id))
+     (put! state :described (event :id))
+     (ask-line! QUESTION)
+     nil)
+    ((:tool) (unless (equal? (state :described) (event :id)) (note (describe-call event))) (put! state :lines 0) nil)
+    ((:output) (show-output (event :text)) nil)
+    ((:result)
+     (let ((hidden (- (state :lines) LINES))) (when (> hidden 0) (note (str "... " hidden " more lines"))))
+     (put! state :lines 0)
+     ;; The last line of a result that has none of its own to show, such as a
+     ;; refusal or a status.
+     (note (result-note (event :text)))
+     nil)
+    ((:status) (note (status-text event)) nil)
+    ((:done) (on-done event))
+    (else nil)))
+
+;; How a command ended, which follows its output, or why nothing ran.
+(def- (result-note text)
+  (let ((lines (filter (fn (line) (not (string-starts-with? line "[request "))) (string-split text "\n"))))
+    (or (last lines) "")))
+
+(def- (run)
+  (let ((status (receive ({:event event} (on-event event))
+                         ({:line line} (on-line line))
+                         ({:exit _ :reason reason} (error "the agent ended" reason)))))
+    (or status (run))))
+
+;; ^C stops the turn. When there is none, or it is already being stopped, it
+;; ends the program.
+(def (interrupted _)
+  (if (and (state :busy?) (not (state :stopped?)))
+      (begin
+        (put! state :stopped? #t)
+        (agent/stop! (state :agent))
+        #f)
+      #t))
+
+;; --- Starting ---------------------------------------------------------------
+
+(def- command
+  (cli/compile
+    '(command agent
+              (summary "Give a model a task, with a shell to do it in.")
+              (argument message (required #f) (help "What to do; without it, each line of input is a message"))
+              (option model (names "-m" "--model") (metavar "NAME") (help "The model to use; AGENT_MODEL if left out"))
+              (flag yes (names "-y" "--yes") (help "Run commands without asking")))))
+
+;; Say what is missing, and exit.
+(def- (refuse message)
+  (process/write-error (str "agent: " message "\n"))
+  (exit 2))
+
+;; Take a variable out of the environment, where commands could see it.
+(def- (take-variable! name)
+  (let ((value (process/getenv name)))
+    (process/setenv! name nil)
+    value))
+
+(def- (provider)
+  (let ((url (process/getenv "LLM_URL"))
+        (key (take-variable! "LLM_KEY"))
+        (openrouter-key (take-variable! "OPENROUTER_API_KEY")))
+    (cond
+      (url (llm/provider url key))
+      (openrouter-key (llm/openrouter openrouter-key))
+      (else (refuse "set OPENROUTER_API_KEY, or LLM_URL for another server")))))
+
+;; Claude models on OpenRouter reuse earlier work only when asked to. Others do
+;; it by themselves.
+(def- (request-for model)
+  (if (and (string-starts-with? model "anthropic/") (not (process/getenv "LLM_URL")))
+      {:cache-control {"type" "ephemeral"}}
+      {}))
+
+(def- (main arguments)
+  (let ((model (or (cli/ref arguments 'model) (process/getenv "AGENT_MODEL")))
+        (message (cli/ref arguments 'message)))
+    (unless model (refuse "say which model to use, with --model or AGENT_MODEL"))
+    (%load! '("/usr/lib/libSystem.B.dylib" "libc.so.6"))
+    (put! state :main (self))
+    (put! state :once? (and message #t))
+    (put! state :color? (and (= 1 (%isatty 2)) (not (process/getenv "NO_COLOR"))))
+    (put! state
+          :agent (agent/start {:provider (provider)
+                               :model model
+                               :system (prompt/text)
+                               :tools [shell/tool]
+                               :ask? (not (cli/ref arguments 'yes))
+                               :request (request-for model)}))
+    (thread/monitor ((state :agent) :thread))
+    (process/on-interrupt! 'agent.console/interrupted)
+    (defer
+      (begin
+        (if message
+            (say! message)
+            (ask-line! "> "))
+        (run))
+      (agent/close! (state :agent)))))
+
+(cli/run command main)

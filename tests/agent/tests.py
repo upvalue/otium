@@ -1,0 +1,259 @@
+"""The agent, talking to a local server that plays a model from a script."""
+import http.server
+import json
+import os
+from pathlib import Path
+import signal
+import threading
+import time
+
+from harness import test
+
+USAGE = {'prompt_tokens': 900, 'completion_tokens': 100, 'cost': 0.0123}
+
+
+def chunk(delta, finish=None, **more):
+    return {'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}], **more}
+
+
+def says(text, finish='stop'):
+    return [chunk({'content': text}), chunk({}, finish, usage=USAGE)]
+
+
+def runs(*commands, text=None, **more):
+    """A reply that asks for shell commands, with ids c0, c1 and so on."""
+    calls = []
+    for i, command in enumerate(commands):
+        arguments = command if isinstance(command, str) else json.dumps(
+            {'description': 'Try it', **command, **more})
+        calls.append({'index': i, 'id': f'c{i}', 'type': 'function',
+                      'function': {'name': 'shell', 'arguments': arguments}})
+    return ([chunk({'content': text})] if text else []) + [
+        chunk({'tool_calls': calls}), chunk({}, 'tool_calls', usage=USAGE)]
+
+
+def sh(command, **more):
+    return {'command': command, **more}
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, *arguments):
+        pass
+
+    def do_POST(self):
+        self.server.requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+        reply = self.server.script.pop(0) if self.server.script else says('nothing left to say')
+        if isinstance(reply, int):
+            body = json.dumps({'error': {'code': reply, 'message': 'no luck'}}).encode()
+            self.send_response(reply)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        for item in reply:
+            if item == 'hang':
+                self.server.hung.set()
+                self.server.release.wait(20)
+                return
+            self.wfile.write(b'data: %s\n\n' % json.dumps(item).encode())
+            self.wfile.flush()
+
+
+class Model(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, t, *script):
+        super().__init__(('127.0.0.1', 0), Handler)
+        self.script, self.requests = list(script), []
+        self.hung, self.release = threading.Event(), threading.Event()
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+        t.defer(self.shutdown)
+        t.defer(self.release.set)
+        self.t = t
+        self.env = {'LLM_URL': f'http://127.0.0.1:{self.server_port}/v1', 'LLM_KEY': 'secret',
+                    'AGENT_MODEL': 'test', 'TMPDIR': str(t.scratch)}
+
+    def handle_error(self, request, client_address):
+        """The agent hangs up when it is stopped."""
+
+    def command(self, *arguments):
+        return self.t.command('-L', '.', 'agent/console.ot', '--', *arguments)
+
+    def run(self, *arguments, stdin=''):
+        return self.t.run(self.command(*arguments), stdin=stdin, env=self.env)
+
+    def start(self, *arguments):
+        return self.t.spawn(self.command(*arguments), env=self.env, text=True)
+
+    def results(self, request=-1):
+        """The tool results in a request."""
+        return [m['content'] for m in self.requests[request]['messages'] if m['role'] == 'tool']
+
+
+def option(name):
+    return test(name, suite='native', needs=['net'], timeout=60)
+
+
+@option('agent command')
+def command(t):
+    t.expect(t.otium('-L', '.', 'agent/tests/command.ot'), contains=['checks passed'])
+
+
+@option('agent turn')
+def turn(t):
+    model = Model(t, runs(sh('echo one; exit 3'), sh('echo two; echo $LLM_KEY.'), text='Looking.'), says('All done.'))
+    result = model.run('--yes', 'do it')
+    t.expect(result, stdout='Looking.\nAll done.\n', stderr=['$ echo one; exit 3', 'one\n', '[exit status 3]', '$0.0246'])
+    first, second = model.requests
+    t.check([m['role'] for m in first['messages']] == ['system', 'user'], first)
+    t.check('Directory: ' in first['messages'][0]['content'], first)
+    t.check(first['tools'][0]['function']['name'] == 'shell', first)
+    t.check(second['messages'][:2] == first['messages'], 'the conversation was changed', second)
+    t.check(second['messages'][2]['content'] == 'Looking.', second)
+    one, two = model.results()
+    t.check(one == 'one\n[exit status 3]', one)
+    # The status line comes once, and commands don't see the key.
+    t.check(two.startswith('two\n.\n[exit status 0]\n[request 1 of 200, 1000 tokens of context, $0.0123, '), two)
+
+
+@option('agent mistakes')
+def mistakes(t):
+    model = Model(t, runs('{"command": ', '{"command": "touch x"}', sh('touch x', timeout='9'), sh('touch x', cwd='/')),
+                  says('ok'))
+    t.expect(model.run('--yes', 'go'), stdout='ok\n')
+    unread, missing, wrong, unknown = model.results()
+    t.check('could not be read' in unread, unread)
+    t.check('"description" is missing' in missing, missing)
+    t.check('"timeout" should be of type integer' in wrong, wrong)
+    t.check('there is no "cwd"' in unknown, unknown)
+
+
+@option('agent approval')
+def approval(t):
+    mark = t.scratch / 'mark'
+    script = [runs(sh(f'echo 1 >> {mark}')), runs(sh(f'echo 2 >> {mark}')), runs(sh(f'echo 3 >> {mark}')),
+              runs(sh(f'echo 4 >> {mark}')), says('ok')]
+    model = Model(t, *script)
+    # What isn't an answer is asked again.
+    result = model.run(stdin='go\nno\nsure\nyes\nalways\n')
+    t.expect(result, contains=['ok'], stderr=['# Try it\n$ echo 1', 'said no'])
+    t.check(mark.read_text() == '2\n3\n4\n', mark.read_text())
+    t.check(result.stderr.count('Run this?') == 4, result)
+
+    # No more input means no.
+    model = Model(t, runs(sh(f'echo 5 >> {mark}')), says('ok'))
+    t.expect(model.run('go'), stdout='ok\n')
+    t.check('user said no' in model.results()[0], model.results())
+    t.check('5' not in mark.read_text(), 'ran without an answer')
+
+    # A command can't hide part of itself.
+    model = Model(t, runs(sh('rm -r x\r\x1b[2K$ ls \u202e')), says('ok'))
+    result = model.run('go')
+    t.expect(result, stdout='ok\n', stderr=['$ rm -r x<1b>[2K$ ls <202e>'])
+
+
+@option('agent long output')
+def long_output(t):
+    model = Model(t, runs(sh('seq 1 30000')), says('ok'))
+    result = model.run('--yes', 'go')
+    t.expect(result, stdout='ok\n', stderr=['\n20\n', '... 29980 more lines'])
+    t.check('\n21\n' not in result.stderr, result)
+    text = model.results()[0]
+    t.check(40000 < len(text) < 40400, len(text))
+    t.check(text.startswith('1\n2\n') and '\n30000\n[exit status 0]' in text, text[:50], text[-200:])
+    path = Path(text.split('all of the output is in ')[1].split(' ...]')[0])
+    t.check(path.read_text() == ''.join(f'{i}\n' for i in range(1, 30001)), 'the file is not the whole output')
+    t.check(path.stat().st_mode & 0o77 == 0, 'others can read the file')
+
+
+@option('agent errors')
+def errors(t):
+    model = Model(t, 401)
+    t.expect(model.run('go'), status=1, stdout='', stderr=['no luck'])
+    model = Model(t, says('half of an ans', finish='length'))
+    t.expect(model.run('go'), status=1, stdout='half of an ans\n', stderr=['cut short'])
+    # A failed turn leaves a conversation that can go on.
+    model = Model(t, [chunk({'content': 'part'}), {**chunk({}), 'error': {'code': 502, 'message': 'gone'}}], says('ok'))
+    t.expect(model.run(stdin='one\ntwo\n'), stdout='part\nok\n', stderr=['gone'])
+    t.check([m['content'] for m in model.requests[1]['messages'][1:]] == ['one', 'part', 'two'], model.requests[1])
+
+
+def wait_for(t, condition, what):
+    end = time.monotonic() + 15
+    while not condition():
+        t.check(time.monotonic() < end, f'waited too long for {what}')
+        time.sleep(0.02)
+
+
+def gone(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+@option('agent interrupt')
+def interrupt(t):
+    # ^C stops a running command, and the conversation goes on from there.
+    mark = t.scratch / 'pid'
+    model = Model(t, runs(sh(f'echo $$ > {mark}; sleep 30'), sh('echo never')), says('ok'))
+    process = model.start('--yes')
+    process.stdin.write('go\n')
+    process.stdin.flush()
+    wait_for(t, lambda: mark.exists() and mark.read_text().endswith('\n'), 'the command')
+    process.send_signal(signal.SIGINT)
+    stdout, stderr = process.communicate('more\n', timeout=20)
+    t.check(process.returncode == 0 and stdout == 'ok\n', process.returncode, stdout, stderr)
+    t.check(gone(int(mark.read_text())), 'the command is still running')
+    t.check(all('stopped by the user' in r for r in model.results()) and len(model.results()) == 2, model.results())
+
+    # It stops a reply too, keeping what had arrived.
+    model = Model(t, [chunk({'content': 'half'}), 'hang'], says('ok'))
+    process = model.start()
+    process.stdin.write('go\n')
+    process.stdin.flush()
+    t.check(model.hung.wait(15), 'no request')
+    time.sleep(0.2)
+    process.send_signal(signal.SIGINT)
+    stdout, stderr = process.communicate('more\n', timeout=20)
+    t.check(process.returncode == 0 and stdout == 'half\nok\n', process.returncode, stdout, stderr)
+    t.check([m['content'] for m in model.requests[1]['messages'][1:]] == ['go', 'half', 'more'], model.requests[1])
+
+    # At a question, it stops the turn without running anything.
+    model = Model(t, runs(sh('echo never')), says('ok'))
+    process = model.start()
+    process.stdin.write('go\n')
+    process.stdin.flush()
+    seen = ''
+    while 'Run this?' not in seen:
+        seen += process.stderr.read(1)
+    process.send_signal(signal.SIGINT)
+    while 'stopped' not in seen:
+        seen += process.stderr.read(1)
+    stdout, stderr = process.communicate('more\n', timeout=20)
+    t.check(process.returncode == 0 and stdout == 'ok\n', process.returncode, stdout, seen, stderr)
+
+    # With nothing going on it ends the program, and so does a second one,
+    # which takes the running command with it.
+    process = Model(t).start()
+    process.stderr.read(2)
+    process.send_signal(signal.SIGINT)
+    process.communicate(timeout=20)
+    t.check(process.returncode == 130, process.returncode)
+    mark.unlink()
+    model = Model(t, runs(sh(f'trap "" TERM; echo $$ > {mark}; while :; do sleep 0.1; done')))
+    process = model.start('--yes', 'go')
+    wait_for(t, lambda: mark.exists() and mark.read_text().endswith('\n'), 'the command')
+    process.send_signal(signal.SIGINT)
+    time.sleep(0.3)
+    process.send_signal(signal.SIGINT)
+    process.communicate(timeout=20)
+    t.check(process.returncode == 130, process.returncode)
+    t.check(gone(int(mark.read_text())), 'the command is still running')

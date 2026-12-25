@@ -1,0 +1,122 @@
+;; agent/shell.ot -- the tool that runs shell commands.
+
+(ns agent.shell)
+
+(require agent.command :as command)
+(require otium.ffi :as ffi)
+(require otium.process :as process)
+
+(ffi/defbindings libc %load! ((private %mkstemp) "mkstemp" (pointer) int #f) ((private %close) "close" (int) int #f))
+
+;; --- Long output ------------------------------------------------------------
+
+;; The most characters of output to give the model. Past it, the middle is left
+;; out and all of it goes to a file.
+(def LIMIT 40000)
+
+(def- HALF (quotient LIMIT 2))
+
+(defclass Output
+  ;; All of what has arrived, until there is too much. Then the first HALF.
+  (head :init "")
+  ;; The latest of it, from then on.
+  (tail :init nil)
+  (size :init 0)
+  (path :init nil)
+  (port :init nil))
+
+;; Make an empty file that only this user can read, and return its path.
+(def- (temporary-file)
+  (unless libc (%load! '("/usr/lib/libSystem.B.dylib" "libc.so.6")))
+  (let ((template (str (or (process/getenv "TMPDIR") "/tmp") "/agent-output-XXXXXX"))
+        (name (ffi/alloc-utf8 template)))
+    (defer
+      (let ((fd (%mkstemp name)))
+        (when (< fd 0) (error "shell: could not make a temporary file"))
+        (%close fd)
+        (utf8->string (ffi/read-bytes name (bytevector-length (string->utf8 template)))))
+      (ffi/free! name))))
+
+(def- (last-of text n)
+  (substring text (max 0 (- (string-length text) n))))
+
+(def (add! output text)
+  "Take in more output."
+  (set! (output :size) (+ (output :size) (string-length text)))
+  (cond
+    ((output :port) (write-string text (output :port)) (set! (output :tail) (last-of (str (output :tail) text) HALF)))
+    (else (let ((all (str (output :head) text)))
+            (if (<= (output :size) LIMIT)
+                (set! (output :head) all)
+                (begin
+                  (set! (output :path) (temporary-file))
+                  (set! (output :port) (open-output-file (output :path)))
+                  (write-string all (output :port))
+                  (set! (output :head) (substring all 0 HALF))
+                  (set! (output :tail) (last-of all HALF))))))))
+
+(def (close! output)
+  (when (output :port) (close-port (output :port))))
+
+(def (shown output)
+  "The output to give the model."
+  (if (output :path)
+      (str (output :head)
+           "\n[... "
+           (- (output :size) LIMIT)
+           " characters left out; all of the output is in "
+           (output :path)
+           " ...]\n"
+           (output :tail))
+      (output :head)))
+
+;; --- The tool ---------------------------------------------------------------
+
+(def- SECONDS 120)
+
+(def- (ending result)
+  (cond
+    ((result :timeout) (str "[stopped after " (result :timeout) " seconds, with everything it had started]"))
+    ((result :signal) (str "[ended by signal " (result :signal) "]"))
+    (else (str "[exit status " (result :exit) "]"))))
+
+;; macOS and nearly every Linux have bash. Alpine is one that doesn't.
+(def- (shell)
+  (if (file-exists? "/bin/bash")
+      "/bin/bash"
+      "/bin/sh"))
+
+(def- (run arguments emit)
+  (let ((output (make Output))
+        (path (shell)))
+    (defer
+      (let ((result (command/run path
+                                 [path "-c" (arguments "command")]
+                                 (max 1 (get arguments "timeout" SECONDS))
+                                 (fn (text)
+                                   (add! output text)
+                                   (emit text))))
+            (text (shown output)))
+        (str text
+             (if (or (equal? text "") (string-ends-with? text "\n"))
+                 ""
+                 "\n")
+             (ending result)))
+      (close! output))))
+
+(def tool
+  {:name "shell"
+   :description (str "Run a shell command and return what it prints, errors included, and its exit status. "
+                     "Every command starts in the same directory in a new shell, so cd and variables don't carry over. "
+                     "There is no input and no terminal: pass flags such as --yes, and don't start editors or pagers. "
+                     "To leave something running, put it in the background with its output going to a file.")
+   :parameters {"type" "object"
+                "properties" {"command" {"type" "string" "description" "The command, for bash."}
+                              "description" {"type" "string"
+                                             "description" "What it does and why, in a few plain words, for the person who may be asked to allow it."}
+                              "timeout" {"type" "integer"
+                                         "description" (str "Seconds it may run before it is stopped; "
+                                                            SECONDS
+                                                            " if left out.")}}
+                "required" ["command" "description"]}
+   :run (fn (arguments emit) (run arguments emit))})

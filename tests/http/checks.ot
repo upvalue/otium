@@ -1,0 +1,200 @@
+;; Run by tests/http/tests.py, which serves the paths used here.
+(require otium.http :as http)
+(require otium.http.connection :as connection)
+(require otium.ffi :as ffi)
+(require otium.json :as json)
+(require otium.process :as process)
+(require otium.test :refer (check fails? report))
+(require otium.thread :as thread :refer (spawn sleep))
+
+(def arguments (array-to-list (list-to-array (process/arguments))))
+
+(def base (str "http://127.0.0.1:" (car arguments)))
+
+(def refused (str "http://127.0.0.1:" (cadr arguments)))
+
+(def (at path)
+  (str base path))
+
+(def (reason thunk)
+  (try
+    (begin
+      (thunk)
+      :no-error)
+    (catch (http/error? c) (c :reason))))
+
+(def (elapsed-ms thunk)
+  (let ((start (current-jiffy)))
+    (thunk)
+    (quotient (- (current-jiffy) start) 1000000)))
+
+;; Requests.
+(let ((response (http/fetch (at "/echo?a=1#part") {:query {:q "x y&é" "n" 2} :headers {:X-Key "secret" "X-Empty" ""}})))
+  (check 200 (response :status))
+  (check #t (http/ok? response))
+  (check "a, b" (http/header response :X-Twice))
+  (check nil (http/header response "absent"))
+  (let ((echo (http/json response)))
+    (check "GET" (echo "method"))
+    (check "/echo?a=1&q=x%20y%26%C3%A9&n=2" (echo "path"))
+    (check "secret" ((echo "headers") "x-key"))
+    (check "" ((echo "headers") "x-empty"))
+    (check "otium" ((echo "headers") "user-agent"))
+    (check nil ((echo "headers") "expect")))
+  ;; The body can be read again.
+  (check (http/text response) (http/text response)))
+
+(let ((echo (http/json (http/fetch (at "/echo") {:json {"a" [1 #t]}}))))
+  (check "POST" (echo "method"))
+  (check "{\"a\":[1,true]}" (echo "body"))
+  (check "application/json" ((echo "headers") "content-type")))
+(let ((echo (http/json (http/fetch (at "/echo") {:method :put :form {:a "1 2"} :headers {:content-type "x/y"}}))))
+  (check "PUT" (echo "method"))
+  (check "a=1%202" (echo "body"))
+  (check "x/y" ((echo "headers") "content-type")))
+(let ((echo (http/json (http/fetch (at "/echo") {:method :post}))))
+  (check "POST" (echo "method"))
+  (check 0 (echo "size")))
+(check 3000000 ((http/json (http/fetch (at "/echo") {:body (make-bytevector 3000000 97)})) "size"))
+(let ((response (http/fetch (at "/echo") {:method :head})))
+  (check 200 (response :status))
+  (check "" (http/text response)))
+
+;; Statuses and redirects.
+(let ((response (http/fetch (at "/missing"))))
+  (check 404 (response :status))
+  (check #f (http/ok? response))
+  (check "nope" (http/text response)))
+
+;; Where a redirect with that status to link ends up, as [url method size].
+(def (redirect status link &optional (options {}))
+  (let ((response (http/fetch (str base "/to/" status "?" link) options))
+        (echo (http/json response)))
+    [(string-replace (response :url) base "") (echo "method") (echo "size")]))
+
+(check ["/echo" "GET" 0] (redirect 302 "/echo"))
+(check ["/echo?x=1" "GET" 0] (redirect 301 "../a/./../echo?x=1#part"))
+(check ["/echo" "GET" 0] (redirect 307 (at "/echo")))
+(check ["/echo" "GET" 0] (redirect 302 "/echo" {:body "x" :redirects 1}))
+(check ["/echo" "GET" 0] (redirect 303 "/echo" {:method :put :body "x" :redirects 1}))
+(check ["/echo" "POST" 1] (redirect 307 "/echo" {:body "x" :redirects 1}))
+(check 302 ((http/fetch (at "/to/302?/echo") {:redirects 0}) :status))
+(check 302 ((http/fetch (at "/to/302?/echo") {:body "x"}) :status))
+
+;; Headers that may hold secrets stay with the server they were meant for.
+(def (secret-after link)
+  (((http/json (http/fetch (str base "/to/302?" link) {:headers {:x-api-key "k" :accept "a/b"}})) "headers")
+   "x-api-key"))
+
+(check "k" (secret-after "/echo"))
+(check nil (secret-after (string-replace (at "/echo") "127.0.0.1" "localhost")))
+(check :redirects (reason (fn () (http/fetch (at "/loop")))))
+
+;; Requests one after another share a connection.
+(check ((http/json (http/fetch (at "/echo"))) "port") ((http/json (http/fetch (at "/echo"))) "port"))
+
+(check "dropped" (http/text (http/fetch (at "/drop"))))
+(sleep 0.05)
+(check "a connection the server dropped isn't used" 200 ((http/fetch (at "/echo") {:method :post}) :status))
+
+;; Ways a body can end.
+(check "abc0123456789" (http/text (http/fetch (at "/chunks"))))
+(check "all of it" (http/text (http/fetch (at "/until-close"))))
+(check "" (http/text (http/fetch (at "/empty"))))
+(let ((response (http/fetch (at "/early"))))
+  (check "ok" (http/text response))
+  (check "café" (http/header response :x-name)))
+(for-each (fn (kind) (check kind :transfer (reason (fn () (http/fetch (at (str "/bad/" kind)))))))
+          ["status" "header" "length" "chunk" "nothing"])
+
+;; Mistakes and failures.
+(check #t (fails? (fn () (http/fetch (at "/echo") {:metod :get}))))
+(check #t (fails? (fn () (http/fetch (at "/echo") {:json 1 :body "x"}))))
+(check #t (fails? (fn () (http/fetch (at "/echo") {:headers {:a "x\r\nb: y"}}))))
+(check :connect (reason (fn () (http/fetch refused))))
+(for-each (fn (url) (check url :url (reason (fn () (http/fetch url)))))
+          ["file:///etc/hosts"
+           "example.com"
+           "http://"
+           "http://a b/"
+           "http://u:p@host/"
+           "http://host:0/"
+           "http://host:x/"
+           "http://[::1/"
+           "http://host\r\nx: y/"])
+(check #t (fails? (fn () (http/fetch (at "/echo") {:headers {:content-length 5}}))))
+(check "/echo?a%20b%C3%A9%0D%0A" ((http/json (http/fetch (at "/echo?a bé\r\n"))) "path"))
+(check :transfer (reason (fn () (http/fetch (at "/short")))))
+(check :timeout (reason (fn () (http/fetch (at "/slow") {:timeout 0.3}))))
+
+;; Lines and events, split across chunks.
+(def (collect next source)
+  (let loop ((found '()))
+    (let ((item (next source)))
+      (if (and item (not (eof-object? item)))
+          (loop (cons item found))
+          (reverse found)))))
+
+(check '("one" "two é🙂" "" "last") (with ((r (http/open (at "/lines")))) (collect read-line (r :body))))
+(check '("one" "two é🙂" "" "last") (collect read-line ((http/fetch (at "/lines")) :body)))
+
+;; Tables are equal only to themselves, so compare the fields.
+(check '(("message" nil "1") ("named" "x" "2\n 3") ("message" nil ""))
+       (map (fn (event) (list (event :event) (event :id) (event :data)))
+            (with ((r (http/open (at "/events")))) (collect http/read-event r))))
+
+;; Streaming: other threads run while one waits, and lines arrive as sent.
+(let ((ticks 0))
+  (let ((ticker (spawn (fn ()
+                         (while #t
+                           (set! ticks (+ ticks 1))
+                           (sleep 0.01))))))
+    (with ((response (http/open (at "/slow"))))
+          (check "tick" (read-line (response :body)))
+          (set! ticks 0)
+          (let ((ms (elapsed-ms (fn ()
+                                  (dotimes (_ 5)
+                                    (check "tick" (read-line (response :body))))))))
+            (check "lines arrive as sent" #t (<= 300 ms 1500)))
+          (check "other threads run" #t (> ticks 10)))
+    (thread/kill! ticker)))
+
+;; An idle timeout counts from the last data, and what came before it is kept.
+(with ((response (http/open (at "/stall") {:idle-timeout 0.3})))
+      (check "first" (read-line (response :body)))
+      (check :timeout (reason (fn () (read-line (response :body))))))
+
+;; Killing a thread cancels its request.
+(let ((reader (spawn (fn () (http/fetch (at "/slow"))))))
+  (sleep 0.3)
+  (check "cancelled at once"
+         #t
+         (< (elapsed-ms (fn ()
+                          (thread/kill! reader)
+                          (thread/join reader)))
+            200)))
+(sleep 0.5)
+(check "the server saw connections close" #t (>= (string->number (http/text (http/fetch (at "/hangups")))) 3))
+
+;; More requests at once than connections are kept, taking about as long as one.
+(let ((ms (elapsed-ms (fn ()
+                        (let ((threads (for ((i :range 0 20)
+                                             (out :collect (spawn (fn () (http/text (http/fetch (at "/events")))))))
+                                         => out)))
+                          (for-each thread/join threads))))))
+  (check "requests run together" #t (< ms 1500)))
+
+;; Closing a response early, twice, and reading it after.
+(let ((response (http/open (at "/slow"))))
+  (check "tick" (read-line (response :body)))
+  (close response nil)
+  (close response nil)
+  (check #t (fails? (fn () (read-line (response :body))))))
+
+;; Only the kept connections still hold memory.
+(check #t (<= 1 (length connection/kept) 8))
+(check (length connection/kept) (ffi/allocation-count))
+(connection/close-kept!)
+(check 0 (ffi/allocation-count))
+
+(report "http")

@@ -18,6 +18,7 @@
   [{:name 'otium.core :file "lib/otium/core.ot"}
    {:name 'otium.extra :file "lib/otium/extra.ot"}
    {:name 'otium.format :file "lib/otium/format.ot"}
+   {:name 'otium.http :file "lib/otium/http.ot"}
    {:name 'otium.json :file "lib/otium/json.ot"}
    {:name 'otium.resource :file "lib/otium/resource.ot"}
    {:name 'otium.test :file "lib/otium/test.ot"}

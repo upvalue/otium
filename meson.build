@@ -209,6 +209,10 @@ endif
 features = ['ffi', 'c-host']
 needed = {'': [otium], 'ffi': ffi_fixtures,
   'c-host': [foreign_control, ffi_extra, extension_demo, otium_amalgamation] + ffi_fixtures}
+if net.allowed() and mbedtls.length() > 0
+  features += 'net'
+  needed += {'net': [net_library]}
+endif
 if ui
   # Display tests share the window server and the build's ui-test-artifacts/, so
   # they're registered as not parallel.

@@ -1,0 +1,26 @@
+;; Run by tests/http/tests.py with a server whose certificate is for localhost,
+;; trusted or not as the second argument says.
+(require otium.http :as http)
+(require otium.process :as process)
+(require otium.test :refer (check report))
+
+(def arguments (array-to-list (list-to-array (process/arguments))))
+
+(def (reason host)
+  (try
+    ((http/fetch (str "https://" host ":" (car arguments) "/echo")) :status)
+    (catch (http/error? c) (c :reason))))
+
+(if (equal? (cadr arguments) "trusted")
+    (let ((url (str "https://localhost:" (car arguments))))
+      (check 200 (reason "localhost"))
+      (check "the wrong name" :tls (reason "127.0.0.1"))
+      (check 3000000 ((http/json (http/fetch (str url "/echo") {:body (make-bytevector 3000000 97)})) "size"))
+      (check "a connection is used again"
+             ((http/json (http/fetch (str url "/echo"))) "port")
+             ((http/json (http/fetch (str url "/echo"))) "port"))
+      (with ((response (http/open (str url "/events"))))
+            (check "1" ((http/read-event response) :data))
+            (check "2\n 3" ((http/read-event response) :data))))
+    (check :tls (reason "localhost")))
+(report "http tls")

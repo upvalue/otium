@@ -1,0 +1,271 @@
+;; http/connection.ot -- the connections under otium.http.
+;;
+;; Wraps native/net/net.c, whose calls never block. In ordinary code a wait
+;; parks the calling thread. A port callback can't be parked, so there fill!
+;; returns the wait for the port to do.
+
+(ns otium.http.connection)
+
+(require otium.ffi :as ffi)
+(require otium.process :as process)
+(require otium.thread :as thread)
+
+(ffi/defbindings native
+                 %load!
+                 ((private %open) "ot_net_open" (utf8 utf8 bool) pointer #f)
+                 ((private %start) "ot_net_start" (pointer) long #f)
+                 ((private %fd) "ot_net_fd" (pointer) int #f)
+                 ((private %read) "ot_net_read" (pointer pointer size-t) long #f)
+                 ((private %write) "ot_net_write" (pointer pointer size-t) long #f)
+                 ((private %reason) "ot_net_reason" (pointer) int #f)
+                 ((private %error) "ot_net_error" (pointer) utf8 #f)
+                 ((private %close) "ot_net_close" (pointer) void #f))
+
+(def- (load!)
+  (unless native
+    (let ((override (process/getenv "OTIUM_NET_LIBRARY"))
+          (build (process/getenv "OTIUM_BUILD")))
+      (%load! (cond
+                (override (list override))
+                (build (list (str build "/libotium-net.so") (str build "/libotium-net.dylib")))
+                (else (error "http: OTIUM_BUILD is not set; run through ./otium")))))))
+
+(def (fail reason message)
+  "Raise the condition for a request that got no response, or not all of one."
+  (error {:type 'http-error :message (str "http: " message) :reason reason}))
+
+;; What one call reads or writes at most, which is what a TLS record holds.
+(def- SIZE 16384)
+
+;; The longest header or chunk size line.
+(def- LINE-LIMIT 65536)
+
+(defclass Connection
+  ;; What it is connected to, for finding it again.
+  key
+  (handle :init nil)
+  ;; SIZE bytes for the native calls.
+  (memory :init nil)
+  ;; Bytes received but not yet taken, from position on.
+  (pending :init (bytevector))
+  (position :init 0)
+  ;; Times on the clock current-jiffy reads, or nil. idle-until is set while
+  ;; nothing arrives, from idle-timeout in seconds.
+  (deadline :init nil)
+  (idle-timeout :init nil)
+  (idle-until :init nil)
+  ;; When it was last put away for another request.
+  (since :init nil))
+
+(def (after seconds)
+  "The time that many seconds from now, or nil for no limit."
+  (and seconds (+ (current-jiffy) (exact (round (* seconds (jiffies-per-second)))))))
+
+(def (sooner a b)
+  "The earlier of two times, either of which may be nil."
+  (cond
+    ((not a) b)
+    ((not b) a)
+    (else (min a b))))
+
+;; --- Waiting ----------------------------------------------------------------
+
+;; Seconds the connection may still wait, or nil for no limit.
+(def- (time-left c)
+  (unless (c :idle-until) (set! (c :idle-until) (after (c :idle-timeout))))
+  (let ((until (sooner (c :idle-until) (c :deadline)))
+        (now (current-jiffy)))
+    (cond
+      ((not until) nil)
+      ((>= now until) (fail :timeout "timed out"))
+      (else (/ (- until now) (jiffies-per-second) 1.0)))))
+
+;; What a native call returned: its result, or what to wait for, as a port's
+;; :read returns it. Raises when the call failed.
+(def- (result c n)
+  (cond
+    ((>= n 0) (set! (c :idle-until) nil) n)
+    ((= n -1) [(%fd (c :handle)) :read (time-left c)])
+    ((= n -2) [(%fd (c :handle)) :write (time-left c)])
+    (else (fail (get [:transfer :resolve :connect :tls :transfer] (%reason (c :handle)) :transfer)
+                (%error (c :handle))))))
+
+;; Park the thread for what result returned.
+(def- (wait-for request)
+  (%wait-fds [(request 0)
+              (if (eq? (request 1) :read)
+                  1
+                  2)]
+             (%thread-deadline (request 2))))
+
+;; Call operation until it doesn't have to wait.
+(def- (complete c operation)
+  (let ((r (result c (operation))))
+    (if (array? r)
+        (begin
+          (wait-for r)
+          (complete c operation))
+        r)))
+
+;; --- Opening and closing ----------------------------------------------------
+
+(def (close! c)
+  "Close the connection. Closing it again does nothing."
+  (when (c :handle)
+    (%close (c :handle))
+    (set! (c :handle) nil))
+  (when (c :memory)
+    (ffi/free! (c :memory))
+    (set! (c :memory) nil)))
+
+(defmacro closing-unless-done (c . body)
+  "Run body, closing the connection c unless it finishes."
+  #`(let ((done# #f))
+      (defer
+        (let ((value# (begin ,@body)))
+          (set! done# #t)
+          value#)
+        (unless done# (close! ,c)))))
+
+(def (connect key host port tls? seconds deadline)
+  "Connect within that many seconds and before the deadline."
+  (load!)
+  (let ((c (make Connection :key key :deadline (sooner deadline (after seconds)))))
+    (closing-unless-done c
+                         (set! (c :memory) (ffi/alloc 'u8 SIZE))
+                         (set! (c :handle) (%open host (number->string port) tls?))
+                         (when (ffi/null-pointer? (c :handle))
+                           (set! (c :handle) nil)
+                           (fail :connect "out of memory or descriptors"))
+                         (complete c (fn () (%start (c :handle))))
+                         (set! (c :deadline) deadline)
+                         c)))
+
+;; --- Transfers --------------------------------------------------------------
+
+(def (send! c bytes)
+  "Send all of bytes."
+  (let ((size (bytevector-length bytes))
+        (memory (c :memory)))
+    (let next-piece ((start 0))
+      (when (< start size)
+        (let ((end (min size (+ start SIZE))))
+          (ffi/write-bytes! memory bytes start end)
+          (let loop ((done 0))
+            (let ((left (- end start done)))
+              (when (> left 0)
+                (loop (+ done (complete c (fn () (%write (c :handle) (ffi/view memory done left) left))))))))
+          (next-piece end))))))
+
+(def- (available c)
+  (- (bytevector-length (c :pending)) (c :position)))
+
+(def (fill! c)
+  "Receive more bytes. Returns how many, 0 at the end of the stream, or what to wait for as a port's :read returns it."
+  (let ((n (result c (%read (c :handle) (c :memory) SIZE))))
+    (when (and (int? n) (> n 0))
+      (let ((bytes (ffi/read-bytes (c :memory) n)))
+        (set! (c :pending)
+              (if (= (available c) 0)
+                  bytes
+                  (bytevector-append (bytevector-copy (c :pending) (c :position)) bytes)))
+        (set! (c :position) 0)))
+    n))
+
+(def (take! c to start end)
+  "Move received bytes into to, from start up to end. Returns how many, 0 when there are none."
+  (let ((at (c :position))
+        (n (min (available c) (- end start))))
+    (bytevector-copy! to start (c :pending) at (+ at n))
+    (set! (c :position) (+ at n))
+    n))
+
+;; Headers are ASCII, but some servers send Latin-1 in them.
+(def- (decode bytes start end)
+  (try
+    (utf8->string bytes start end)
+    (catch (error? _)
+      (let ((out (buffer)))
+        (for ((i :range start end))
+          (buffer-push! out (integer->char (bytevector-u8-ref bytes i))))
+        (buffer->string out)))))
+
+(def (take-line! c)
+  "The next line received, without its line ending, or nil until all of it has arrived."
+  (let ((bytes (c :pending))
+        (start (c :position))
+        (size (bytevector-length (c :pending))))
+    (let loop ((i start))
+      (cond
+        ((= i size) (when (> (- size start) LINE-LIMIT) (fail :transfer "the server sent too long a line")) nil)
+        ((= (bytevector-u8-ref bytes i) 10)
+         (set! (c :position) (+ i 1))
+         (decode bytes
+                 start
+                 (if (and (> i start) (= (bytevector-u8-ref bytes (- i 1)) 13))
+                     (- i 1)
+                     i)))
+        (else (loop (+ i 1)))))))
+
+(def (receive-line! c)
+  "The next line, waiting for it. Not for port callbacks."
+  (or (take-line! c)
+      (let ((n (fill! c)))
+        (cond
+          ((array? n) (wait-for n) (receive-line! c))
+          ((= n 0) (fail :transfer "the connection closed before the response ended"))
+          (else (receive-line! c))))))
+
+;; --- Keeping connections ----------------------------------------------------
+
+;; Open connections waiting for another request to the same place, oldest first.
+(defonce kept [])
+
+(def- KEPT-LIMIT 8)
+
+;; Servers drop idle connections, often after a minute or so.
+(def- KEPT-SECONDS 50)
+
+;; The kept connections that satisfy gone? are removed and returned.
+(def- (remove-kept! gone?)
+  (thread/atomically (let ((out (filter gone? kept)))
+                       (set! kept (filter (fn (c) (not (contains? out c))) kept))
+                       out)))
+
+(def (keep! c)
+  "Put a connection away for another request, once its response has all been read."
+  (set! (c :since) (current-jiffy))
+  (set! (c :deadline) nil)
+  (set! (c :idle-until) nil)
+  (thread/atomically (push! kept c))
+  (close-old!))
+
+(def- (close-old!)
+  (let ((oldest (- (current-jiffy) (* KEPT-SECONDS (jiffies-per-second)))))
+    (for-each close! (remove-kept! (fn (c) (< (c :since) oldest)))))
+  (let ((extra (- (length kept) KEPT-LIMIT)))
+    (when (> extra 0) (let ((first (take extra kept))) (for-each close! (remove-kept! (fn (c) (contains? first c))))))))
+
+(def (close-kept!)
+  "Close the connections kept for more requests."
+  (for-each close! (remove-kept! (fn (_) #t))))
+
+;; Nothing should arrive on an unused connection, so anything but having to
+;; wait means the server closed it.
+(def- (usable? c)
+  (= (%read (c :handle) (c :memory) SIZE) -1))
+
+(def (reuse key deadline)
+  "A kept connection to key, or nil."
+  (close-old!)
+  (let ((found nil))
+    (remove-kept! (fn (c)
+                    (and (not found)
+                         (equal? (c :key) key)
+                         (begin
+                           (set! found c)
+                           #t))))
+    (cond
+      ((not found) nil)
+      ((usable? found) (set! (found :deadline) deadline) found)
+      (else (close! found) (reuse key deadline)))))

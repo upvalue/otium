@@ -44,6 +44,8 @@ def available():
             features.add('ui')
     if harness.built('c/otium-foreign-control').exists():
         features.add('c-host')
+    if harness.library('libotium-net').exists():
+        features.add('net')
     return features
 
 

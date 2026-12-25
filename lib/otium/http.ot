@@ -1,0 +1,584 @@
+;; http.ot -- HTTP requests.
+;;
+;;   (require otium.http :as http)
+;;
+;;   (http/json (http/fetch "https://api.example.com/items" {:query {:page 2}}))
+;;   (http/fetch url {:json {"name" "otium"} :headers {:authorization token}})
+;;
+;; fetch reads the whole response. open returns as soon as the headers arrive,
+;; and its :body is an input port to read as the body comes:
+;;
+;;   (with ((response (http/open url {:json request})))
+;;     (let loop ()
+;;       (let ((event (http/read-event response)))
+;;         (when event
+;;           (println (event :data))
+;;           (loop)))))
+;;
+;; Waiting parks only the calling thread. To cancel a request, kill or
+;; interrupt its thread, or close the response early.
+;;
+;; A response with an error status is still a response: test it with ok?.
+;; Failing to get one raises an http-error condition, whose :reason is :url,
+;; :resolve, :connect, :tls, :timeout, :redirects or :transfer.
+;;
+;; This is HTTP/1.1, without compression, proxies or cookies.
+
+(ns otium.http)
+
+(require otium.http.connection :as connection :refer (fail))
+(require otium.json :as json-text)
+
+(defclass Response
+  status
+  headers
+  url
+  ;; An input port over the body.
+  body
+  ;; The whole body, after fetch.
+  (content :init nil))
+
+;; lint: allow(shadowed-core-name) called as http/error?; in this file it means HTTP errors
+(def (error? c)
+  "Whether c is the condition raised when a request fails without a response."
+  (and (table? c) (eq? (get c :type) 'http-error)))
+
+(def- (text-of x)
+  (cond
+    ((string? x) x)
+    ((keyword? x) (keyword->string x))
+    ((number? x) (number->string x))
+    (else (error "http: expected a string, keyword or number" x))))
+
+(def- (all? pred items)
+  (nil? (find (fn (x) (not (pred x))) items)))
+
+;; --- URLs -------------------------------------------------------------------
+
+;; A URL is a table of :scheme, :host, :port, :path, which starts with a slash,
+;; and :query, which is nil or starts with a question mark.
+
+(def- (unreserved? byte)
+  (or (<= 97 byte 122) (<= 65 byte 90) (<= 48 byte 57) (= byte 45) (= byte 46) (= byte 95) (= byte 126)))
+
+(def- (percent byte)
+  (str "%" (string-ref "0123456789ABCDEF" (quotient byte 16)) (string-ref "0123456789ABCDEF" (modulo byte 16))))
+
+(def (url-encode text)
+  "Percent-encode text for use as one part of a URL."
+  (let ((out (buffer))
+        (bytes (string->utf8 text)))
+    (dotimes (i (bytevector-length bytes))
+      (let ((byte (bytevector-u8-ref bytes i)))
+        (if (unreserved? byte)
+            (buffer-push! out (integer->char byte))
+            (buffer-push! out (percent byte)))))
+    (buffer->string out)))
+
+(def- (encode-pairs table)
+  (string-join "&"
+               (for ((k v :in table) (out :collect (str (url-encode (text-of k)) "=" (url-encode (text-of v)))))
+                 => out)))
+
+;; Percent-encode what can't stand in a request line, leaving the rest alone.
+(def- (escape text)
+  (let ((out (buffer))
+        (bytes (string->utf8 text)))
+    (dotimes (i (bytevector-length bytes))
+      (let ((byte (bytevector-u8-ref bytes i)))
+        (buffer-push! out
+                      (if (< 32 byte 127)
+                          (integer->char byte)
+                          (percent byte)))))
+    (buffer->string out)))
+
+(def- (first-index text parts start)
+  (for ((part :in parts) (at := (string-length text) (min at (or (string-index text part start) at)))) => at))
+
+(def- (host-character? c)
+  (let ((byte (char->integer c))) (or (unreserved? byte) (= byte 58))))
+
+(def- (parse-authority text url)
+  (let ((bracket (and (string-starts-with? text "[") (string-index text "]")))
+        (colon (string-index text ":" (or bracket 0)))
+        (host (if bracket
+                  (substring text 1 bracket)
+                  (substring text 0 (or colon (string-length text)))))
+        (port (and colon (< (+ colon 1) (string-length text)) (substring text (+ colon 1)))))
+    (when (string-index text "@") (fail :url "put a user name and password in an authorization header, not the URL"))
+    (when (or (equal? host "")
+              (not (all? host-character? (string->list host)))
+              (and bracket (not (= (or colon (string-length text)) (+ bracket 1))))
+              (and port (or (not (digits? port)) (not (<= 1 (string->number port) 65535)))))
+      (fail :url (str "invalid address in " url)))
+    {:host (string-downcase host) :port (and port (string->number port))}))
+
+(def- (digits? text)
+  (and (<= 1 (string-length text) 18) (all? (fn (c) (<= 48 (char->integer c) 57)) (string->list text))))
+
+;; The path and query of text from start on, without any fragment.
+(def- (parse-target text start)
+  (let ((end (first-index text ["#"] start))
+        (question (min end (first-index text ["?"] start)))
+        (path (escape (substring text start question))))
+    {:path (if (string-starts-with? path "/")
+               path
+               (str "/" path))
+     :query (and (< question end) (escape (substring text question end)))}))
+
+(def- (parse-url text)
+  (let ((colon (string-index text "://"))
+        (scheme (and colon (string-downcase (substring text 0 colon)))))
+    (unless (contains? '("http" "https") scheme) (fail :url (str "expected an http or https URL, got " text)))
+    (let ((start (+ colon 3))
+          (end (first-index text ["/" "?" "#"] start))
+          (authority (parse-authority (substring text start end) text))
+          (target (parse-target text end)))
+      {:scheme scheme
+       :host (authority :host)
+       :port (or (authority :port)
+                 (if (equal? scheme "https")
+                     443
+                     80))
+       :path (target :path)
+       :query (target :query)})))
+
+;; Host and port, without the scheme's usual port.
+(def- (authority url)
+  (let ((host (if (string-index (url :host) ":")
+                  (str "[" (url :host) "]")
+                  (url :host))))
+    (if (= (url :port)
+           (if (equal? (url :scheme) "https")
+               443
+               80))
+        host
+        (str host ":" (url :port)))))
+
+(def- (origin url)
+  (str (url :scheme) "://" (authority url)))
+
+(def- (url->string url)
+  (str (origin url) (url :path) (or (url :query) "")))
+
+(def- (add-query url query)
+  (if (or (nil? query) (empty? query))
+      url
+      (put url
+           :query (str (cond
+                         ((not (url :query)) "?")
+                         ((equal? (url :query) "?") "?")
+                         (else (str (url :query) "&")))
+                       (encode-pairs query)))))
+
+;; Resolve the . and .. steps in a path.
+(def- (plain-path path)
+  (let ((steps (cdr (array-to-list (string-split path "/")))))
+    (let loop ((steps steps)
+               (out '()))
+      (if (null? steps)
+          (str "/" (string-join "/" (reverse out)))
+          (let ((step (car steps))
+                (last? (null? (cdr steps))))
+            (cond
+              ((contains? '("." "..") step)
+               (let ((kept (if (and (equal? step "..") (pair? out))
+                               (cdr out)
+                               out)))
+                 (loop (cdr steps)
+                       (if last?
+                           (cons "" kept)
+                           kept))))
+              (else (loop (cdr steps) (cons step out)))))))))
+
+;; The URL a redirect from url leads to.
+(def- (follow-link url link)
+  (def (with-target target)
+    (put (put url :path (plain-path (target :path))) :query (target :query)))
+  (let ((scheme (string-index link "://")))
+    (cond
+      ((and scheme (= scheme (first-index link ["/" "?" "#" ":"] 0))) (parse-url link))
+      ((string-starts-with? link "//") (parse-url (str (url :scheme) ":" link)))
+      ((string-starts-with? link "/") (with-target (parse-target link 0)))
+      ((string-starts-with? link "?") (put url :query ((parse-target link 0) :query)))
+      ((or (equal? link "") (string-starts-with? link "#")) url)
+      (else (let ((steps (string-split (url :path) "/"))
+                  (folder (string-join "/" (take (- (length steps) 1) steps))))
+              (with-target (parse-target (str folder "/" link) 0)))))))
+
+;; --- Requests ---------------------------------------------------------------
+
+(def- (token? name)
+  (and (not (equal? name ""))
+       (all? (fn (c) (or (unreserved? (char->integer c)) (string-index "!#$%&'*+^`|" (str c)))) (string->list name))))
+
+(def- (check-header! name value)
+  (when (contains? '("content-length" "transfer-encoding") name) (error (str "http: " name " is set from the body")))
+  (when (or (not (token? name)) (string-index value "\n") (string-index value "\r") (string-index value "\0"))
+    (error (str "http: invalid header " name))))
+
+(def- option-names '(:method :headers :query :json :form :body :redirects :timeout :connect-timeout :idle-timeout))
+
+(def- (check-options! options)
+  (for-each (fn (name) (unless (contains? option-names name) (error (str "http: unknown option " name))))
+            (keys options))
+  (when (> (length (filter (fn (name) (contains? options name)) '(:json :form :body))) 1)
+    (error "http: give only one of :json, :form and :body")))
+
+;; What to send, as a table that redirects can change.
+(def- (request-of url options)
+  (check-options! options)
+  (let ((body (cond
+                ((contains? options :json) (json-text/encode (options :json)))
+                ((contains? options :form) (encode-pairs (options :form)))
+                (else (options :body))))
+        (method (string-upcase (text-of (get options
+                                             :method (if body
+                                                         :post
+                                                         :get)))))
+        (headers {"user-agent" "otium" "accept" "*/*"}))
+    (unless (token? method) (error (str "http: invalid method " method)))
+    (cond
+      ((contains? options :json) (put! headers "content-type" "application/json"))
+      ((contains? options :form) (put! headers "content-type" "application/x-www-form-urlencoded"))
+      (body (put! headers "content-type" "application/octet-stream")))
+    (for ((k v :in (get options :headers {})))
+      (let ((name (string-downcase (text-of k)))
+            (value (text-of v)))
+        (check-header! name value)
+        (put! headers name value)))
+    {:url (add-query (parse-url url) (options :query))
+     :method method
+     :headers headers
+     :body (if (string? body)
+               (string->utf8 body)
+               body)
+     :redirects (get options
+                     :redirects (if (contains? '("GET" "HEAD") method)
+                                    10
+                                    0))
+     :deadline (connection/after (options :timeout))
+     :connect-timeout (get options :connect-timeout 30)
+     :idle-timeout (get options :idle-timeout 300)}))
+
+(def- (request-bytes request)
+  (let ((url (request :url))
+        (body (request :body))
+        (headers (request :headers))
+        (out (buffer)))
+    (def (line text)
+      (buffer-push! out text)
+      (buffer-push! out "\r\n"))
+    (line (str (request :method) " " (url :path) (or (url :query) "") " HTTP/1.1"))
+    (unless (contains? headers "host") (line (str "host: " (authority url))))
+    (for ((name value :in headers))
+      (line (str name ": " value)))
+    (when (or body (contains? '("POST" "PUT" "PATCH") (request :method)))
+      (line (str "content-length: "
+                 (if body
+                     (bytevector-length body)
+                     0))))
+    (line "")
+    (let ((head (string->utf8 (buffer->string out))))
+      (if body
+          (bytevector-append head body)
+          head))))
+
+;; --- Reading responses ------------------------------------------------------
+
+(def- (malformed)
+  (fail :transfer "the server sent something that isn't HTTP"))
+
+;; The status and whether the version is 1.1, from HTTP/1.1 200 OK.
+(def- (parse-status line)
+  (let ((parts (string-split line " ")))
+    (if (and (>= (length parts) 2)
+             (string-starts-with? line "HTTP/1.")
+             (= (string-length (parts 1)) 3)
+             (digits? (parts 1)))
+        [(string->number (parts 1)) (equal? (parts 0) "HTTP/1.1")]
+        (malformed))))
+
+(def- (receive-headers c)
+  (let ((headers {}))
+    (let loop ((count 0))
+      (let ((line (connection/receive-line! c)))
+        (unless (equal? line "")
+          (let ((colon (string-index line ":")))
+            (when (or (not colon) (> count 1000)) (malformed))
+            (let ((name (string-downcase (substring line 0 colon)))
+                  (value (string-trim (substring line (+ colon 1)))))
+              (unless (token? name) (malformed))
+              (put! headers
+                    name
+                    (if (contains? headers name)
+                        (str (headers name) ", " value)
+                        value))))
+          (loop (+ count 1)))))
+    headers))
+
+;; Whether a comma-separated header value has a word.
+(def- (has-word? value word)
+  (contains? (map (fn (part) (string-downcase (string-trim part))) (string-split (or value "") ",")) word))
+
+;; How the end of the body is marked: its length, :chunked, or nil when it
+;; ends with the connection.
+(def- (body-length method status headers)
+  (let ((encoding (headers "transfer-encoding"))
+        (lengths (map string-trim (string-split (get headers "content-length" "") ","))))
+    (cond
+      ((or (equal? method "HEAD") (contains? '(204 304) status)) 0)
+      (encoding (and (string-ends-with? (string-downcase encoding) "chunked") :chunked))
+      ((not (contains? headers "content-length")) nil)
+      ;; A repeated length has to agree.
+      ((and (digits? (lengths 0)) (all? (fn (n) (equal? n (lengths 0))) lengths)) (string->number (lengths 0)))
+      (else (malformed)))))
+
+;; The size on the line before a chunk, which may go on after a semicolon.
+(def- (chunk-size line)
+  (let ((digits (string-trim (substring line 0 (first-index line [";"] 0)))))
+    (unless (<= 1 (string-length digits) 15) (malformed))
+    (for ((c :in (string->list (string-downcase digits)))
+          (size := 0 (+ (* size 16) (or (string-index "0123456789abcdef" (str c)) (malformed)))))
+      => size)))
+
+;; An input port over the body arriving on c. Its :read is called from C and
+;; can't park, so it returns what to wait for and carries on from left and next.
+;; The connection is kept once the body ends, if keep? says it can be.
+(def- (body-port c size keep?)
+  (let ((chunked? (eq? size :chunked))
+        ;; Bytes left in the body or this chunk, or nil until the connection closes.
+        (left (if chunked?
+                  0
+                  size))
+        ;; What a chunked body has next: :size, :data, :end after the data, or
+        ;; :trailer after the last chunk.
+        (next (if chunked?
+                  :size
+                  :data))
+        (done? #f))
+    (def (finish!)
+      (set! done? #t)
+      (if (and keep? left)
+          (connection/keep! c)
+          (connection/close! c)))
+    ;; Take one line of the chunk syntax, or return nil.
+    (def (step!)
+      (let ((line (connection/take-line! c)))
+        (when line
+          (case next
+            ((:size)
+             (set! left (chunk-size line))
+             (set! next
+                   (if (= left 0)
+                       :trailer
+                       :data)))
+            ((:end) (unless (equal? line "") (malformed)) (set! next :size))
+            (else (when (equal? line "") (finish!)))))
+        line))
+    (def (receive then)
+      (let ((n (connection/fill! c)))
+        (cond
+          ((array? n) n)
+          ((> n 0) (then))
+          ((not left) (finish!) (eof-object))
+          (else (fail :transfer "the connection closed before the response ended")))))
+    (def (read! bytes start end)
+      (cond
+        (done? (eof-object))
+        ((eq? next :data)
+         (let ((n (connection/take! c
+                                    bytes
+                                    start
+                                    (if left
+                                        (min end (+ start left))
+                                        end))))
+           (if (= n 0)
+               (receive (fn () (read! bytes start end)))
+               (begin
+                 (when left
+                   (set! left (- left n))
+                   (when (= left 0)
+                     (if chunked?
+                         (set! next :end)
+                         (finish!))))
+                 n))))
+        ((step!) (read! bytes start end))
+        (else (receive (fn () (read! bytes start end))))))
+    (when (eq? size 0) (finish!))
+    (make-input-port "http response"
+                     {:read read!
+                      :close (fn ()
+                               (unless done?
+                                 (set! done? #t)
+                                 (connection/close! c)))})))
+
+;; Send a request on c and return its response, with the body still to read.
+(def- (converse c request)
+  (connection/closing-unless-done c
+                                  (set! (c :idle-timeout) (request :idle-timeout))
+                                  (connection/send! c (request-bytes request))
+                                  (let loop ()
+                                    (let ((status+keep (parse-status (connection/receive-line! c)))
+                                          (status (status+keep 0))
+                                          (headers (receive-headers c)))
+                                      ;; The 100s come before the real response.
+                                      (if (< status 200)
+                                          (loop)
+                                          (make Response
+                                                :status status
+                                                :headers headers
+                                                :url (url->string (request :url))
+                                                :body (body-port c
+                                                                 (body-length (request :method) status headers)
+                                                                 (and (status+keep 1)
+                                                                      (not (has-word? (headers "connection")
+                                                                                      "close"))))))))))
+
+(def- (exchange request)
+  (let ((url (request :url))
+        (key (origin url))
+        (kept (connection/reuse key (request :deadline))))
+    (def (start)
+      (converse (connection/connect key
+                                    (url :host)
+                                    (url :port)
+                                    (equal? (url :scheme) "https")
+                                    (request :connect-timeout)
+                                    (request :deadline))
+                request))
+    (if kept
+        (try
+          (converse kept request)
+          ;; The server may have closed it just as this began. Only requests
+          ;; that do no harm twice are sent again.
+          (catch (error? c)
+            (if (and (eq? (c :reason) :transfer) (contains? '("GET" "HEAD" "PUT" "DELETE" "OPTIONS") (request :method)))
+                (start)
+                (error c))))
+        (start))))
+
+;; The request a redirect asks for.
+(def- (redirected request status location)
+  (let ((url (follow-link (request :url) location))
+        (method (request :method))
+        (get? (or (and (= status 303) (not (equal? method "HEAD")))
+                  (and (contains? '(301 302) status) (equal? method "POST"))))
+        (same? (equal? (origin url) (origin (request :url)))))
+    (def (keep-header? name)
+      (cond
+        ((and get? (string-starts-with? name "content-")) #f)
+        (same? #t)
+        (else (contains? '("user-agent" "accept" "accept-language" "content-type") name))))
+    (let ((next (copy request))
+          (headers {}))
+      (for ((name value :in (request :headers)))
+        (when (keep-header? name) (put! headers name value)))
+      (put! next :url url)
+      (put! next :headers headers)
+      (put! next :redirects (- (request :redirects) 1))
+      (when get?
+        (put! next :method "GET")
+        (put! next :body nil))
+      next)))
+
+(def- (perform request)
+  (let ((response (exchange request))
+        (status (response :status))
+        (location (header response "location")))
+    (if (or (not location) (not (contains? '(301 302 303 307 308) status)) (not (request :follow?)))
+        response
+        (begin
+          ;; Reading a short body lets the connection be used again.
+          (defer
+            (read-bytevector 4096 (response :body))
+            (close response nil))
+          (when (= (request :redirects) 0) (fail :redirects "too many redirects"))
+          (perform (redirected request status location))))))
+
+(def (open url &optional (options {}))
+  "Send a request and return its Response once the headers arrive, with the body left to read from the input port :body. Close the response when done, usually by opening it in with.
+options:
+  :method           a keyword or string; :post when there is a body, otherwise :get
+  :headers          a table; names are strings or keywords
+  :query            a table to add to the URL
+  :json             a value to send as JSON
+  :form             a table to send as a URL-encoded form
+  :body             a string or bytevector to send as it is
+  :redirects        how many to follow: 10 for GET and HEAD, otherwise 0. One
+                    that leads to another server is sent only the user-agent,
+                    accept, accept-language and content-type headers
+  :timeout          seconds for the whole request, body included; none by default
+  :connect-timeout  seconds to connect; 30
+  :idle-timeout     seconds to wait while nothing arrives; 300, or #f for no limit"
+  (let ((request (request-of url options))) (perform (put request :follow? (> (request :redirects) 0)))))
+
+(defmethod (close (response Response) outcome)
+  (close-port (response :body)))
+
+(def (fetch url &optional (options {}))
+  "Send a request, read the whole response and return it. Takes open's options. Get the body with text, json or bytes."
+  (with ((response (open url options)))
+        (let ((content (bytes response)))
+          (make Response
+                :status (response :status)
+                :headers (response :headers)
+                :url (response :url)
+                :body (open-input-bytevector content)
+                :content content))))
+
+;; --- Using responses --------------------------------------------------------
+
+(def (ok? response)
+  "Whether the status is 200 to 299."
+  (<= 200 (response :status) 299))
+
+(def (header response name)
+  "The value of a response header, or nil. name is a string or keyword in any case. Values of a repeated header are joined with commas."
+  (get (response :headers) (string-downcase (text-of name))))
+
+(def (bytes response)
+  "The rest of the body as a bytevector; after fetch, always the whole body."
+  (or (response :content)
+      (let loop ((pieces '()))
+        (let ((piece (read-bytevector 65536 (response :body))))
+          (if (eof-object? piece)
+              (apply bytevector-append (reverse pieces))
+              (loop (cons piece pieces)))))))
+
+(def (text response)
+  "What bytes returns, as a string. It must be UTF-8."
+  (utf8->string (bytes response)))
+
+(def (json response)
+  "What bytes returns, parsed as JSON; see otium.json/parse."
+  (json-text/parse (text response)))
+
+(def (read-event response)
+  "The next server-sent event of a text/event-stream body, or nil at the end: a table with :event, \"message\" unless the server names it, :data, and :id if it has one."
+  (let loop ((event {:event "message"})
+             (data '()))
+    (let ((line (read-line (response :body))))
+      (cond
+        ((eof-object? line) nil)
+        ((equal? line "")
+         (if (null? data)
+             (loop {:event "message"} '())
+             (put event :data (string-join "\n" (reverse data)))))
+        (else (let ((colon (string-index line ":"))
+                    (field (if colon
+                               (substring line 0 colon)
+                               line))
+                    (raw (if colon
+                             (substring line (+ colon 1))
+                             ""))
+                    (value (if (string-starts-with? raw " ")
+                               (substring raw 1)
+                               raw)))
+                (cond
+                  ((equal? field "data") (loop event (cons value data)))
+                  ((equal? field "event") (loop (put event :event value) data))
+                  ((equal? field "id") (loop (put event :id value) data))
+                  ;; Comments, which servers send to keep the connection open, and
+                  ;; fields this doesn't know.
+                  (else (loop event data)))))))))

@@ -1,0 +1,333 @@
+;; llm/chat.ot -- language models, over the chat completions API that
+;; OpenRouter, OpenAI and most local servers speak.
+;;
+;;   (require llm.chat :as llm)
+;;
+;;   (def reply
+;;     (llm/stream (llm/openrouter)
+;;                 {:model "openai/gpt-4o-mini" :messages [(llm/user "Hello")]}
+;;                 (fn (event) (when (eq? (event :type) :text) (display (event :text))))))
+;;   (llm/text reply)
+;;
+;; Messages are the API's own JSON, as tables with string keys. A reply's
+;; :message goes back into the next request as it is, which keeps the reasoning
+;; some models need to see again.
+;;
+;; This makes one request. Running tools and asking again is up to the caller:
+;;
+;;   (push! messages (reply :message))
+;;   (for-each (fn (call) (push! messages (llm/tool-result call (run call))))
+;;             (llm/tool-calls reply))
+
+(ns llm.chat)
+
+(require otium.http :as http)
+(require otium.json :as json)
+(require otium.process :as process)
+(require otium.thread :as thread)
+
+;; --- Providers --------------------------------------------------------------
+
+(def (provider url &optional (key nil) (headers {}))
+  "A server to ask: the URL before /chat/completions, a key if it wants one, and any more headers to send."
+  {:url url :key key :headers headers})
+
+(def (openrouter &optional (key (process/getenv "OPENROUTER_API_KEY")))
+  "OpenRouter, with the key in OPENROUTER_API_KEY unless one is given."
+  (unless key (error "llm: OPENROUTER_API_KEY is not set"))
+  (provider "https://openrouter.ai/api/v1" key))
+
+;; --- Messages ---------------------------------------------------------------
+
+(def (system text)
+  {"role" "system" "content" text})
+
+(def (user text)
+  {"role" "user" "content" text})
+
+(def (tool name description parameters)
+  "A tool to offer in a request's :tools. parameters is a JSON Schema for an object."
+  {"type" "function" "function" {"name" name "description" description "parameters" parameters}})
+
+(def (tool-result call text)
+  "The message that answers one of tool-calls."
+  {"role" "tool" "tool_call_id" (call :id) "content" text})
+
+;; --- Errors -----------------------------------------------------------------
+
+;; lint: allow(shadowed-core-name) called as llm/error?; in this file it means model errors
+(def (error? c)
+  "Whether c is the condition raised when a request fails. It has:
+  :status     the HTTP status or the like, or nil when there was no answer
+  :code       the server's name for the error, or nil
+  :partial    what had arrived when a reply broke off, as stream returns it, or nil
+  :retry      whether asking again may help"
+  (and (table? c) (eq? (get c :type) 'llm-error)))
+
+(def- (failure message fields)
+  (let ((c {:type 'llm-error :message (str "llm: " message)}))
+    (for ((k v :in fields))
+      (put! c k v))
+    c))
+
+;; A field of parsed JSON, or nil when it is missing or null.
+(def- (field table name)
+  (let ((value (and (table? table) (get table name))))
+    (if (eq? value json/null)
+        nil
+        value)))
+
+(def- (text-field table name)
+  (let ((value (field table name))) (and (string? value) (not (equal? value "")) value)))
+
+(def- retry-statuses '(408 429 500 502 503 504 529))
+
+;; The condition for an error object, {"code" ... "message" ...}, which some
+;; servers shorten to a string.
+(def- (failure-of problem status)
+  (let ((code (field problem "code"))
+        (status (or status (and (int? code) code))))
+    (failure (or (text-field problem "message") (and (string? problem) problem) (str "the server answered " status))
+             {:status status
+              :code (or (text-field (field problem "metadata") "error_type")
+                        (text-field problem "code")
+                        (text-field problem "type"))
+              :retry (contains? retry-statuses status)})))
+
+;; --- Replies ----------------------------------------------------------------
+
+;; A reply being put together from the pieces in a stream.
+(def- (new-reply)
+  {:text (buffer)
+   :reasoning (buffer)
+   :reasoning-field nil
+   :details []
+   :calls []
+   :finish nil
+   :usage nil
+   :model nil
+   :id nil})
+
+;; Add a piece of a tool call to the call it continues. Servers number them,
+;; though some leave the number out and send each call whole.
+(def- (add-call! reply piece emit)
+  (let ((calls (reply :calls))
+        (index (field piece "index"))
+        (id (text-field piece "id"))
+        (function (field piece "function"))
+        (known (if index
+                   (find (fn (call) (equal? (call :index) index)) calls)
+                   (and (not id) (last calls))))
+        (call (or known {:index index :id nil :name nil :arguments (buffer) :fields {}})))
+    (unless known (push! calls call))
+    (when id (put! call :id id))
+    (when (text-field function "name")
+      (unless (call :name)
+        (put! call :name (function "name"))
+        (emit {:type :tool-call :id (call :id) :name (call :name)})))
+    (when (text-field function "arguments") (buffer-push! (call :arguments) (function "arguments")))
+    ;; Some providers attach more, such as signatures, and want it back.
+    (for ((k v :in piece))
+      (unless (contains? '("index" "id" "type" "function") k) (put! (call :fields) k v)))))
+
+;; Reasoning arrives in blocks. A text or summary block is split over several
+;; pieces with the same index, and its signature may come last.
+(def- (add-detail! details piece)
+  (let ((block (last details))
+        (kind (field piece "type"))
+        (part (cond
+                ((equal? kind "reasoning.text") "text")
+                ((equal? kind "reasoning.summary") "summary")
+                (else nil))))
+    (if (and part block (equal? (field block "type") kind) (equal? (field block "index") (field piece "index")))
+        (for ((k v :in piece))
+          (cond
+            ((equal? k part) (put! block k (str (or (field block k) "") (or (field piece k) ""))))
+            ((not (eq? v json/null)) (put! block k v))
+            (else nil)))
+        (push! details (copy piece)))))
+
+(def- (add-choice! reply choice emit)
+  (let ((delta (field choice "delta"))
+        (text (text-field delta "content"))
+        (reasoning-field (find (fn (name) (text-field delta name)) ["reasoning" "reasoning_content"])))
+    (when reasoning-field
+      (put! reply :reasoning-field reasoning-field)
+      (buffer-push! (reply :reasoning) (delta reasoning-field))
+      (emit {:type :reasoning :text (delta reasoning-field)}))
+    (for-each (fn (piece) (add-detail! (reply :details) piece)) (or (field delta "reasoning_details") []))
+    (when text
+      (buffer-push! (reply :text) text)
+      (emit {:type :text :text text}))
+    (for-each (fn (piece) (add-call! reply piece emit)) (or (field delta "tool_calls") []))
+    (when (field choice "finish_reason") (put! reply :finish (choice "finish_reason")))))
+
+(def- (message-of reply)
+  (let ((text (buffer->string (reply :text)))
+        (message {"role" "assistant"
+                  "content" (if (and (equal? text "") (not (empty? (reply :calls))))
+                                json/null
+                                text)}))
+    (cond
+      ((not (empty? (reply :details))) (put! message "reasoning_details" (reply :details)))
+      ((reply :reasoning-field) (put! message (reply :reasoning-field) (buffer->string (reply :reasoning)))))
+    (unless (empty? (reply :calls))
+      (put! message
+            "tool_calls"
+            (map (fn (call)
+                   (let ((out (copy (call :fields))))
+                     (put! out "id" (call :id))
+                     (put! out "type" "function")
+                     (put! out "function" {"name" (call :name) "arguments" (buffer->string (call :arguments))})
+                     out))
+                 (reply :calls))))
+    message))
+
+(def- (finished reply)
+  {:message (message-of reply)
+   :finish-reason (reply :finish)
+   :usage (reply :usage)
+   :model (reply :model)
+   :id (reply :id)})
+
+(def (text reply)
+  "The text of what stream returned."
+  (or (text-field (reply :message) "content") ""))
+
+(def (tool-calls reply)
+  "The tools a reply asks for, as an array of tables with :id, :name and :arguments, a table. When the model's arguments aren't a JSON object, :arguments is nil and :problem says why. Check that the arguments fit the tool before using them, and :finish-reason, since a reply cut short by length can end in the middle of a call."
+  (map (fn (call)
+         (let ((function (call "function"))
+               (source (if (equal? (string-trim (function "arguments")) "")
+                           "{}"
+                           (function "arguments")))
+               (parsed (try
+                         (json/parse source)
+                         (catch c (condition-message c))))
+               (out {:id (call "id") :name (function "name")}))
+           (if (table? parsed)
+               (put! out :arguments parsed)
+               (put! out
+                     :problem (if (string? parsed)
+                                  parsed
+                                  "expected a JSON object")))
+           out))
+       (or (field (reply :message) "tool_calls") [])))
+
+;; --- Requests ---------------------------------------------------------------
+
+;; Options are the API's, as keywords with hyphens: :max-tokens is max_tokens.
+(def- (body-of request)
+  (let ((body {"stream" #t "stream_options" {"include_usage" #t}}))
+    (for ((k v :in request))
+      (unless (eq? k :retries)
+        (put! body
+              (string-replace (if (keyword? k)
+                                  (keyword->string k)
+                                  k)
+                              "-"
+                              "_")
+              v)))
+    (unless (and (body "model") (body "messages")) (error "llm: a request needs :model and :messages"))
+    body))
+
+(def- (headers-of provider)
+  (let ((headers {"accept" "text/event-stream"}))
+    (when (provider :key) (put! headers "authorization" (str "Bearer " (provider :key))))
+    (for ((k v :in (provider :headers)))
+      (put! headers k v))
+    headers))
+
+;; Seconds the server asked to wait, or nil.
+(def- (asked-wait response)
+  (let ((after (string->number (or (http/header response "retry-after") "")))
+        ;; Milliseconds since 1970.
+        (reset (string->number (or (http/header response "x-ratelimit-reset") ""))))
+    (cond
+      (after (max 0 after))
+      ((and reset (> reset 1000000000000)) (max 0 (- (/ reset 1000.0) (current-second))))
+      (else nil))))
+
+(def- (refused response)
+  (let ((body (try
+                (http/json response)
+                (catch _ nil)))
+        (c (failure-of (or (field body "error") body) (response :status))))
+    (put! c :wait (asked-wait response))
+    (when (equal? (http/header response "x-should-retry") "false") (put! c :retry #f))
+    c))
+
+;; Read the events of a reply. A reply without a finish reason was cut off.
+(def- (receive response emit)
+  (let ((reply (new-reply)))
+    (def (broken c)
+      (put! c :partial (finished reply))
+      (error c))
+    (let loop ()
+      (let ((event (try
+                     (http/read-event response)
+                     (catch (http/error? c) (broken (failure (condition-message c) {:retry #t}))))))
+        (when (and event (not (equal? (event :data) "[DONE]")))
+          (let ((chunk (try
+                         (json/parse (event :data))
+                         (catch _ (broken (failure "the server sent an event that isn't JSON" {:retry #t})))))
+                (choices (field chunk "choices"))
+                (choice (and choices (not (empty? choices)) (choices 0)))
+                (problem (or (field chunk "error") (field choice "error"))))
+            (when problem (broken (failure-of problem nil)))
+            (for-each (fn (name)
+                        (when (field chunk (keyword->string name)) (put! reply name (chunk (keyword->string name)))))
+                      '(:usage :model :id))
+            (when choice (add-choice! reply choice emit)))
+          (loop))))
+    (unless (reply :finish) (broken (failure "the reply ended early" {:retry #t})))
+    (finished reply)))
+
+(def- (attempt provider body emit)
+  (let ((response (try
+                    (http/open (str (provider :url) "/chat/completions") {:headers (headers-of provider) :json body})
+                    (catch (http/error? c)
+                      (error (failure (condition-message c) {:retry (not (contains? '(:url :tls) (c :reason)))}))))))
+    (with ((response response)) (unless (http/ok? response) (error (refused response))) (receive response emit))))
+
+;; The longest wait to sit through before trying again. Past it the caller
+;; gets the error, and can decide.
+(def- WAIT-LIMIT 60)
+
+;; Seconds to wait before retry number n, from 0: doubling from half a second,
+;; plus up to a quarter so that clients don't all return at once.
+(def- (backoff n)
+  (* (min 8 (* 0.5 (expt 2 n))) (+ 1 (/ (modulo (current-jiffy) 1000) 4000.0))))
+
+(def (stream provider request &optional (on-event (fn (_) nil)))
+  "Ask a model and return its whole reply, calling on-event with each piece as it arrives.
+request has :model, :messages and any other option of the API, such as :tools, :max-tokens, :temperature or :reasoning, and:
+  :retries  how many more times to try after a rate limit, a busy server or a
+            broken connection; 2. A reply that has begun is never asked for again
+Events have a :type:
+  :text       more :text of the answer
+  :reasoning  more :text of the model's reasoning, from models that show it
+  :tool-call  the model started asking for the tool :name; the whole call is in the reply
+  :retry      trying again in :seconds, because of :error
+The reply has :message, to send back in the next request; :finish-reason, as the API gives it, such as \"stop\", \"tool_calls\" or \"length\"; :usage, or nil; :model; and :id. See text and tool-calls.
+Raises an error? condition when there is no reply, or not all of one."
+  (let ((body (body-of request))
+        (retries (get request :retries 2)))
+    (let loop ((n 0))
+      (let ((begun? #f)
+            (result (try
+                      (attempt provider
+                               body
+                               (fn (event)
+                                 (set! begun? #t)
+                                 (on-event event)))
+                      (catch (error? c)
+                        (let ((seconds (+ (or (c :wait) 0) (backoff n))))
+                          (when (or begun? (not (c :retry)) (>= n retries) (> seconds WAIT-LIMIT)) (error c))
+                          (on-event {:type :retry :seconds seconds :error c})
+                          seconds)))))
+        (if (table? result)
+            result
+            (begin
+              (thread/sleep result)
+              (loop (+ n 1))))))))

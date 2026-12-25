@@ -1,0 +1,132 @@
+;; Run by tests/llm/tests.py, whose server answers by the name of the model.
+(require llm.chat :as llm)
+(require otium.json :as json)
+(require otium.process :as process)
+(require otium.test :refer (check fails? report))
+
+(def url (car (array-to-list (list-to-array (process/arguments)))))
+
+(def server (llm/provider url "secret" {"x-more" "1"}))
+
+(def events [])
+
+(def (ask model &optional (more {}))
+  (set! events [])
+  (let ((request {:model model :messages [(llm/user "hi")]}))
+    (for ((k v :in more))
+      (put! request k v))
+    (llm/stream server request (fn (event) (push! events event)))))
+
+(def (failure-from model &optional (more {:retries 0}))
+  (try
+    (begin
+      (ask model more)
+      nil)
+    (catch (llm/error? c) c)))
+
+(def (count-of type)
+  (length (filter (fn (event) (eq? (event :type) type)) events)))
+
+(def (pieces type)
+  (string-join "|" (map (fn (event) (event :text)) (filter (fn (event) (eq? (event :type) type)) events))))
+
+(def (tries model)
+  (string->number (llm/text (ask "seen" {:messages [(llm/user model)]}))))
+
+;; Text, usage and what is sent.
+(for-each (fn (model)
+            (let ((reply (ask model)))
+              (check "Hello é🙂" (llm/text reply))
+              (check "Hel|lo é🙂" (pieces :text))
+              (check "stop" (reply :finish-reason))
+              (check 8 ((reply :usage) "total_tokens"))
+              (check "test/model" (reply :model))
+              (check "assistant" ((reply :message) "role"))
+              (check 0 (length (llm/tool-calls reply)))))
+          ["hello" "usage-alone" "no-done"])
+
+(def add (llm/tool "add" "Add numbers" {"type" "object" "properties" {"x" {"type" "number"}}}))
+
+(let ((echo (json/parse (llm/text (ask "echo" {:max-tokens 5 :tools [add] "top_p" 0.5 :retries 1}))))
+      (request (echo "request")))
+  (check "Bearer secret" (echo "key"))
+  (check "1" (echo "more"))
+  (check #t (request "stream"))
+  (check 5 (request "max_tokens"))
+  (check 0.5 (request "top_p"))
+  (check nil (request "retries"))
+  (check "add" ((((request "tools") 0) "function") "name"))
+  (check "hi" (((request "messages") 0) "content")))
+
+;; Tool calls, and sending the results back.
+(let ((reply (ask "tools"))
+      (calls (llm/tool-calls reply)))
+  (check "tool_calls" (reply :finish-reason))
+  (check ["add" "now" "bad" "list"] (map (fn (call) (call :name)) calls))
+  (check 4 (count-of :tool-call))
+  (check "a" ((events 0) :id))
+  (check 3 (+ (((calls 0) :arguments) "x") (((calls 0) :arguments) "y")))
+  (check #t (empty? ((calls 1) :arguments)))
+  (check nil ((calls 2) :arguments))
+  (check #t (string? ((calls 2) :problem)))
+  (check "expected a JSON object" ((calls 3) :problem))
+  (let ((messages [(llm/user "hi") (reply :message) (llm/tool-result (calls 0) "3")])
+        (sent (((json/parse (llm/text (ask "echo" {:messages messages}))) "request") "messages")))
+    (check json/null ((sent 1) "content"))
+    (check "{\"x\": 1, \"y\": 2}" (((((sent 1) "tool_calls") 0) "function") "arguments"))
+    (check nil ((((sent 1) "tool_calls") 0) "index"))
+    (check "s" (((((sent 1) "tool_calls") 1) "extra_content") "signature"))
+    (check "a" ((sent 2) "tool_call_id"))))
+(check ["a" "b"] (map (fn (call) (call :id)) (llm/tool-calls (ask "whole-tools"))))
+
+;; Reasoning goes back as it came.
+(let ((reply (ask "reasoning"))
+      (details ((reply :message) "reasoning_details")))
+  (check "Let me| think" (pieces :reasoning))
+  (check 2 (length details))
+  (check "Let me think" ((details 0) "text"))
+  (check "sig" ((details 0) "signature"))
+  (check "xyz" ((details 1) "data"))
+  (check nil ((reply :message) "reasoning")))
+(check "hmm" (((ask "local-reasoning") :message) "reasoning_content"))
+
+;; Errors, with what had arrived.
+(let ((c (failure-from "bad-key" {})))
+  (check 401 (c :status))
+  (check "llm: No auth credentials found" (condition-message c))
+  (check 1 (tries "bad-key")))
+(check "llm: model not loaded" (condition-message (failure-from "plain-error")))
+(let ((c (failure-from "breaks" {})))
+  (check 502 (c :status))
+  (check "provider_unavailable" (c :code))
+  (check "part" (llm/text (c :partial)))
+  (check "a reply that has begun isn't asked for again" 1 (tries "breaks")))
+(check "llm: the reply ended early" (condition-message (failure-from "cut")))
+(check "part" (llm/text ((failure-from "garbage") :partial)))
+(check #t (fails? (fn () (llm/stream server {:model "hello"}))))
+
+;; Trying again.
+(for-each (fn (model)
+            (check model "Hello é🙂" (llm/text (ask model)))
+            (check 1 (count-of :retry))
+            (check 2 (tries model)))
+          ["limited-once" "breaks-first" "reset-once"])
+(let ((c (failure-from "down" {:retries 1})))
+  (check 503 (c :status))
+  (check "llm: the server answered 503" (condition-message c))
+  (check 2 (tries "down")))
+(for-each (fn (model)
+            (check model 429 ((failure-from model {}) :status))
+            (check 1 (tries model)))
+          ["limited-long" "too-large"])
+(check nil
+       (try
+         (llm/stream (llm/provider "http://127.0.0.1:1/v1") {:model "m" :messages [] :retries 0})
+         (catch (llm/error? c) (c :status))))
+
+;; An error in the callback is the caller's own.
+(check :mine (try
+               (llm/stream server {:model "hello" :messages []} (fn (_) (error {:type :mine :message "mine"})))
+               (catch c (c :type))))
+
+(report "llm chat")

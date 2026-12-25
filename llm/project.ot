@@ -1,0 +1,2 @@
+; llm modules are llm.* under this directory, so the load path is its parent.
+(paths "..")

@@ -1,0 +1,27 @@
+;; Ask a model one question from the command line:
+;;   ./otium llm/ask.ot -- MODEL QUESTION
+;; It uses OPENROUTER_API_KEY, or the server in LLM_URL, such as
+;; http://localhost:11434/v1, with LLM_KEY if that needs one.
+(require llm.chat :as llm)
+(require otium.process :as process)
+
+(def arguments (array-to-list (list-to-array (process/arguments))))
+
+(unless (= (length arguments) 2) (error "usage: ./otium llm/ask.ot -- MODEL QUESTION"))
+
+(def server
+  (let ((url (process/getenv "LLM_URL")))
+    (if url
+        (llm/provider url (process/getenv "LLM_KEY"))
+        (llm/openrouter))))
+
+(def reply
+  (llm/stream server
+              {:model (car arguments) :messages [(llm/user (cadr arguments))]}
+              (fn (event)
+                (when (eq? (event :type) :text)
+                  (display (event :text))
+                  (flush-output-port)))))
+
+(newline)
+(println (str (reply :model) ", " (reply :finish-reason) ", " (reply :usage)))

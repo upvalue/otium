@@ -1,0 +1,44 @@
+#!/bin/sh
+# Run a command with a private Rex server, which stops when the command ends:
+#
+#     tools/rex-server [--state DIR] COMMAND [ARG...]
+#
+# MANSE_REX_SERVER and REX_SERVER name the private server for the command and
+# for the terminals the server runs. Without REX_SERVER, rex commands typed in
+# those terminals would act on your own server. State is thrown away unless
+# --state keeps it.
+set -eu
+state=
+if [ "${1-}" = --state ]; then
+    state=$2
+    shift 2
+fi
+[ $# -gt 0 ] || { sed -n '2,5p' "$0" | cut -c3- >&2; exit 2; }
+command -v rex >/dev/null || { echo 'rex-server: rex is not installed' >&2; exit 127; }
+
+# Socket paths are limited to about 100 bytes, so this can't be in TMPDIR.
+dir=$(mktemp -d /tmp/rex-dev.XXXXXX)
+unset REX_BLOCK REX_SESSION REX_CLIENT
+export REX_SERVER="unix://$dir/s.sock" REX_AUTOSTART=0
+export MANSE_REX_SERVER="$REX_SERVER"
+: >"$dir/init.lua"
+mkdir -p "${state:=$dir/state}"
+rex server run --listen "$REX_SERVER" --state-dir "$state" --config "$dir/init.lua" >"$dir/log" 2>&1 &
+server=$!
+finish() {
+    kill "$server" 2>/dev/null || true
+    wait "$server" 2>/dev/null || true
+    rm -rf "$dir"
+}
+trap finish EXIT
+trap 'exit 130' INT TERM HUP
+tries=0
+until [ -S "$dir/s.sock" ]; do
+    tries=$((tries + 1))
+    if [ $tries -gt 100 ] || ! kill -0 "$server" 2>/dev/null; then
+        cat "$dir/log" >&2
+        exit 1
+    fi
+    sleep 0.05
+done
+"$@"

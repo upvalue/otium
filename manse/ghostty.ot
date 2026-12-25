@@ -270,6 +270,9 @@
                  ((private %terminal-free) "ghostty_terminal_free" (pointer) void #t)
                  ((private %terminal-set) "ghostty_terminal_set" (pointer int pointer) int #t)
                  ((private %terminal-resize) "ghostty_terminal_resize" (pointer u16 u16 u32 u32) int #t)
+                 ((private %decoder-new) "ghostty_snapshot_decoder_new_buf" (pointer pointer pointer size-t) int #t)
+                 ((private %decoder-decode) "ghostty_snapshot_decoder_decode" (pointer pointer) int #t)
+                 ((private %decoder-free) "ghostty_snapshot_decoder_free" (pointer) void #t)
                  ((private %vt-write) "ghostty_terminal_vt_write" (pointer pointer size-t) void #t)
                  ((private %terminal-get) "ghostty_terminal_get" (pointer int pointer) int #f)
                  ((private %key-encoder-new) "ghostty_key_encoder_new" (pointer pointer) int #t)
@@ -631,6 +634,29 @@
 
 (def (size term)
   (list (state-ref term STATE-COLS 'u16) (state-ref term STATE-ROWS 'u16)))
+
+(def (restore! term data len)
+  "Replace the terminal's contents, history and size with a snapshot in
+Ghostty's format. The result mirrors a terminal elsewhere, which answers the
+program's queries, so this one no longer replies to them."
+  (check! "snapshot_decoder_new" (%decoder-new ffi/null scratch data len))
+  (let ((decoder (ffi/ref scratch 'pointer 0))
+        (handle nil)
+        (state nil))
+    (unwind-protect
+      (begin
+        (check! "snapshot_decode" (%decoder-decode decoder scratch))
+        (set! handle (ffi/ref scratch 'pointer 0))
+        ;; A render state tracks one terminal's changes.
+        (set! state (new-handle "render_state_new" %state-new ffi/null))
+        (%state-free (term :state))
+        (%terminal-free (term :handle))
+        (put! term :handle handle :state state :theme nil)
+        (set! handle nil)
+        (update! term)
+        (put! term :cols (car (size term)) :rows (cadr (size term))))
+      (%decoder-free decoder)
+      (when handle (%terminal-free handle)))))
 
 (def (cursor term)
   "The cursor's viewport position, or nil when it is hidden or outside the viewport."

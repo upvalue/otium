@@ -40,9 +40,8 @@
 (def w (ui/open {:title "bench" :width 1280 :height 760 :headless #t :scale 2}))
 
 (put! workspace/workspace :window w)
-(put! workspace/workspace :shell "/bin/sh")
 (dotimes (i 4)
-  (workspace/new-terminal!))
+  (workspace/add-app! "Terminal" (terminal/open-shell! ((workspace/workspace :apps) :next-id) "/bin/sh")))
 (ui/set-view! w (fn () (workspace/view (w :tree))))
 
 (def (sessions)
@@ -59,7 +58,7 @@
 (frame!)
 (for-each (fn (session)
             (sessions/send! session
-                        (string->utf8 "printf '\\033[3%dm%s\\033[0m %s\\n' $(for i in $(seq 1 60); do echo $((i % 7 + 1)) line$i /usr/lib/item/$i; done)\r"))
+                            (string->utf8 "printf '\\033[3%dm%s\\033[0m %s\\n' $(for i in $(seq 1 60); do echo $((i % 7 + 1)) line$i /usr/lib/item/$i; done)\r")))
           (sessions))
 (let ((deadline (+ (* 1000 (time/seconds)) 1500)))
   (while (< (* 1000 (time/seconds)) deadline)

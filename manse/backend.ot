@@ -1,14 +1,28 @@
 (ns manse.backend)
 
-;; The program at the other end of a terminal. manse.session/PtyBackend is the
-;; only one: a child process or, through manse.program, Otium code on a green
-;; thread, both on the far end of a PTY.
+;; The program at the other end of a terminal. manse.session/PtyBackend runs a
+;; child process or, through manse.program, Otium code on a green thread, both
+;; on the far end of a PTY. manse.rex/RexBackend shows a terminal that a Rex
+;; server runs.
 
 (defabstract Backend)
 
 (defgeneric (write! backend bytes))
 
 (defgeneric (resize! backend cols rows))
+
+;; Whether the terminal's size comes with its output, so that resize! is only a
+;; request, as when another program shows the same terminal.
+(defgeneric (sizes-terminal? backend))
+
+(defmethod (sizes-terminal? (_backend Backend))
+  #f)
+
+;; The user turned to this terminal, so it should fit here.
+(defgeneric (claim! backend))
+
+(defmethod (claim! (_backend Backend))
+  nil)
 
 ;; Pass waiting output to term, for about budget seconds. Returns whether there
 ;; was any, or :eof. It runs on every pass of the UI loop, so finding nothing

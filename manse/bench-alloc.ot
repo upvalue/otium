@@ -6,6 +6,7 @@
 (require otium.ui.native :as native)
 (require manse.workspace :as workspace)
 (require manse.apps :as apps)
+(require manse.apps.terminal :as terminal)
 (require manse.strip :as strip)
 (require manse.theme :as theme)
 
@@ -27,9 +28,9 @@
 
 (unwind-protect
   (begin
-    (put! workspace/workspace :apps (apps/registry) :strip (strip/strip) :shell "/bin/sh")
-    (workspace/new-terminal!)
-    (workspace/new-terminal!)
+    (put! workspace/workspace :apps (apps/registry) :strip (strip/strip))
+    (workspace/add-app! "Terminal" (terminal/open-shell! ((workspace/workspace :apps) :next-id) "/bin/sh"))
+    (workspace/add-app! "Terminal" (terminal/open-shell! ((workspace/workspace :apps) :next-id) "/bin/sh"))
     (strip/focus-move! (workspace/workspace :strip) -2)
     (set! window
           (ui/open {:title "Allocation benchmark"

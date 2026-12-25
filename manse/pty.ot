@@ -110,6 +110,17 @@ resize a PTY whose far end was never opened."
         pty)
       (unless success? (close! pty)))))
 
+;; output, output-data, consume!, wake! and close! work on this too.
+(def (read-descriptor fd)
+  "Read fd, such as a socket, on a reader thread. close! closes it."
+  (load!)
+  (let ((source {:fd fd :output (ffi/alloc 'pointer 1)})
+        (reader (%reader-start fd)))
+    (when (ffi/null-pointer? reader)
+      (close! source)
+      (error "pty: reader failed to start"))
+    (put! source :reader reader)))
+
 (def (release! pty)
   "Close the far end :slave held, once whatever runs there has it open."
   (when (pty :slave)

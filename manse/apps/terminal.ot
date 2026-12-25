@@ -42,11 +42,8 @@
       (put! info k v))
     info))
 
-(defmethod (apps/icon (app TerminalApp))
-  ;; Shells run on a pty; REPLs and other in-process programs don't.
-  (if (is-a? ((app :session) :backend) sessions/PtyBackend)
-      :terminal-window
-      :code))
+(defmethod (apps/icon (_app TerminalApp))
+  :terminal-window)
 
 (defmethod (apps/step! (app TerminalApp))
   (let ((session (app :session)))
@@ -219,7 +216,7 @@ advance, and its line height times :line-height."
   (let ((kind (get event :kind))
         (session (w :session)))
     (cond
-      ((eq? kind :pointer-down) :handled)
+      ((eq? kind :pointer-down) (unless (or (session :closed?) (session :exit)) (sessions/claim! session)) :handled)
       ((session :closed?) :handled)
       ;; An exited terminal's history can still be read.
       ((eq? kind :wheel) (wheel! session event))
@@ -269,11 +266,16 @@ advance, and its line height times :line-height."
   "Resize the terminal and PTY to the cells that fit in bounds."
   (let ((cols (max 1 (floor (/ (- (bounds :width) (* 2 (padding))) (session :cell-w)))))
         (rows (max 1 (floor (/ (- (bounds :height) (* 2 (padding))) (session :cell-h))))))
-    (unless (and (= cols (get session :cols 0)) (= rows (get session :rows 0)))
-      (g/resize! (session :term) cols rows (round (session :cell-w)) (round (session :cell-h)))
-      (unless (session :exit) (sessions/resize! session cols rows))
-      (g/update! (session :term))
-      (put! session :cols cols :rows rows))))
+    (if (session :sized-by-output?)
+        ;; The terminal changes when the new size arrives with its output.
+        (unless (or (session :exit) (equal? (session :requested) (list cols rows)))
+          (sessions/resize! session cols rows)
+          (put! session :requested (list cols rows)))
+        (unless (and (= cols (get session :cols 0)) (= rows (get session :rows 0)))
+          (g/resize! (session :term) cols rows (round (session :cell-w)) (round (session :cell-h)))
+          (unless (session :exit) (sessions/resize! session cols rows))
+          (g/update! (session :term))
+          (put! session :cols cols :rows rows)))))
 
 ;; Flags that change how a run of cells is drawn, so they end it.
 (def- run-flags (bitwise-ior g/BOLD g/ITALIC g/STRIKETHROUGH g/UNDERLINE))

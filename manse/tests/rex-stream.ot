@@ -1,0 +1,86 @@
+;; Rex's terminal stream however the connection splits it: a snapshot, then
+;; output with Rex's own messages in it.
+(require manse.backend :as backend)
+(require manse.ghostty :as g)
+(require manse.pty :as pty)
+(require manse.rex :as rex)
+(require otium.ffi :as ffi)
+(require otium.test :refer (check report))
+
+(ffi/defbindings ghostty %load! (%encode "ghostty_snapshot_encode_buf" (pointer pointer size-t pointer) int #t))
+
+(def (snapshot text)
+  "The bytes of a 20 by 4 terminal showing text."
+  (let ((term (g/new 20 4))
+        (room 1000000)
+        (out (ffi/alloc 'u8 room))
+        (size (ffi/alloc 'size-t 1)))
+    (g/write! term text)
+    (defer
+      (begin
+        (unless (= 0 (%encode (term :handle) out room size)) (error "cannot encode a snapshot"))
+        (ffi/read-bytes out (ffi/ref size 'size-t 0)))
+      (g/free! term)
+      (ffi/free! out)
+      (ffi/free! size))))
+
+(rex/%load! (pty/native-candidates))
+
+(def first-term (g/new 80 24))
+
+(%load! (g/library-candidates))
+
+;; The nonce is the largest one, which no Otium integer holds.
+(def welcome (bytevector-append (bytevector 129) (make-bytevector 23 0) (make-bytevector 8 255)))
+
+(def mark "\x1b;_rex1;18446744073709551615;")
+
+(def stream
+  (bytevector-append welcome
+                     (snapshot "before")
+                     (string->utf8 (str mark
+                                        "{\"type\":\"resize\",\"cols\":20,\"rows\":4}\x1b;\\ one"
+                                        ;; Not Rex's: another nonce.
+                                        "\x1b;_rex1;5;{\"type\":\"resize\",\"cols\":3,\"rows\":3}\x1b;\\"
+                                        mark
+                                        "{\"type\":\"theme\"}\x1b;\\"
+                                        mark
+                                        "{\"type\":\"resize\",\"cols\":30,\"rows\":5}\x1b;\\\x1b;[1m two"
+                                        mark
+                                        "{\"type\":\"child_exited\",\"exit_code\":7}\x1b;\\"))))
+
+(def size (bytevector-length stream))
+
+(def data (ffi/alloc 'u8 size))
+
+(ffi/write-bytes! data stream)
+
+(def (run cuts)
+  "Feed the stream in pieces ending at cuts. Returns the first row, size and status."
+  (let ((term (g/new 80 24))
+        (b (make rex/RexBackend :session "s" :block "b" :connection {:open {}} :term term)))
+    (let loop ((at 0)
+               (cuts (append cuts (list size))))
+      (unless (null? cuts)
+        (when (> (car cuts) at) (rex/receive! b (ffi/view data at (- (car cuts) at)) (- (car cuts) at)))
+        (loop (max at (car cuts)) (cdr cuts))))
+    (g/update! term)
+    (let ((result (list (string-trim (car (array-to-list (g/text term)))) (g/size term) ((backend/status b) :exit))))
+      (backend/close! b)
+      (g/free! term)
+      result)))
+
+(def (byte-list bytes)
+  (for ((i :range 0 (bytevector-length bytes)) (out :collect (bytevector-u8-ref bytes i))) => out))
+
+(def expected '("before one two" (30 5) 7))
+
+(check "nonce" "18446744073709551615" (rex/nonce (list-to-array (byte-list welcome))))
+(check "ticket" '(0 1 2 3 250 255) (byte-list (rex/decode-base64url "AAECA_r_")))
+(check "address" "/a b/s.sock" (rex/socket-path "unix:///a%20b/s.sock"))
+(check "in one piece" expected (run '()))
+(check "split at any byte" 0 (length (filter (fn (cut) (not (equal? expected (run (list cut))))) (range 1 size))))
+(check "a byte at a time" expected (run (array-to-list (range 1 size))))
+(ffi/free! data)
+(g/free! first-term)
+(report "rex stream")

@@ -1,0 +1,527 @@
+(ns manse.rex)
+
+;; A client for a Rex server, which keeps terminals running after Manse quits.
+;; GET /llms.txt on the server's socket documents its API. One control
+;; connection carries requests, their replies and events; each terminal shown
+;; has a data connection of its own for its output.
+;;
+;; Everything runs on the UI thread. request! takes a function to call with the
+;; reply, and step! and backend/pump! handle what has arrived.
+
+(require otium.ffi :as ffi)
+(require otium.json :as json)
+(require manse.backend :as backend)
+(require manse.ghostty :as g)
+(require manse.pty :as pty)
+(require manse.websocket :as websocket)
+
+(ffi/defbindings native
+                 %load!
+                 ((private %find) "manse_find" (pointer size-t size-t pointer size-t) long #f)
+                 ((private %copy) "manse_copy" (pointer pointer size-t) void #f))
+
+(def- API_REVISION 31)
+
+;; nil, or the control connection.
+(defonce server nil)
+
+(def (connected?)
+  (and server (server :ready?) #t))
+
+(def (connecting?)
+  "Whether a connection has been started and hasn't failed or been accepted yet."
+  (and server (not (server :ready?)) (not (server :error))))
+
+(def (problem)
+  "Why there is no connection, or nil."
+  (and server (server :error)))
+
+;; --- The control connection -------------------------------------------------
+
+(def- (hex-digit c)
+  (string-index "0123456789abcdef" (string-downcase (str c))))
+
+(def (socket-path address)
+  "The file in a unix:// address, which writes spaces and such as %20."
+  (unless (string-starts-with? address "unix://") (error "Expected a unix:// Rex server address" address))
+  (let ((text (substring address 7 (string-length address)))
+        (bytes []))
+    (let loop ((i 0))
+      (when (< i (string-length text))
+        (let ((c (string-ref text i)))
+          (if (and (eq? c #\%) (< (+ i 2) (string-length text)))
+              (begin
+                (push! bytes (+ (* 16 (hex-digit (string-ref text (+ i 1)))) (hex-digit (string-ref text (+ i 2)))))
+                (loop (+ i 3)))
+              (begin
+                (push! bytes (string->utf8 (str c)))
+                (loop (+ i 1)))))))
+    (utf8->string (apply bytevector-append
+                         (map (fn (b)
+                                (if (int? b)
+                                    (bytevector b)
+                                    b))
+                              (array-to-list bytes))))))
+
+(def (connect! address)
+  "Connect to the Rex server at address, a unix:// URL. There is no default, so that a test never reaches the server someone is working in."
+  (disconnect!)
+  (unless native (%load! (pty/native-candidates)))
+  (let ((path (socket-path address))
+        (chunks [])
+        (connection {:path path
+                     :next-id 1
+                     ;; Request ID -> the function waiting for its reply.
+                     :pending {}
+                     ;; Block ID -> the backend showing it.
+                     :open {}
+                     ;; What terminals reports.
+                     :terminals []}))
+    (put! connection
+          :socket (websocket/open! path
+                                   "/api/control"
+                                   "rex.control.v1"
+                                   {:on-open (fn ()
+                                               (send! connection
+                                                      {"type" "hello"
+                                                       "api_revision" API_REVISION
+                                                       "client" {"kind" "app" "name" "Manse" "version" "0"}}))
+                                    :on-data (fn (data size) (push! chunks (ffi/read-bytes data size)))
+                                    :on-end (fn ()
+                                              (let ((bytes (apply bytevector-append (array-to-list chunks))))
+                                                (set! chunks [])
+                                                (on-message connection (json/parse (utf8->string bytes)))))
+                                    :on-close (fn (_code reason) (lost! connection reason))}))
+    (set! server connection)))
+
+(def (disconnect!)
+  (when server
+    (let ((connection server))
+      (set! server nil)
+      (websocket/close! (connection :socket)))))
+
+(def- (lost! connection reason)
+  (put! connection :ready? #f :error reason)
+  (let ((waiting (connection :pending)))
+    (put! connection :pending {})
+    (for ((_id reply :in waiting))
+      (reply nil reason))))
+
+(def- (send! connection message)
+  (websocket/send-text! (connection :socket) (json/encode message)))
+
+(def (request! method arguments reply)
+  "Call an API method. (reply result problem) runs later, with problem a message if the call failed and nil if not."
+  (if (connected?)
+      (let ((id (str (server :next-id))))
+        (put! server :next-id (+ 1 (server :next-id)))
+        (put! (server :pending) id reply)
+        (send! server {"type" "request" "id" id "method" method "payload" arguments}))
+      (reply nil "not connected to a Rex server")))
+
+(def- (on-message connection message)
+  (case (string->symbol (message "type"))
+    ((welcome)
+     (put! connection :ready? #t :client ((message "client") "id"))
+     (request! "session.attach_all" {"event_scope" "session"} (fn (_result _problem) (refresh!))))
+    ((response)
+     (let ((reply (get (connection :pending) (message "id"))))
+       (when reply
+         (put! (connection :pending) (message "id") nil)
+         (let ((problem (get message "error")))
+           (reply (get message "payload")
+                  (if problem
+                      (problem "message")
+                      nil))))))
+    ((event)
+     (let ((event (message "payload")))
+       (when (equal? (event "type") "session_event") (on-session-event connection ((event "payload") "event")))))
+    (else nil)))
+
+(def- (on-session-event connection event)
+  (let ((fields (get event "payload" {}))
+        (shown (get (connection :open) (get fields "block_id" ""))))
+    (when shown
+      (case (string->symbol (event "type"))
+        ((block_owner_changed) (set! (shown :owner) (get fields "owner")))
+        ((block_closed) (unless (shown :status) (set! (shown :status) {:exit 0})))
+        (else nil)))))
+
+(def (step!)
+  "Handle waiting messages. Returns whether there were any."
+  (if server
+      (websocket/pump! (server :socket) 0.004)
+      #f))
+
+;; --- Finding terminals ------------------------------------------------------
+
+(def (terminals)
+  "The server's terminals as of the last refresh!, as {:session :block :title}, without those already open here."
+  (if server
+      (filter (fn (item) (not (get (server :open) (item :block)))) (server :terminals))
+      []))
+
+(def (refresh!)
+  "Ask the server for its terminals."
+  (let ((connection server)
+        (found []))
+    (request! "session.list"
+              {}
+              (fn (result problem)
+                (unless problem
+                  (put! connection :terminals found)
+                  (for-each (fn (session)
+                              (request! "session.view"
+                                        {"session_id" (session "session_id")}
+                                        (fn (view problem) (unless problem (add-terminals! found view)))))
+                            (result "sessions")))))))
+
+;; Rex sends null for an empty list.
+(def- (items value)
+  (if (array? value)
+      value
+      []))
+
+(def- (add-terminals! found view)
+  (for ((window :in (items (get view "windows"))))
+    (for ((layer :in (items (get window "layers"))))
+      (for ((block :in (items (get layer "blocks"))))
+        (when (equal? (get block "creator_name") "com.superlogical.terminal")
+          (let ((item {:session (view "session_id")
+                       :block (block "block_id")
+                       :title (str (get view "label" "") " / " (get window "label" ""))}))
+            (push! found item)
+            ;; Windows are often unnamed, so a program's title says more.
+            (call-block! (item :session)
+                         (item :block)
+                         "title"
+                         {}
+                         (fn (result problem)
+                           (unless (or problem (equal? (result "title") ""))
+                             (put! item :title (str (get view "label" "") " / " (result "title"))))))))))))
+
+(def- SESSION
+  "The session for terminals started with no other to join."
+  "Manse")
+
+(def (start! session shell reply)
+  "Start a terminal in session, or in Manse's own when session is nil. (reply session block problem) runs once it has. shell is nil for the server's default."
+  (def (start-in! session)
+    (request! "session.new_window"
+              {"session_id" session
+               "layout" {"block" {"flavor" "com.superlogical.terminal.shell"
+                                  "options" (if shell
+                                                {"shell" shell}
+                                                {})}}}
+              (fn (result problem)
+                (if problem
+                    (reply nil nil problem)
+                    (reply session (get (result "block_ids") 0) nil)))))
+  (def (then next)
+    (fn (result problem)
+      (if problem
+          (reply nil nil problem)
+          (next result))))
+  (if session
+      (start-in! session)
+      (request! "session.list"
+                {}
+                (then (fn (result)
+                        (let ((own (find (fn (item) (equal? (item "label") SESSION)) (result "sessions"))))
+                          (if own
+                              (start-in! (own "session_id"))
+                              (request! "session.create"
+                                        {"label" SESSION}
+                                        (then (fn (result) (start-in! (result "session_id"))))))))))))
+
+(def (end! b)
+  "End the program in a terminal and close it on the server."
+  (request! "block.close" {"session_id" (b :session) "block_id" (b :block)} (fn (_result _problem) nil)))
+
+(def- (call-block! session block method arguments reply)
+  (request! (str "com.superlogical.terminal." method) {"session_id" session "block_id" block "args" arguments} reply))
+
+;; --- A terminal -------------------------------------------------------------
+
+(defclass RexBackend
+  :is backend/Backend
+  session
+  block
+  connection
+  (attached? :init #f)
+  ;; The client whose size the terminal has, or nil.
+  (owner :init nil)
+  ;; Whether a claim is on its way.
+  (claiming? :init #f)
+  (size :init nil)
+  ;; Rex doesn't promise to keep separate writes in order, so one is sent at a
+  ;; time and what is typed meanwhile waits here.
+  (typed :init [])
+  (writing? :init #f)
+  (socket :init nil)
+  ;; The start of the stream, which is the server's 32-byte welcome.
+  (welcome :init [])
+  ;; What starts Rex's own messages in the output, in native memory.
+  (mark :init nil)
+  (mark-size :init 0)
+  (restored? :init #f)
+  ;; Output kept until the rest of a snapshot or message arrives.
+  (held :init nil)
+  (held-size :init 0)
+  (held-room :init 0)
+  ;; How much of held has been searched.
+  (searched :init 0)
+  (term :init nil)
+  (problem :init nil)
+  (status :init nil)
+  (closed? :init #f))
+
+(def (open! session block)
+  "A backend showing a terminal that is running on the server."
+  (unless (connected?) (error "Not connected to a Rex server"))
+  (let ((b (make RexBackend :session session :block block :connection server)))
+    (def (then next)
+      (fn (result problem)
+        (cond
+          ((b :closed?) nil)
+          (problem (fail! b problem))
+          (else (next result)))))
+    (put! (server :open) block b)
+    (request! "session.attach"
+              {"session_id" session}
+              (then (fn (_)
+                      (set! (b :attached?) #t)
+                      (when (b :size) (send-size! b))
+                      (backend/claim! b)
+                      (request! "data.connect"
+                                {"session_id" session
+                                 "block_id" block
+                                 "data_ref_id" "terminal"
+                                 "subprotocol" "rex.data.terminal.v1"}
+                                (then (fn (result) (stream! b (result "ticket"))))))))
+    b))
+
+(def- (fail! b problem)
+  (unless (or (b :problem) (b :status)) (set! (b :problem) problem)))
+
+(def- (base64url-digit c)
+  (string-index "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" (str c)))
+
+(def (decode-base64url text)
+  (let ((out [])
+        (bits 0)
+        (count 0))
+    (for ((c :in text))
+      (set! bits (+ (* 64 bits) (base64url-digit c)))
+      (set! count (+ count 6))
+      (when (>= count 8)
+        (set! count (- count 8))
+        (push! out (bitwise-arithmetic-shift bits (- count)))
+        (set! bits (bitwise-and bits (- (bitwise-arithmetic-shift 1 count) 1)))))
+    (apply bytevector (array-to-list out))))
+
+(def- (stream! b ticket)
+  (set! (b :socket)
+        (websocket/open! ((b :connection) :path)
+                         "/api/data"
+                         "rex.data.terminal.v1"
+                         {:on-open (fn ()
+                                     (websocket/send-bytes! (b :socket)
+                                                            (bytevector-append (bytevector 1)
+                                                                               (decode-base64url ticket))))
+                          :on-data (fn (data size) (receive! b data size))
+                          :on-end (fn () nil)
+                          :on-close (fn (code reason)
+                                      ;; 4000 is the block closing.
+                                      (if (equal? code 4000)
+                                          (unless (b :status) (set! (b :status) {:exit 0}))
+                                          (fail! b (str "lost the Rex terminal: " reason))))})))
+
+(def- (receive! b data size)
+  (if (b :mark)
+      (output! b data size)
+      (let ((welcome (b :welcome))
+            (n (min size (- 32 (length welcome)))))
+        (dotimes (i n)
+          (push! welcome (ffi/ref data 'u8 i)))
+        (when (= (get welcome 0) 130) (error (str "Rex refused the stream, reason " (get welcome 1))))
+        (when (= (length welcome) 32)
+          (let ((mark (string->utf8 (str "\x1b;_rex1;" (nonce welcome) ";"))))
+            (set! (b :mark) (ffi/alloc 'u8 (bytevector-length mark)))
+            (set! (b :mark-size) (bytevector-length mark))
+            (ffi/write-bytes! (b :mark) mark))
+          (when (< n size) (output! b (ffi/view data n (- size n)) (- size n)))))))
+
+;; The nonce is 64 bits, and Otium's integers have 63, so this divides the
+;; bytes by ten for each decimal digit.
+(def (nonce welcome)
+  "The number in bytes 24 to 31, little-endian, in decimal."
+  (let loop ((digits (list-tail (array-to-list welcome) 24))
+             (text ""))
+    (let ((carry 0)
+          (quotient-bytes (reverse (map (fn (byte)
+                                          (let ((n (+ (* carry 256) byte)))
+                                            (set! carry (modulo n 10))
+                                            (quotient n 10)))
+                                        (reverse digits))))
+          (text (str carry text)))
+      (if (for-all (fn (byte) (= byte 0)) quotient-bytes)
+          text
+          (loop quotient-bytes text)))))
+
+(def- (hold! b data size)
+  "Add output to what is held."
+  (let ((total (+ (b :held-size) size)))
+    (when (> total (b :held-room))
+      (let ((room (max 65536 (* 2 total)))
+            (held (ffi/alloc 'u8 room)))
+        (when (b :held)
+          (%copy held (b :held) (b :held-size))
+          (ffi/free! (b :held)))
+        (set! (b :held) held)
+        (set! (b :held-room) room)))
+    (%copy (ffi/view (b :held) (b :held-size) size) data size)
+    (set! (b :held-size) total)))
+
+(def- (output! b data size)
+  (if (and (b :restored?) (= 0 (b :held-size)))
+      (let ((used (live! b data size))) (when (< used size) (hold! b (ffi/view data used (- size used)) (- size used))))
+      (begin
+        (hold! b data size)
+        (unless (b :restored?) (restore! b))
+        (when (and (b :restored?) (> (b :held-size) 0)) (release! b (live! b (b :held) (b :held-size)))))))
+
+(def- (release! b used)
+  "Drop the first used bytes of what is held."
+  (let ((left (- (b :held-size) used)))
+    (when (> left 0) (%copy (b :held) (ffi/view (b :held) used left) left))
+    (set! (b :held-size) left)))
+
+(def- (restore! b)
+  ;; Rex's first message comes right after the snapshot.
+  (let ((end (%find (b :held) (b :held-size) (b :searched) (b :mark) (b :mark-size))))
+    (if (< end 0)
+        (set! (b :searched) (- -1 end))
+        (begin
+          (g/restore! (b :term) (b :held) end)
+          (set! (b :restored?) #t)
+          (release! b end)))))
+
+(def- END (string->utf8 "\x1b;\\"))
+
+(def- (live! b data size)
+  "Pass output to the terminal, applying Rex's messages where they come. Returns how much was used; the rest is the start of a message."
+  (let loop ((at 0))
+    (let ((found (%find data size at (b :mark) (b :mark-size)))
+          (stop (if (< found 0)
+                    (- -1 found)
+                    found)))
+      (when (> stop at) (g/write-bytes! (b :term) (ffi/view data at (- stop at)) (- stop at)))
+      (if (< found 0)
+          stop
+          (let ((start (+ found (b :mark-size)))
+                (end (find-end data size start)))
+            (if end
+                (begin
+                  (on-stream-message b
+                                     (json/parse (ffi/read-utf8-bytes (ffi/view data start (- end start))
+                                                                      (- end start))))
+                  (loop (+ end 2)))
+                found))))))
+
+(def- (find-end data size from)
+  (let loop ((at from))
+    (cond
+      ((>= (+ at 1) size) nil)
+      ((and (= (ffi/ref data 'u8 at) (bytevector-u8-ref END 0))
+            (= (ffi/ref data 'u8 (+ at 1)) (bytevector-u8-ref END 1)))
+       at)
+      (else (loop (+ at 1))))))
+
+(def- (on-stream-message b message)
+  (case (string->symbol (message "type"))
+    ((resize)
+     (g/resize! (b :term)
+                (message "cols")
+                (message "rows")
+                (get message "cell_width_px" 0)
+                (get message "cell_height_px" 0)))
+    ((child_exited) (set! (b :status) {:exit (message "exit_code")}))
+    ;; Manse uses its own theme.
+    (else nil)))
+
+(defmethod (backend/pump! (b RexBackend) term budget)
+  (set! (b :term) term)
+  (let ((changed? (if (b :socket)
+                      (websocket/pump! (b :socket) budget)
+                      #f)))
+    (cond
+      ((and (b :problem) (not (b :status)))
+       (g/write! term (str "\xd;\n\x1b;[31mmanse: " (b :problem) "\x1b;[0m\xd;\n"))
+       (set! (b :status) {:exit 1})
+       #t)
+      (else changed?))))
+
+(defmethod (backend/status (b RexBackend))
+  (b :status))
+
+(defmethod (backend/info (b RexBackend))
+  {:rex-session (b :session) :rex-block (b :block)})
+
+(defmethod (backend/sizes-terminal? (_b RexBackend))
+  #t)
+
+(def- (call! b method arguments reply)
+  (if (eq? (b :connection) server)
+      (call-block! (b :session) (b :block) method arguments reply)
+      (reply nil "disconnected")))
+
+(def- (send-size! b)
+  ;; The server keeps this for when Manse owns the terminal.
+  (call! b "resize" {"columns" (car (b :size)) "rows" (cadr (b :size))} (fn (_result _problem) nil)))
+
+(defmethod (backend/resize! (b RexBackend) cols rows)
+  (set! (b :size) (list cols rows))
+  (when (b :attached?) (send-size! b)))
+
+;; Called when the user opens, clicks or types in the terminal, never just
+;; because it is on screen: two programs that each took it back on every
+;; repaint would resize it forever.
+(defmethod (backend/claim! (b RexBackend))
+  (when (and (b :attached?) (not (b :claiming?)) (connected?) (not (equal? (b :owner) (server :client))))
+    (set! (b :claiming?) #t)
+    (request! "session.own_block"
+              {"session_id" (b :session) "block_ids" [(b :block)] "mode" "take"}
+              (fn (result problem)
+                (set! (b :claiming?) #f)
+                (unless problem (set! (b :owner) (get (get (result "blocks") 0) "owner")))))))
+
+(defmethod (backend/write! (b RexBackend) bytes)
+  (backend/claim! b)
+  (push! (b :typed) bytes)
+  (flush! b))
+
+(def- (flush! b)
+  (unless (or (b :writing?) (not (b :attached?)) (empty? (b :typed)))
+    (let ((bytes (apply bytevector-append (array-to-list (b :typed)))))
+      (set! (b :typed) [])
+      (set! (b :writing?) #t)
+      (call! b
+             "write"
+             {"data" (utf8->string bytes)}
+             (fn (_result _problem)
+               (set! (b :writing?) #f)
+               (flush! b))))))
+
+;; Stops showing the terminal, which keeps running on the server.
+(defmethod (backend/close! (b RexBackend))
+  (unless (b :closed?)
+    (set! (b :closed?) #t)
+    (when (b :socket) (websocket/close! (b :socket)))
+    (put! ((b :connection) :open) (b :block) nil)
+    (when (and (b :attached?) (connected?) (eq? (b :connection) server))
+      (request! "session.disown_block"
+                {"session_id" (b :session) "block_ids" [(b :block)]}
+                (fn (_result _problem) nil)))
+    (when (b :mark) (ffi/free! (b :mark)))
+    (when (b :held) (ffi/free! (b :held)))))

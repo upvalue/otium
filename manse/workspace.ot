@@ -13,6 +13,7 @@
 (require manse.apps.repl :as repl)
 (require manse.apps.browser :as browser)
 (require manse.pty :as pty)
+(require manse.rex :as rex)
 (require manse.settings :as settings)
 (require manse.theme :as theme)
 (require manse.widgets :as w)
@@ -67,10 +68,52 @@
     (invalidate!)
     app))
 
+(def (focused-rex)
+  "The backend of the focused column when it is a Rex terminal, or nil."
+  (let ((id (strip/focused (workspace :strip)))
+        (app (and id (find-app id)))
+        (backend (and app (is-a? app terminal/TerminalApp) ((app :session) :backend))))
+    (and backend (is-a? backend rex/RexBackend) backend)))
+
 (def (new-terminal!)
-  (let ((id ((workspace :apps) :next-id)))
-    (add-app! (str "Terminal " id)
-              (terminal/open-shell! id (or (workspace :shell) (process/getenv "SHELL") "/bin/sh")))))
+  "Start a terminal on the Rex server, beside the focused one in its session. It opens when the server answers."
+  (put! workspace :waiting (+ 1 (get workspace :waiting 0))))
+
+(def- (start-terminal!)
+  (let ((beside (focused-rex)))
+    (rex/start! (and beside (beside :session))
+                (workspace :shell)
+                (fn (session block problem)
+                  (if problem
+                      (show-rex-problem! problem)
+                      (open-rex! session block "Terminal"))))))
+
+(def- (show-rex-problem! problem)
+  (put! workspace :popup :rex :rex-problem problem)
+  (invalidate!))
+
+(def- (start-waiting-terminals!)
+  "Start what new-terminal! asked for, once the connection is ready."
+  (cond
+    ((rex/connecting?) nil)
+    (else (let ((count (workspace :waiting)))
+            (put! workspace :waiting nil)
+            (if (rex/connected?)
+                (dotimes (_ count)
+                  (start-terminal!))
+                (show-rex-problem! (or (rex/problem) (workspace :rex-error) "MANSE_REX_SERVER isn't set.")))))))
+
+(def (open-rex! session block title)
+  "Show a terminal that is running on the Rex server. Closing the column leaves it running."
+  (add-app! title (terminal/open! ((workspace :apps) :next-id) (rex/open! session block))))
+
+(def (connect-rex!)
+  "Connect to the Rex server MANSE_REX_SERVER names. Without it, Manse doesn't look for one."
+  (let ((address (process/getenv "MANSE_REX_SERVER")))
+    (when address
+      (try
+        (rex/connect! address)
+        (catch (error? e) (put! workspace :rex-error (condition-message e)))))))
 
 (def (new-repl!)
   (add-app! "REPL" (repl/open! ((workspace :apps) :next-id))))
@@ -97,7 +140,7 @@
   "Key, label for the help panel, action and description."
   [["Meta+B" "Cmd+B" :sidebar "Focus or hide workspace sidebar"]
    ["Meta+P" "Cmd+P" :palette "Run a command by name"]
-   ["Meta+T" "Cmd+T" :new "New terminal to the right"]
+   ["Meta+T" "Cmd+T" :new "New Rex terminal to the right"]
    ["Meta+E" "Cmd+E" :echo "New echo program to the right"]
    ["Meta+W" "Cmd+W" :close "Close the focused column"]
    ["Meta+Left" "Cmd+Left" :left "Focus the column to the left"]
@@ -132,13 +175,18 @@
    ["Previous workspace" :workspace-previous]
    ["New REPL on Manse's runtime" :repl]
    ["New object browser" :browser]
-   ["Inspect the last REPL result" :inspect-result]])
+   ["Inspect the last REPL result" :inspect-result]
+   ["End the focused Rex terminal" :rex-end]])
 
 (def (palette-commands)
   "Every command as {:name :action :key}: the ones above, then each binding."
   (append (for ((item :in ((workspace :groups) :items))
                 (out :collect {:name (str "Move selected app to " (item :name)) :action (list :app-move (item :id))}))
             => out)
+          (map (fn (item)
+                 {:name (str "Open Rex terminal: " (item :title))
+                  :action (list :rex-open (item :session) (item :block) (item :title))})
+               (array-to-list (rex/terminals)))
           (map (fn (c) {:name (get c 0) :action (get c 1)}) (array-to-list commands))
           (for ((b :in bindings)
                 (out :collect {:name (get b 3) :action (get b 2) :key (get b 1)} :when (not (eq? (get b 2) :palette))))
@@ -174,6 +222,7 @@
              (put! item :expanded? (not (item :expanded?)))))
           ((:app-move) (when (strip/focused s) (move-app! (strip/focused s) (cadr action))))
           ((:hint) (strip/hint-type! s (cadr action)))
+          ((:rex-open) (apply open-rex! (cdr action)))
           (else nil))
         (case action
           ((:workspace-new) (new-workspace!))
@@ -207,6 +256,8 @@
           ((:sidebar-dismiss) (put! workspace :drawer? #f :sidebar-focus? #f :focus-content? #t))
           ((:cancel) (strip/hints-cancel! s))
           ((:new) (new-terminal!))
+          ;; The column closes when the server says the terminal has.
+          ((:rex-end) (let ((b (focused-rex))) (when b (rex/end! b))))
           ((:echo) (new-echo!))
           ((:repl) (new-repl!))
           ((:browser) (new-browser!))
@@ -214,7 +265,9 @@
           ((:palette)
            (if (eq? (workspace :popup) :palette)
                (put! workspace :popup nil)
-               (put! workspace :popup :palette :palette {:query "" :selected 0})))
+               (begin
+                 (when (rex/connected?) (rex/refresh!))
+                 (put! workspace :popup :palette :palette {:query "" :selected 0}))))
           ((:palette-up :palette-down)
            (palette-move! (if (eq? action :palette-up)
                               -1
@@ -287,6 +340,8 @@ Does nothing when none were set at startup. UI tests replace this function."
 (def (step! window)
   (pty/reap!)
   (scripted! window)
+  (when (rex/step!) (ui/invalidate! window))
+  (when (workspace :waiting) (start-waiting-terminals!))
   ;; Closing an app replaces :entries, so this array stays whole.
   (let ((entries ((workspace :apps) :entries)))
     (dotimes (i (length entries))
@@ -615,6 +670,13 @@ the other popup's key switches to that one. The palette sits near the top."
                ((:help) (help))
                ((:sysinfo) (sysinfo-panel))
                ((:palette) (palette))
+               ((:rex)
+                (card "No Rex server"
+                      (map (fn (text) (ui/label {:size theme/UI_SIZE :font :ui} text))
+                           (list (workspace :rex-problem)
+                                 "Terminals run on a Rex server. Start Manse with a private one:"
+                                 "tools/rex-server ./otium manse/app.ot"
+                                 "or put a server's unix:// address in MANSE_REX_SERVER."))))
                ((:rename)
                 (card "Rename workspace"
                       (list (ui/text-field {:key :rename
@@ -690,34 +752,34 @@ the other popup's key switches to that one. The palette sits near the top."
 (def (main)
   (unless (and (workspace :window) (not ((workspace :window) :closed?)))
     (settings/load!)
-    (let ((shell (or (settings/options :shell) (process/getenv "SHELL") "/bin/sh")))
-      (process/setenv! "TERM" "xterm-256color")
-      (put! workspace :quit? #f :focus-keys {} :popup nil)
-      (put! workspace :apps (apps/registry))
-      (put! workspace :groups (groups/new))
-      (activate! ((workspace :groups) :active))
-      (put! workspace :shell shell)
-      (put! workspace :script (script))
-      (unwind-protect
-        (begin
-          (dotimes (i (settings/options :terminals))
-            (new-terminal!))
-          (strip/focus-move! (workspace :strip) (- (settings/options :terminals)))
-          (let ((window (ui/open {:title "Manse"
-                                  :width (settings/options :width)
-                                  :height (settings/options :height)
-                                  :config (config-path)
-                                  :icon (icon-path)
-                                  :app-name "Manse"
-                                  :app-id "sh.otium.manse"
-                                  :background-color theme/BACKGROUND
-                                  :render-on-demand? #t
-                                  :poll-ms (settings/options :poll-ms)
-                                  :background-poll-ms (settings/options :background-poll-ms)
-                                  :step! (fn (window) (step! window))
-                                  :after-frame! (fn (window) (after-frame! window))
-                                  :on-close-request (fn (window) (close-request? window))})))
-            (put! workspace :window window)
-            (ui/set-view! window (fn () (view (window :tree))))
-            (ui/run)))
-        (for-each (fn (entry) (apps/remove! (workspace :apps) (entry :id))) (copy ((workspace :apps) :entries)))))))
+    (process/setenv! "TERM" "xterm-256color")
+    (put! workspace :quit? #f :focus-keys {} :popup nil)
+    (put! workspace :apps (apps/registry))
+    (put! workspace :groups (groups/new))
+    (activate! ((workspace :groups) :active))
+    (put! workspace :shell (settings/options :shell))
+    (put! workspace :script (script))
+    (connect-rex!)
+    (unwind-protect
+      (begin
+        (dotimes (i (settings/options :terminals))
+          (new-terminal!))
+        (let ((window (ui/open {:title "Manse"
+                                :width (settings/options :width)
+                                :height (settings/options :height)
+                                :config (config-path)
+                                :icon (icon-path)
+                                :app-name "Manse"
+                                :app-id "sh.otium.manse"
+                                :background-color theme/BACKGROUND
+                                :render-on-demand? #t
+                                :poll-ms (settings/options :poll-ms)
+                                :background-poll-ms (settings/options :background-poll-ms)
+                                :step! (fn (window) (step! window))
+                                :after-frame! (fn (window) (after-frame! window))
+                                :on-close-request (fn (window) (close-request? window))})))
+          (put! workspace :window window)
+          (ui/set-view! window (fn () (view (window :tree))))
+          (ui/run)))
+      (for-each (fn (entry) (apps/remove! (workspace :apps) (entry :id))) (copy ((workspace :apps) :entries)))
+      (rex/disconnect!))))

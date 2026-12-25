@@ -68,6 +68,8 @@
                   (error c))))
         (session {:id id :backend backend}))
     (put! session :term term)
+    ;; Drawn at the new terminal's size until its own arrives.
+    (when (backend/sizes-terminal? backend) (put! session :sized-by-output? #t :cols 80 :rows 24))
     (put! term
           :on-reply (fn (data len)
                       (unless (or (session :closed?) (session :exit))
@@ -89,6 +91,7 @@
           (when result (set! changed? #t))))
       (when changed?
         (g/update! term)
+        (when (session :sized-by-output?) (put! session :cols (term :cols) :rows (term :rows)))
         (put! session :title (g/title term)))
       (unless (session :exit)
         (let ((status (backend/status (session :backend))))
@@ -103,6 +106,9 @@
 
 (def (resize! session cols rows)
   (backend/resize! (session :backend) cols rows))
+
+(def (claim! session)
+  (backend/claim! (session :backend)))
 
 (def (close! session)
   (unless (session :closed?)

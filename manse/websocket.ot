@@ -1,0 +1,234 @@
+(ns manse.websocket)
+
+;; A WebSocket client for servers on Unix sockets. Input is read on a thread
+;; in manse/native/reader.c and parsed here by pump!, on the UI thread, so
+;; nothing waits. There is no TLS or compression, which local servers don't
+;; need. Handlers are called from pump!:
+;;
+;;   :on-open  ()             the server accepted the connection
+;;   :on-data  (data length)  the next bytes of a message, valid during the call
+;;   :on-end   ()             the message is complete
+;;   :on-close (code reason)  once; code is nil when there was no close frame
+
+(require otium.ffi :as ffi)
+(require otium.time :as time)
+(require manse.pty :as pty)
+
+(ffi/defbindings native
+                 %load!
+                 ((private %connect) "manse_socket_connect" (utf8) int #t)
+                 ((private %send) "manse_socket_send" (int pointer size-t) int #t))
+
+(def- TEXT 1)
+
+(def- BINARY 2)
+
+(def- CLOSE 8)
+
+(def- PING 9)
+
+(def- PONG 10)
+
+;; The key only shows that the server speaks WebSocket; it isn't a secret.
+(def- KEY "b3RpdW0tbWFuc2UtcmV4IQ==")
+
+(def (open! path target protocol handlers)
+  "Connect to target, such as /api/control, on the server at the socket path."
+  (unless native (%load! (pty/native-candidates)))
+  (let ((fd (%connect path)))
+    (when (< fd 0) (error (str "websocket: cannot connect to " path) fd))
+    (let ((ws {:source (pty/read-descriptor fd)
+               :handlers handlers
+               :state :http
+               ;; Bytes of the HTTP response or frame header read so far.
+               :head []
+               ;; Of the frame being read.
+               :opcode 0
+               :final? #f
+               :left 0
+               ;; Payload of a close or ping.
+               :control []}))
+      (transmit! ws
+                 (string->utf8 (str "GET "
+                                    target
+                                    " HTTP/1.1\xd;\nHost: localhost\xd;\nUpgrade: websocket\xd;\nConnection: Upgrade\xd;\nSec-WebSocket-Version: 13\xd;\nSec-WebSocket-Key: "
+                                    KEY
+                                    "\xd;\nSec-WebSocket-Protocol: "
+                                    protocol
+                                    "\xd;\n\xd;\n")))
+      ws)))
+
+(def- (transmit! ws bytes)
+  (unless (ws :closed?)
+    (let ((size (bytevector-length bytes))
+          (p (ffi/alloc 'u8 (max 1 size))))
+      (let ((result (defer
+                      (begin
+                        (ffi/write-bytes! p bytes)
+                        (%send ((ws :source) :fd) p size))
+                      (ffi/free! p))))
+        (when (< result 0) (finish! ws nil (str "sending failed with errno " (- result))))))))
+
+;; Clients must mask what they send, to protect proxies from hostile web
+;; pages. Neither exists here, so the mask is zero, which changes nothing.
+(def- (send-frame! ws opcode bytes)
+  (let ((size (bytevector-length bytes))
+        (first (bitwise-ior 128 opcode)))
+    (def (byte shift)
+      (bitwise-and (bitwise-arithmetic-shift size (- shift)) 255))
+    (transmit! ws
+               (bytevector-append (cond
+                                    ((< size 126) (bytevector first (+ 128 size)))
+                                    ((< size 65536) (bytevector first 254 (byte 8) (byte 0)))
+                                    (else (bytevector first 255 0 0 0 0 (byte 24) (byte 16) (byte 8) (byte 0))))
+                                  (bytevector 0 0 0 0)
+                                  bytes))))
+
+(def (send-text! ws text)
+  (send-frame! ws TEXT (string->utf8 text)))
+
+(def (send-bytes! ws bytes)
+  (send-frame! ws BINARY bytes))
+
+(def- (finish! ws code reason)
+  "Release the connection and tell its owner, once."
+  (unless (ws :closed?)
+    (put! ws :closed? #t)
+    ;; pump! may still be reading a batch, which belongs to the source.
+    (unless (ws :pumping?) (pty/close! (ws :source)))
+    (((ws :handlers) :on-close) code reason)))
+
+(def (close! ws)
+  "Close the connection normally. :on-close isn't called."
+  (unless (ws :closed?)
+    (send-frame! ws CLOSE (bytevector 3 232))
+    (unless (ws :closed?)
+      (put! ws :closed? #t)
+      (unless (ws :pumping?) (pty/close! (ws :source))))))
+
+(def- (end-of-head? head)
+  (let ((n (length head)))
+    (and (>= n 4)
+         (= 10 (get head (- n 1)))
+         (= 13 (get head (- n 2)))
+         (= 10 (get head (- n 3)))
+         (= 13 (get head (- n 4))))))
+
+(def- (bytes-of numbers start)
+  (apply bytevector (drop start (array-to-list numbers))))
+
+(def- (http! ws data at end)
+  "Read the HTTP response. Returns the offset after what it used."
+  (let ((head (ws :head)))
+    (let loop ((at at))
+      (cond
+        ((end-of-head? head)
+         (put! ws :state :header :head [])
+         (let ((status ((string-split (utf8->string (bytes-of head 0)) "\xd;") 0)))
+           (if (string-starts-with? status "HTTP/1.1 101")
+               (((ws :handlers) :on-open))
+               (finish! ws nil (str "the server answered " status))))
+         at)
+        ((< at end) (push! head (ffi/ref data 'u8 at)) (loop (+ at 1)))
+        (else at)))))
+
+(def- (header! ws data at end)
+  (let ((head (ws :head)))
+    (let loop ((at at))
+      (let ((n (length head))
+            (need (if (< n 2)
+                      2
+                      (case (bitwise-and (get head 1) 127)
+                        ((126) 4)
+                        ((127) 10)
+                        (else 2)))))
+        (cond
+          ((< n need)
+           (if (< at end)
+               (begin
+                 (push! head (ffi/ref data 'u8 at))
+                 (loop (+ at 1)))
+               at))
+          (else (let ((size (if (= need 2)
+                                (bitwise-and (get head 1) 127)
+                                (for ((i :range 2 need) (size := 0 (+ (* size 256) (get head i)))) => size))))
+                  (put! ws
+                        :state
+                        :payload
+                        :head []
+                        :final? (>= (get head 0) 128)
+                        :opcode (bitwise-and (get head 0) 15)
+                        :left size)
+                  (when (= size 0) (end-frame! ws))
+                  at)))))))
+
+(def- (payload! ws data at end)
+  (let ((n (min (ws :left) (- end at))))
+    (if (>= (ws :opcode) CLOSE)
+        (dotimes (i n)
+          (push! (ws :control) (ffi/ref data 'u8 (+ at i))))
+        (((ws :handlers) :on-data) (ffi/view data at n) n))
+    (put! ws :left (- (ws :left) n))
+    (when (= (ws :left) 0) (end-frame! ws))
+    (+ at n)))
+
+(def- (end-frame! ws)
+  (let ((opcode (ws :opcode))
+        (control (ws :control)))
+    (put! ws :state :header)
+    (when (>= opcode CLOSE) (put! ws :control []))
+    (cond
+      ((ws :closed?) nil)
+      ((= opcode PING) (send-frame! ws PONG (bytes-of control 0)))
+      ((= opcode CLOSE)
+       (if (< (length control) 2)
+           (finish! ws nil "")
+           (finish! ws (+ (* 256 (get control 0)) (get control 1)) (utf8->string (bytes-of control 2)))))
+      ((and (< opcode CLOSE) (ws :final?)) (((ws :handlers) :on-end))))))
+
+(def- (feed! ws data size)
+  (let loop ((at 0))
+    (when (and (< at size) (not (ws :closed?)))
+      (loop (case (ws :state)
+              ((:http) (http! ws data at size))
+              ((:header) (header! ws data at size))
+              (else (payload! ws data at size)))))))
+
+(def- (pump-source! ws budget)
+  ;; The deadline is nil until there is input to time.
+  (let ((source (ws :source)))
+    (let loop ((deadline nil))
+      (let ((n (if (ws :closed?)
+                   0
+                   (pty/output source))))
+        (cond
+          ((not n) (finish! ws nil "the server closed the connection") #t)
+          ((= n 0)
+           (if deadline
+               #t
+               #f))
+          (else (let ((deadline (or deadline (+ (time/seconds) budget))))
+                  (feed! ws (pty/output-data source) n)
+                  (pty/consume! source)
+                  (if (< (time/seconds) deadline)
+                      (loop deadline)
+                      (begin
+                        (pty/wake! source)
+                        #t)))))))))
+
+(def (pump! ws budget)
+  "Handle waiting input for about budget seconds. Returns whether there was any. Finding nothing doesn't allocate."
+  (if (ws :closed?)
+      #f
+      (begin
+        (put! ws :pumping? #t)
+        (let ((result (try
+                        (pump-source! ws budget)
+                        (catch c
+                          (put! ws :pumping? #f)
+                          (finish! ws nil (condition-message c))
+                          #t))))
+          (when (ws :pumping?)
+            (put! ws :pumping? #f)
+            (when (ws :closed?) (pty/close! (ws :source))))
+          result))))

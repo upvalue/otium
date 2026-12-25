@@ -75,8 +75,13 @@
                      :pending {}
                      ;; Block ID -> the backend showing it.
                      :open {}
-                     ;; What terminals reports.
-                     :terminals []}))
+                     ;; What sessions reports, and a count that goes up when it changes.
+                     :sessions []
+                     :version 0
+                     ;; Block ID -> #t while a close is on its way.
+                     :ending {}
+                     ;; Block ID -> its program's title, as of refresh-titles!.
+                     :titles {}}))
     (put! connection
           :socket (websocket/open! path
                                    "/api/control"
@@ -123,7 +128,7 @@
   (case (string->symbol (message "type"))
     ((welcome)
      (put! connection :ready? #t :client ((message "client") "id"))
-     (request! "session.attach_all" {"event_scope" "session"} (fn (_result _problem) (refresh!))))
+     (request! "session.attach_all" {"event_scope" "session"} (fn (_result _problem) (load-sessions! connection))))
     ((response)
      (let ((reply (get (connection :pending) (message "id"))))
        (when reply
@@ -135,13 +140,20 @@
                       nil))))))
     ((event)
      (let ((event (message "payload")))
-       (when (equal? (event "type") "session_event") (on-session-event connection ((event "payload") "event")))))
+       (case (string->symbol (event "type"))
+         ((session_event) (on-session-event connection ((event "payload") "session_id") ((event "payload") "event")))
+         ((session_created session_destroyed session_moved) (load-sessions! connection))
+         (else nil))))
     (else nil)))
 
-(def- (on-session-event connection event)
+(def- (on-session-event connection session-id event)
   (let ((fields (get event "payload" {}))
         (shown (get (connection :open) (get fields "block_id" ""))))
-    (when shown
+    (when (equal? (event "type") "session_view_changed")
+      (let ((session (find-session connection session-id)))
+        (when session (want! connection session (fields "revision")))))
+    ;; A terminal moved to another session closes in the one it left.
+    (when (and shown (equal? (shown :session) session-id))
       (case (string->symbol (event "type"))
         ((block_owner_changed) (set! (shown :owner) (get fields "owner")))
         ((block_closed) (unless (shown :status) (set! (shown :status) {:exit 0})))
@@ -153,28 +165,44 @@
       (websocket/pump! (server :socket) 0.004)
       #f))
 
-;; --- Finding terminals ------------------------------------------------------
+;; --- Sessions ---------------------------------------------------------------
 
-(def (terminals)
-  "The server's terminals as of the last refresh!, as {:session :block :title}, without those already open here."
-  (if server
-      (filter (fn (item) (not (get (server :open) (item :block)))) (server :terminals))
-      []))
+;; A copy of the server's sessions and their terminals, kept up to date from its
+;; events. Each is {:id :label :windows :terminals}, with terminals as {:block
+;; :window} and :windows counting windows of any kind. Requests made here change
+;; the copy as soon as they are answered.
+;;
+;; A session's revision goes up with each change. :revision is the one the copy
+;; is from, :wanted the newest known of, and views older than :least are from
+;; before a change made here.
 
-(def (refresh!)
-  "Ask the server for its terminals."
-  (let ((connection server)
-        (found []))
-    (request! "session.list"
-              {}
-              (fn (result problem)
-                (unless problem
-                  (put! connection :terminals found)
-                  (for-each (fn (session)
-                              (request! "session.view"
-                                        {"session_id" (session "session_id")}
-                                        (fn (view problem) (unless problem (add-terminals! found view)))))
-                            (result "sessions")))))))
+(def (sessions)
+  "The server's sessions, in its order."
+  (filter (fn (session) (>= (session :revision) 0)) (server :sessions)))
+
+(def (version)
+  "A number that changes when sessions does."
+  (server :version))
+
+(def (loaded?)
+  "Whether every session has been read since connecting."
+  (and (connected?) (server :loaded?) #t))
+
+(def (session id)
+  (and server (find-session server id)))
+
+(def- (find-session connection id)
+  (find (fn (session) (equal? (session :id) id)) (connection :sessions)))
+
+(def- (current? connection)
+  (and (eq? connection server) (connected?)))
+
+(def- (changed! connection)
+  (put! connection :version (+ 1 (connection :version)))
+  (when (for-all (fn (session) (>= (session :revision) 0)) (connection :sessions)) (put! connection :loaded? #t)))
+
+(def- (new-session id label)
+  {:id id :label label :revision -1 :wanted 0 :least 0 :windows 0 :terminals []})
 
 ;; Rex sends null for an empty list.
 (def- (items value)
@@ -182,61 +210,196 @@
       value
       []))
 
-(def- (add-terminals! found view)
-  (for ((window :in (items (get view "windows"))))
-    (for ((layer :in (items (get window "layers"))))
-      (for ((block :in (items (get layer "blocks"))))
-        (when (equal? (get block "creator_name") "com.superlogical.terminal")
-          (let ((item {:session (view "session_id")
-                       :block (block "block_id")
-                       :title (str (get view "label" "") " / " (get window "label" ""))}))
-            (push! found item)
-            ;; Windows are often unnamed, so a program's title says more.
-            (call-block! (item :session)
-                         (item :block)
-                         "title"
-                         {}
-                         (fn (result problem)
-                           (unless (or problem (equal? (result "title") ""))
-                             (put! item :title (str (get view "label" "") " / " (result "title"))))))))))))
+(def- (load-sessions! connection)
+  (request! "session.list"
+            {}
+            (fn (result problem)
+              (when (and (current? connection) (not problem))
+                (put! connection
+                      :sessions (map (fn (item)
+                                       (or (find-session connection (item "session_id"))
+                                           (new-session (item "session_id") (item "label"))))
+                                     (items (result "sessions"))))
+                (for-each (fn (session) (catch-up! connection session)) (connection :sessions))
+                (changed! connection)))))
 
-(def- SESSION
-  "The session for terminals started with no other to join."
-  "Manse")
+(def- (want! connection session revision)
+  (put! session :wanted (max revision (session :wanted)))
+  (catch-up! connection session))
 
-(def (start! session shell reply)
-  "Start a terminal in session, or in Manse's own when session is nil. (reply session block problem) runs once it has. shell is nil for the server's default."
-  (def (start-in! session)
-    (request! "session.new_window"
-              {"session_id" session
-               "layout" {"block" {"flavor" "com.superlogical.terminal.shell"
-                                  "options" (if shell
-                                                {"shell" shell}
-                                                {})}}}
-              (fn (result problem)
-                (if problem
-                    (reply nil nil problem)
-                    (reply session (get (result "block_ids") 0) nil)))))
-  (def (then next)
-    (fn (result problem)
-      (if problem
-          (reply nil nil problem)
-          (next result))))
-  (if session
-      (start-in! session)
-      (request! "session.list"
-                {}
-                (then (fn (result)
-                        (let ((own (find (fn (item) (equal? (item "label") SESSION)) (result "sessions"))))
-                          (if own
-                              (start-in! (own "session_id"))
-                              (request! "session.create"
-                                        {"label" SESSION}
-                                        (then (fn (result) (start-in! (result "session_id"))))))))))))
+(def- (catch-up! connection session)
+  (when (and (not (session :loading?)) (< (session :revision) (session :wanted))) (load-view! connection session)))
 
-(def (end! b)
-  "End the program in a terminal and close it on the server."
-  (request! "block.close" {"session_id" (b :session) "block_id" (b :block)} (fn (_result _problem) nil)))
+(def- (load-view! connection session)
+  (put! session :loading? #t)
+  (request! "session.view"
+            {"session_id" (session :id)}
+            (fn (view problem)
+              (put! session :loading? #f)
+              (when (current? connection)
+                (cond
+                  ;; It has been destroyed.
+                  (problem (put! connection
+                                 :sessions (filter (fn (other) (not (eq? other session))) (connection :sessions)))
+                           (changed! connection))
+                  (else (when (>= (view "revision") (session :least))
+                          (put! session
+                                :revision (view "revision")
+                                :label (get view "label" "")
+                                :windows (length (items (get view "windows")))
+                                :terminals (view-terminals connection view))
+                          (changed! connection))
+                        (catch-up! connection session)))))))
+
+(def- (view-terminals connection view)
+  (let ((found []))
+    (for ((window :in (items (get view "windows"))))
+      (for ((layer :in (items (get window "layers"))))
+        (for ((block :in (items (get layer "blocks"))))
+          (when (and (equal? (get block "creator_name") "com.superlogical.terminal")
+                     (not (get (connection :ending) (block "block_id"))))
+            (push! found {:block (block "block_id") :window (window "window_id")})))))
+    found))
+
+(def- (answered! session revision)
+  "Note that a request changed session, giving it this revision."
+  (put! session :least (max revision (session :least)))
+  (want! server session revision))
+
+(def- (add-terminal! session block window)
+  (unless (exists (fn (item) (equal? (item :block) block)) (session :terminals))
+    (put! session :terminals (concat (session :terminals) [{:block block :window window}])))
+  (changed! server))
+
+(def- (remove-terminals! session matches?)
+  "Take the terminals that match out of session, and return them."
+  (let ((removed (filter matches? (session :terminals))))
+    (put! session :terminals (filter (fn (item) (not (matches? item))) (session :terminals)))
+    (changed! server)
+    removed))
+
+(def- (answering reply next)
+  "A reply that passes a problem on, or calls next with the result."
+  (fn (result problem)
+    (if problem
+        (reply nil problem)
+        (next result))))
+
+(def (create-session! label reply)
+  "Create a session. (reply id problem) runs once it has been."
+  (request! "session.create"
+            {"label" label}
+            (answering reply
+                       (fn (result)
+                         (let ((id (result "session_id")))
+                           (unless (find-session server id)
+                             (put! server :sessions (concat (server :sessions) [(new-session id label)])))
+                           ;; It is empty, so there is no need to read it first.
+                           (let ((session (find-session server id)))
+                             (when (< (session :revision) 0) (put! session :revision 0)))
+                           (changed! server)
+                           (reply id nil))))))
+
+(def (rename-session! id label reply)
+  (request! "session.set_label" {"session_id" id "label" label} reply))
+
+(def (destroy-session! id reply)
+  "Destroy a session, which the server keeps for a minute if it has any windows."
+  (request! "session.attach"
+            {"session_id" id}
+            (answering reply (fn (_) (request! "session.destroy" {"session_id" id "undoable" #t} reply)))))
+
+;; --- Starting, ending and moving terminals ----------------------------------
+
+(def (hidden-terminals)
+  "The terminals no backend is showing, as {:session :block :title}."
+  (if (connected?)
+      (let ((out []))
+        (for ((session :in (server :sessions)))
+          (for ((item :in (session :terminals)))
+            (unless (get (server :open) (item :block))
+              (push! out
+                     {:session (session :id)
+                      :block (item :block)
+                      :title (str (session :label) " / " (get (server :titles) (item :block) "Terminal"))}))))
+        out)
+      []))
+
+(def (refresh-titles!)
+  "Ask for the titles that hidden-terminals gives."
+  (let ((connection server))
+    (for-each (fn (item)
+                (call-block! (item :session)
+                             (item :block)
+                             "title"
+                             {}
+                             (fn (result problem)
+                               (unless (or problem (equal? (result "title") ""))
+                                 (put! (connection :titles) (item :block) (result "title"))))))
+              (hidden-terminals))))
+
+(def (start! id shell reply)
+  "Start a terminal in a session. (reply block problem) runs once it has. shell is nil for the server's default."
+  (request! "session.new_window"
+            {"session_id" id
+             "layout" {"block" {"flavor" "com.superlogical.terminal.shell"
+                                "options" (if shell
+                                              {"shell" shell}
+                                              {})}}}
+            (answering reply
+                       (fn (result)
+                         (let ((session (find-session server id))
+                               (block (get (result "block_ids") 0)))
+                           (when session
+                             (add-terminal! session block (result "window_id"))
+                             (answered! session (result "revision")))
+                           (reply block nil))))))
+
+(def (end! id block)
+  "Close a terminal and end its program. undo-end! can bring it back for about a minute."
+  (let ((session (find-session server id)))
+    (when session
+      (put! (server :ending) block #t)
+      (remove-terminals! session (fn (item) (equal? (item :block) block)))
+      (request! "block.close"
+                {"session_id" id "block_id" block "undoable" #t}
+                (fn (result problem)
+                  (when (connected?)
+                    (put! (server :ending) block nil)
+                    (if problem
+                        (load-view! server session)
+                        (answered! session (result "revision")))))))))
+
+(def (undo-end! reply)
+  "Bring back the terminal ended last. (reply session block problem) runs once it has."
+  (request! "client.undo_close"
+            {}
+            (fn (result problem)
+              (if problem
+                  (reply nil nil problem)
+                  (let ((session (find-session server (result "session_id"))))
+                    (when (and session (get result "block_id"))
+                      (add-terminal! session (result "block_id") (result "window_id")))
+                    (reply (result "session_id") (get result "block_id") nil))))))
+
+(def (move! from block to reply)
+  "Move a terminal to another session, with any others in its window. (reply result problem) runs once it has."
+  (let ((source (find-session server from))
+        (item (and source (find (fn (item) (equal? (item :block) block)) (source :terminals)))))
+    (if (not item)
+        (reply nil "the terminal has closed")
+        (request! "session.transfer_window"
+                  {"session_id" from "window_id" (item :window) "to_session_id" to}
+                  (answering reply
+                             (fn (result)
+                               (let ((moved (remove-terminals! source
+                                                               (fn (other) (equal? (other :window) (item :window)))))
+                                     (target (find-session server to)))
+                                 (answered! source (result "revision"))
+                                 (when target
+                                   (for-each (fn (item) (add-terminal! target (item :block) (item :window))) moved)
+                                   (answered! target (result "to_revision")))
+                                 (reply result nil))))))))
 
 (def- (call-block! session block method arguments reply)
   (request! (str "com.superlogical.terminal." method) {"session_id" session "block_id" block "args" arguments} reply))
@@ -276,8 +439,8 @@
   (status :init nil)
   (closed? :init #f))
 
-(def (open! session block)
-  "A backend showing a terminal that is running on the server."
+(def (open! session block &optional (claim "take"))
+  "A backend showing a terminal that is running on the server. A claim of \"request\" leaves its size to another client that has it."
   (unless (connected?) (error "Not connected to a Rex server"))
   (let ((b (make RexBackend :session session :block block :connection server)))
     (def (then next)
@@ -292,7 +455,7 @@
               (then (fn (_)
                       (set! (b :attached?) #t)
                       (when (b :size) (send-size! b))
-                      (backend/claim! b)
+                      (own! b claim)
                       (request! "data.connect"
                                 {"session_id" session
                                  "block_id" block
@@ -488,10 +651,13 @@
 ;; because it is on screen: two programs that each took it back on every
 ;; repaint would resize it forever.
 (defmethod (backend/claim! (b RexBackend))
+  (own! b "take"))
+
+(def- (own! b mode)
   (when (and (b :attached?) (not (b :claiming?)) (connected?) (not (equal? (b :owner) (server :client))))
     (set! (b :claiming?) #t)
     (request! "session.own_block"
-              {"session_id" (b :session) "block_ids" [(b :block)] "mode" "take"}
+              {"session_id" (b :session) "block_ids" [(b :block)] "mode" mode}
               (fn (result problem)
                 (set! (b :claiming?) #f)
                 (unless problem (set! (b :owner) (get (get (result "blocks") 0) "owner")))))))
@@ -518,7 +684,7 @@
   (unless (b :closed?)
     (set! (b :closed?) #t)
     (when (b :socket) (websocket/close! (b :socket)))
-    (put! ((b :connection) :open) (b :block) nil)
+    (when (eq? (get ((b :connection) :open) (b :block)) b) (put! ((b :connection) :open) (b :block) nil))
     (when (and (b :attached?) (connected?) (eq? (b :connection) server))
       (request! "session.disown_block"
                 {"session_id" (b :session) "block_ids" [(b :block)]}

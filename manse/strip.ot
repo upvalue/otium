@@ -9,6 +9,10 @@
    {:fraction 0.6667 :label "2/3"}
    {:fraction 1.0 :label "full"}])
 
+(def DEFAULT_WIDTH
+  "Index into widths for a new column."
+  1)
+
 (def alphabet
   "Hint letters, home row first, as SDL key names."
   ["A" "S" "D" "F" "J" "K" "L" "G" "H" "Q" "W" "E" "R" "U" "I" "O" "P"])
@@ -35,6 +39,9 @@
              ((get (s :columns) i) :width)
              1))))
 
+(def (width-index s id)
+  ((get (s :columns) (index-of s id)) :width))
+
 (def (width-of s id)
   ((width-info s id) :fraction))
 
@@ -49,9 +56,23 @@
                               (if i
                                   (+ i 1)
                                   (length (s :columns)))
-                              {:id id :width 1}))
+                              {:id id :width DEFAULT_WIDTH}))
     (put! s :focused id)
     id))
+
+(def (append! s id width)
+  "Open a column at the end, focusing it only if nothing has focus. width is an index into widths."
+  (put! s :columns (concat (s :columns) [{:id id :width width}]))
+  (unless (s :focused) (put! s :focused id)))
+
+(def (place-after! s id other)
+  "Move column id to the right of column other, and focus it."
+  (let ((i (index-of s id)))
+    (when (and i (index-of s other) (not (equal? id other)))
+      (let ((column (get (s :columns) i)))
+        (put! s :columns (remove-at (s :columns) i))
+        (put! s :columns (insert-at (s :columns) (+ 1 (index-of s other)) column))))
+    (focus! s id)))
 
 (def (remove! s id)
   "Remove a column. Focus moves to the right neighbour, or the left at the end."
@@ -68,7 +89,8 @@
 (def (sync! s present)
   "Match the columns to the app IDs in present: drop missing ones, append new ones."
   (for-each (fn (id) (unless (member id present) (remove! s id))) (ids s))
-  (for-each (fn (id) (unless (index-of s id) (put! s :columns (concat (s :columns) [{:id id :width 1}])))) present)
+  (for-each (fn (id) (unless (index-of s id) (put! s :columns (concat (s :columns) [{:id id :width DEFAULT_WIDTH}]))))
+            present)
   (unless (or (s :focused) (empty? (s :columns))) (put! s :focused ((get (s :columns) 0) :id))))
 
 (def (focus! s id)

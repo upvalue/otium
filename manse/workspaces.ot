@@ -1,4 +1,5 @@
 ;; Workspace membership is independent of app lifetime. Only the registry closes apps.
+;; A workspace's :session is the ID of the Rex session it shows, or nil.
 (ns manse.workspaces)
 (require manse.strip :as strip)
 
@@ -13,6 +14,23 @@
 
 (def (owner state app-id)
   (find (fn (item) (member app-id (strip/ids (item :strip)))) (state :items)))
+
+(def (for-session state session)
+  (find (fn (item) (equal? (item :session) session)) (state :items)))
+
+(def (add-session! state session name)
+  "Add a workspace for a Rex session without switching to it."
+  (let ((id (state :next-id))
+        (item {:id id :name name :expanded? #t :strip (strip/strip) :session session}))
+    (push! (state :items) item)
+    (put! state :next-id (+ id 1))
+    item))
+
+(def (order! state sessions)
+  "Put workspaces in the order of these session IDs, with the others last."
+  (put! state
+        :items (concat (filter identity (map (fn (session) (for-session state session)) sessions))
+                       (filter (fn (item) (not (member (item :session) sessions))) (state :items)))))
 
 (def (select! state id)
   (when (lookup state id)
@@ -37,8 +55,9 @@
   "Delete an empty workspace, retaining at least one. Return whether it was deleted."
   (let ((item (lookup state id)))
     (when (and item (empty? (strip/ids (item :strip))) (> (length (state :items)) 1))
-      (put! state :items (filter (fn (other) (not (equal? id (other :id)))) (state :items)))
-      (when (equal? id (state :active)) (select! state ((get (state :items) 0) :id)))
+      (let ((others (filter (fn (other) (not (equal? id (other :id)))) (state :items))))
+        (when (equal? id (state :active)) (select! state ((get others 0) :id)))
+        (put! state :items others))
       #t)))
 
 (def (add! state app-id)

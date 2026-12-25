@@ -30,6 +30,11 @@
 (groups/remove! state 20)
 (check "background removal stays on active workspace" 1 (state :active))
 (check "empty workspace deleted" #t (groups/delete! state second-group))
+
+(def third-group (groups/create! state))
+
+(check "the active workspace can be deleted" #t (groups/delete! state third-group))
+(check "which goes to the first" 1 (state :active))
 (groups/remove! state 10)
 (check "last workspace retained" nil (groups/delete! state 1))
 (check "no stale owner"

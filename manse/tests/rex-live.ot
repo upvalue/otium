@@ -59,16 +59,17 @@
               "printf '\\033]2;a title\\007early output\\n'; while read -r line; do case $line in size) stty size;; quit) exit 0;; *) echo \"got:$line\";; esac; done"))
 
 (thread/sleep 0.3)
-(rex/refresh!)
+(wait-for (fn () (= 1 (length (rex/hidden-terminals)))))
+(rex/refresh-titles!)
 (check "listed with its program's title"
        #t
-       (wait-for (fn () (equal? (array-to-list (map :title (rex/terminals))) '("work / a title")))))
+       (wait-for (fn () (equal? (array-to-list (map :title (rex/hidden-terminals))) '("work / a title")))))
 
 (def (open!)
   (set! app (terminal/open! 1 (rex/open! session block))))
 
 (open!)
-(check "no longer listed once open" 0 (length (rex/terminals)))
+(check "no longer listed once open" 0 (length (rex/hidden-terminals)))
 (check "earlier output" #t (wait-for (fn () (screen-has? "early output"))))
 (dotimes (i 20)
   (type! (str i "-")))
@@ -104,25 +105,20 @@
 
 (def started nil)
 
-(def (start! beside)
-  (set! started nil)
-  (rex/start! beside "/bin/sh" (fn (session block problem) (set! started (list session block problem))))
-  (wait-for (fn () started))
-  started)
+(rex/start! session "/bin/sh" (fn (block problem) (set! started (or problem block))))
+(wait-for (fn () started))
+(check "a started terminal is in its session"
+       #t
+       (if (exists (fn (item) (equal? (item :block) started)) ((rex/session session) :terminals))
+           #t
+           #f))
 
-(check "starts beside another" session (car (start! session)))
+(def backend (rex/open! session started))
 
-(def own (car (start! nil)))
-
-(check "or in a session of Manse's" #f (equal? session own))
-(check "which is reused" own (car (start! nil)))
-
-(def ended (rex/open! own (cadr started)))
-
-(set! app (terminal/open! 2 ended))
-(check "a started terminal opens" #t (wait-for (fn () (ended :restored?))))
-(rex/end! ended)
-(check "ending it on the server closes it here" #t (wait-for (fn () (apps/finished? app))))
+(set! app (terminal/open! 2 backend))
+(check "and opens" #t (wait-for (fn () (backend :restored?))))
+(rex/end! session started)
+(check "ending it takes it out of its session at once" 0 (length ((rex/session session) :terminals)))
 (apps/close! app)
 (set! app nil)
 (rex/disconnect!)

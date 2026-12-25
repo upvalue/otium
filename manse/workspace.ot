@@ -14,6 +14,7 @@
 (require manse.apps.browser :as browser)
 (require manse.pty :as pty)
 (require manse.rex :as rex)
+(require manse.layout :as layout)
 (require manse.settings :as settings)
 (require manse.theme :as theme)
 (require manse.widgets :as w)
@@ -22,6 +23,9 @@
 
 ;; Adopt the old strip once, retaining every live app through reload.
 (unless (workspace :groups) (put! workspace :groups (groups/new (workspace :strip))))
+
+;; Block IDs of the Rex terminals that are running without a column.
+(unless (workspace :hidden) (put! workspace :hidden {}))
 
 (def (activate! id)
   (groups/select! (workspace :groups) id)
@@ -34,12 +38,30 @@
         :sidebar-focus? #f))
 
 (def (new-workspace!)
-  (activate! (groups/create! (workspace :groups))))
+  (let ((id (groups/create! (workspace :groups))))
+    (when (rex/loaded?) (create-session-for! (groups/lookup (workspace :groups) id)))
+    (activate! id)))
 
 (def (move-app! id destination)
-  (groups/move! (workspace :groups) id destination)
-  (activate! destination)
-  (invalidate!))
+  "Move an app to another workspace. A Rex terminal takes the others in its Rex window along."
+  (let ((target (groups/lookup (workspace :groups) destination))
+        (b (rex-backend (find-app id))))
+    (cond
+      ((not b) (groups/move! (workspace :groups) id destination) (activate! destination))
+      ((eq? target (groups/owner (workspace :groups) id)) nil)
+      ((not (target :session)) (show-notice! "Can't move the terminal" "That workspace has no Rex session."))
+      (else (let ((width (strip/width-index ((groups/owner (workspace :groups) id) :strip) id))
+                  (after (strip/focused (target :strip))))
+              (rex/move! (b :session)
+                         (b :block)
+                         (target :session)
+                         (fn (_result problem)
+                           (if problem
+                               (show-notice! "Can't move the terminal" problem)
+                               (begin
+                                 (show-terminal! target (b :block) after width)
+                                 (activate! destination))))))))
+    (invalidate!)))
 
 ;; lint: allow(rest-arguments) forwards any number of predicates
 (def (query-apps . predicates)
@@ -51,15 +73,25 @@
   (apps/find (workspace :apps) id))
 
 (def (invalidate!)
+  "Draw again, and save the layout if it has changed."
+  (put! workspace :layout-dirty? #t)
   (when (workspace :window) (ui/invalidate! (workspace :window))))
 
-(def (add-app! name app)
-  "Register an app and open its column to the right of the focused one."
-  (let ((id (apps/add! (workspace :apps) name app)))
+(def (add-app! name app &optional (kind nil))
+  "Register an app and open its column to the right of the focused one. kind is its key in own-apps, if it has one."
+  (let ((id (register! name app kind)))
     (groups/add! (workspace :groups) id)
     (put! workspace :focus-content? #t :sidebar-focus? #f)
     (invalidate!)
     id))
+
+(def- (register! name app kind)
+  (let ((id (apps/add! (workspace :apps) name app)))
+    (put! (find-entry id) :kind kind)
+    id))
+
+(def- (find-entry id)
+  (find (fn (entry) (equal? (entry :id) id)) ((workspace :apps) :entries)))
 
 (def (close-app! id)
   (let ((app (apps/remove! (workspace :apps) id)))
@@ -68,44 +100,124 @@
     (invalidate!)
     app))
 
-(def (focused-rex)
-  "The backend of the focused column when it is a Rex terminal, or nil."
-  (let ((id (strip/focused (workspace :strip)))
-        (app (and id (find-app id)))
-        (backend (and app (is-a? app terminal/TerminalApp) ((app :session) :backend))))
-    (and backend (is-a? backend rex/RexBackend) backend)))
-
-(def (new-terminal!)
-  "Start a terminal on the Rex server, beside the focused one in its session. It opens when the server answers."
-  (put! workspace :waiting (+ 1 (get workspace :waiting 0))))
-
-(def- (start-terminal!)
-  (let ((beside (focused-rex)))
-    (rex/start! (and beside (beside :session))
-                (workspace :shell)
-                (fn (session block problem)
-                  (if problem
-                      (show-rex-problem! problem)
-                      (open-rex! session block "Terminal"))))))
-
-(def- (show-rex-problem! problem)
-  (put! workspace :popup :rex :rex-problem problem)
+(def (show-notice! title text)
+  (put! workspace :popup :notice :notice {:title title :text text})
   (invalidate!))
 
-(def- (start-waiting-terminals!)
-  "Start what new-terminal! asked for, once the connection is ready."
-  (cond
-    ((rex/connecting?) nil)
-    (else (let ((count (workspace :waiting)))
-            (put! workspace :waiting nil)
-            (if (rex/connected?)
-                (dotimes (_ count)
-                  (start-terminal!))
-                (show-rex-problem! (or (rex/problem) (workspace :rex-error) "MANSE_REX_SERVER isn't set.")))))))
+;; Manse's own apps
 
-(def (open-rex! session block title)
-  "Show a terminal that is running on the Rex server. Closing the column leaves it running."
-  (add-app! title (terminal/open! ((workspace :apps) :next-id) (rex/open! session block))))
+(def own-apps
+  "Name and constructor for each kind of app that a saved layout can reopen. The constructor takes the app's ID."
+  {"repl" ["REPL" (fn (id) (repl/open! id))]
+   "browser" ["Object browser" (fn (_id) (browser/open!))]
+   "echo" ["Echo" (fn (id) (terminal/open! id (echo/start)))]})
+
+(def- (make-own kind)
+  ((get (own-apps kind) 1) ((workspace :apps) :next-id)))
+
+(def (new-own! kind)
+  (add-app! (get (own-apps kind) 0) (make-own kind) kind))
+
+(def (new-repl!)
+  (new-own! "repl"))
+
+(def (new-browser!)
+  (new-own! "browser"))
+
+(def (new-echo!)
+  (new-own! "echo"))
+
+(def (inspect-last-result!)
+  "Open a browser on the last REPL result."
+  (browser/inspect-last-result! (find-app (new-browser!))))
+
+;; Rex terminals
+
+(def- (rex-backend app)
+  "The backend of an app that is a Rex terminal, or nil."
+  (let ((backend (and app (is-a? app terminal/TerminalApp) ((app :session) :backend))))
+    (and backend (is-a? backend rex/RexBackend) backend)))
+
+(def- (terminal-column item block)
+  "The ID of the column showing a Rex terminal in workspace item, or nil."
+  (find (fn (id) (let ((b (rex-backend (find-app id)))) (and b (equal? (b :block) block)))) (strip/ids (item :strip))))
+
+(def- (open-terminal! item block claim width)
+  "Add a column for a Rex terminal at the end of workspace item."
+  ;; Moving a terminal between sessions ends its stream, so one left over from
+  ;; the session it was in is replaced.
+  (for-each (fn (other) (let ((id (terminal-column other block))) (when id (close-app! id))))
+            (copy ((workspace :groups) :items)))
+  (put! (workspace :hidden) block nil)
+  (let ((id (register! "Terminal"
+                       (terminal/open! ((workspace :apps) :next-id) (rex/open! (item :session) block claim))
+                       "rex")))
+    (strip/append! (item :strip) id width)
+    id))
+
+(def- (show-terminal! item block after width)
+  "Focus the column of a Rex terminal in workspace item, placed after another column, adding it if need be."
+  (let ((id (or (terminal-column item block) (open-terminal! item block "take" width))))
+    (strip/place-after! (item :strip) id after)
+    (put! workspace :focus-content? #t :sidebar-focus? #f)
+    (invalidate!)))
+
+(def (new-terminal!)
+  "Start a Rex terminal to the right of the focused column. It opens when the server answers."
+  (put! workspace :waiting (+ 1 (get workspace :waiting 0))))
+
+(def- (start-terminal! item)
+  (let ((after (strip/focused (item :strip))))
+    (rex/start! (item :session)
+                (workspace :shell)
+                (fn (block problem)
+                  (if problem
+                      (show-notice! "Can't start a terminal" problem)
+                      (show-terminal! item block after strip/DEFAULT_WIDTH))))))
+
+(def- (start-waiting-terminals!)
+  "Start what new-terminal! asked for, once the workspace has a session."
+  (let ((count (workspace :waiting))
+        (item (groups/active (workspace :groups))))
+    (cond
+      ((and (rex/loaded?) (item :session))
+       (put! workspace :waiting nil)
+       (dotimes (_ count)
+         (start-terminal! item)))
+      ((and (not (rex/connected?)) (not (rex/connecting?)))
+       (put! workspace :waiting nil)
+       (put! workspace :popup :rex :rex-problem (or (rex/problem) (workspace :rex-error) "MANSE_REX_SERVER isn't set."))
+       (invalidate!)))))
+
+(def- (start-first-terminals!)
+  "Start the terminals the settings ask for, unless the saved layout had columns."
+  (unless (or (rex/connecting?) (and (rex/connected?) (not (workspace :restored?))))
+    (when (empty? (strip/ids (workspace :strip)))
+      (dotimes (_ (workspace :first-terminals))
+        (new-terminal!)))
+    (put! workspace :first-terminals nil)))
+
+(def (end-app! id)
+  "Close a column. If it is a Rex terminal, end its program too."
+  (let ((b (rex-backend (find-app id))))
+    (when b (rex/end! (b :session) (b :block)))
+    (close-app! id)))
+
+(def (hide-app! id)
+  "Close the column of a Rex terminal, leaving its program running."
+  (let ((b (rex-backend (find-app id))))
+    (when b
+      (put! (workspace :hidden) (b :block) #t)
+      (close-app! id))))
+
+(def- (undo-end!)
+  (rex/undo-end! (fn (session block problem)
+                   (let ((item (and session (groups/for-session (workspace :groups) session))))
+                     (cond
+                       (problem (show-notice! "Can't reopen the terminal" problem))
+                       ((and item block)
+                        (show-terminal! item block (strip/focused (item :strip)) strip/DEFAULT_WIDTH)
+                        (activate! (item :id))))))))
 
 (def (connect-rex!)
   "Connect to the Rex server MANSE_REX_SERVER names. Without it, Manse doesn't look for one."
@@ -115,20 +227,159 @@
         (rex/connect! address)
         (catch (error? e) (put! workspace :rex-error (condition-message e)))))))
 
-(def (new-repl!)
-  (add-app! "REPL" (repl/open! ((workspace :apps) :next-id))))
+;; Workspaces and Rex sessions
 
-(def (new-browser!)
-  (add-app! "Object browser" (browser/open!)))
+(def- (create-session-for! item)
+  "Give a workspace a Rex session of its own."
+  (unless (item :creating?)
+    (put! item :creating? #t)
+    (rex/create-session! (item :name)
+                         (fn (session problem)
+                           (put! item :creating? nil)
+                           (if problem
+                               (begin
+                                 (put! workspace :waiting nil)
+                                 (when (rex/connected?) (show-notice! "Can't create a Rex session" problem)))
+                               (put! item :session session))))))
 
-(def (inspect-last-result!)
-  "Open a browser on the last REPL result."
-  (let ((app (browser/open!)))
-    (browser/inspect-last-result! app)
-    (add-app! "Object browser" app)))
+(def- (rename-workspace! item name)
+  (groups/rename! (workspace :groups) (item :id) name)
+  (when (item :session)
+    (rex/rename-session! (item :session)
+                         name
+                         (fn (_result problem) (when problem (show-notice! "Can't rename the Rex session" problem))))))
 
-(def (new-echo!)
-  (add-app! "Echo" (terminal/open! ((workspace :apps) :next-id) (echo/start))))
+(def- (delete-workspace!)
+  "Delete the active workspace if it is empty, with its Rex session."
+  (let ((state (workspace :groups))
+        (item (groups/active state))
+        (session (and (item :session) (rex/session (item :session)))))
+    (cond
+      ((not session) (groups/delete! state (item :id)) (activate! (state :active)))
+      ((or (not (empty? (strip/ids (item :strip)))) (= (length (state :items)) 1)) nil)
+      ((> (session :windows) 0)
+       (show-notice! "The workspace isn't empty" "Its Rex session still has hidden terminals or other panes."))
+      ;; The workspace goes when the session does.
+      (else (rex/destroy-session! (item :session)
+                                  (fn (_result problem)
+                                    (when problem (show-notice! "Can't delete the workspace" problem))))))))
+
+(def- (session-ended! item)
+  "Take the terminals of a session that is gone out of its workspace, and the workspace too if that leaves it empty."
+  (when layout/db (keep-layout! (fn () (layout/forget! (item :session)))))
+  (for-each (fn (id) (when (rex-backend (find-app id)) (close-app! id))) (copy (strip/ids (item :strip))))
+  (put! item :session nil))
+
+(def- (show-session! session)
+  "Make a workspace for a session, or add columns for its new terminals to the one it has."
+  (let ((state (workspace :groups))
+        (known (groups/for-session state (session :id)))
+        (item (or known (groups/add-session! state (session :id) (session :label)))))
+    (unless known (restore-layout! item session))
+    (put! item :name (session :label))
+    (for ((terminal :in (session :terminals)))
+      (let ((block (terminal :block)))
+        (unless (or ((workspace :hidden) block) (terminal-column item block))
+          (open-terminal! item block "request" strip/DEFAULT_WIDTH))))))
+
+(def- (restore-layout! item session)
+  "Reopen the columns a workspace had when its layout was saved."
+  (let ((saved (and layout/db (keep-layout! (fn () (layout/load (session :id))))))
+        (ids []))
+    (when saved
+      (put! item :expanded? (saved :expanded?))
+      (for ((column :in (saved :columns)))
+        (push! ids
+               (cond
+                 ((not (equal? (column :kind) "rex")) (reopen-own! item column))
+                 ((not (exists (fn (t) (equal? (t :block) (column :block))) (session :terminals))) nil)
+                 ((column :hidden?) (put! (workspace :hidden) (column :block) #t) nil)
+                 (else (open-terminal! item (column :block) "request" (column :width))))))
+      (let ((focused (and (saved :focused) (get ids (saved :focused)))))
+        (when focused (strip/focus! (item :strip) focused)))
+      ;; Only the first time: later sessions don't change what is on screen.
+      (when (and (saved :active?) (not (workspace :restored?))) (put! workspace :restore-active (item :id))))))
+
+(def- (reopen-own! item column)
+  (when (contains? own-apps (column :kind))
+    (let ((id (register! (get (own-apps (column :kind)) 0) (make-own (column :kind)) (column :kind))))
+      (strip/append! (item :strip) id (column :width))
+      id)))
+
+(def- (sync-sessions!)
+  "Make the workspaces match the server's sessions."
+  (let ((state (workspace :groups))
+        (sessions (rex/sessions))
+        (ids (map :id sessions)))
+    (for-each (fn (item) (when (and (item :session) (not (member (item :session) ids))) (session-ended! item)))
+              (state :items))
+    (for-each show-session! sessions)
+    ;; A workspace with no session is one from before connecting, or one whose
+    ;; session has ended. It gets a new session if Manse's own apps are in it.
+    (for-each (fn (item)
+                (unless (or (item :session) (item :creating?) (groups/delete! state (item :id)))
+                  (create-session-for! item)))
+              (copy (state :items)))
+    (groups/order! state ids)
+    (unless (workspace :restored?)
+      (put! workspace :restored? #t)
+      (unless (workspace :restore-active) (put! workspace :restore-active ((get (state :items) 0) :id))))
+    (cond
+      ((workspace :restore-active) (activate! (workspace :restore-active)) (put! workspace :restore-active nil))
+      ((not (eq? (workspace :strip) ((groups/active state) :strip))) (activate! (state :active))))
+    (invalidate!)))
+
+;; The saved layout
+
+(def- (keep-layout! thunk)
+  "Call thunk to use the layout file. If that fails, say so once and stop using it."
+  (try
+    (thunk)
+    (catch (error? problem)
+      (try
+        (layout/close!)
+        (catch _ nil))
+      (show-notice! "The layout isn't being saved" (condition-message problem))
+      nil)))
+
+(def (open-layout!)
+  (let ((path (layout/path))) (when path (keep-layout! (fn () (layout/open! path))))))
+
+(def- (layout-now)
+  "What layout/save! stores for each workspace with a session."
+  (let ((state (workspace :groups)))
+    (map (fn (item)
+           (let ((s (item :strip))
+                 (columns [])
+                 (focused nil))
+             (for ((column :in (s :columns)))
+               (let ((entry (find-entry (column :id)))
+                     (b (rex-backend (entry :app))))
+                 (when (entry :kind)
+                   (when (equal? (column :id) (strip/focused s)) (set! focused (length columns)))
+                   (push! columns
+                          {:kind (entry :kind) :block (when b (b :block)) :width (column :width) :hidden? #f}))))
+             (for ((terminal :in (let ((session (rex/session (item :session))))
+                                   (if session
+                                       (session :terminals)
+                                       []))))
+               (when ((workspace :hidden) (terminal :block))
+                 (push! columns {:kind "rex" :block (terminal :block) :width strip/DEFAULT_WIDTH :hidden? #t})))
+             {:session (item :session)
+              :active? (equal? (item :id) (state :active))
+              :expanded? (item :expanded?)
+              :focused focused
+              :columns columns}))
+         (filter :session (state :items)))))
+
+(def (save-layout!)
+  "Save the layout if it has changed. While disconnected, what is saved stays as it was."
+  (when (and layout/db (workspace :restored?) (rex/loaded?))
+    (let ((now (layout-now))
+          (text (str now)))
+      (unless (equal? text (workspace :saved-layout))
+        (put! workspace :saved-layout text)
+        (keep-layout! (fn () (layout/save! now)))))))
 
 (def (terminal-sessions)
   (map (fn (entry) ((entry :app) :session))
@@ -142,7 +393,7 @@
    ["Meta+P" "Cmd+P" :palette "Run a command by name"]
    ["Meta+T" "Cmd+T" :new "New Rex terminal to the right"]
    ["Meta+E" "Cmd+E" :echo "New echo program to the right"]
-   ["Meta+W" "Cmd+W" :close "Close the focused column"]
+   ["Meta+W" "Cmd+W" :close "Close the focused column, ending its program"]
    ["Meta+Left" "Cmd+Left" :left "Focus the column to the left"]
    ["Meta+Right" "Cmd+Right" :right "Focus the column to the right"]
    ["Meta+Shift+Left" "Cmd+Shift+Left" :move-left "Move the column left"]
@@ -176,7 +427,8 @@
    ["New REPL on Manse's runtime" :repl]
    ["New object browser" :browser]
    ["Inspect the last REPL result" :inspect-result]
-   ["End the focused Rex terminal" :rex-end]])
+   ["Hide the focused terminal, leaving it running" :rex-hide]
+   ["Reopen the last closed terminal" :rex-undo]])
 
 (def (palette-commands)
   "Every command as {:name :action :key}: the ones above, then each binding."
@@ -184,9 +436,9 @@
                 (out :collect {:name (str "Move selected app to " (item :name)) :action (list :app-move (item :id))}))
             => out)
           (map (fn (item)
-                 {:name (str "Open Rex terminal: " (item :title))
-                  :action (list :rex-open (item :session) (item :block) (item :title))})
-               (array-to-list (rex/terminals)))
+                 {:name (str "Show hidden terminal: " (item :title))
+                  :action (list :rex-show (item :session) (item :block))})
+               (array-to-list (rex/hidden-terminals)))
           (map (fn (c) {:name (get c 0) :action (get c 1)}) (array-to-list commands))
           (for ((b :in bindings)
                 (out :collect {:name (get b 3) :action (get b 2) :key (get b 1)} :when (not (eq? (get b 2) :palette))))
@@ -222,13 +474,15 @@
              (put! item :expanded? (not (item :expanded?)))))
           ((:app-move) (when (strip/focused s) (move-app! (strip/focused s) (cadr action))))
           ((:hint) (strip/hint-type! s (cadr action)))
-          ((:rex-open) (apply open-rex! (cdr action)))
+          ((:rex-show)
+           (let ((item (groups/for-session (workspace :groups) (cadr action))))
+             (when item
+               (show-terminal! item (caddr action) (strip/focused (item :strip)) strip/DEFAULT_WIDTH)
+               (activate! (item :id)))))
           (else nil))
         (case action
           ((:workspace-new) (new-workspace!))
-          ((:workspace-delete)
-           (groups/delete! (workspace :groups) ((workspace :groups) :active))
-           (activate! ((workspace :groups) :active)))
+          ((:workspace-delete) (delete-workspace!))
           ((:workspace-next :workspace-previous)
            (let ((items ((workspace :groups) :items))
                  (index (find-index (fn (item) (equal? (item :id) ((workspace :groups) :active))) items))
@@ -242,7 +496,7 @@
           ((:workspace-rename) (put! workspace :popup :rename :rename ((groups/active (workspace :groups)) :name)))
           ((:rename-save)
            (unless (equal? (workspace :rename) "")
-             (groups/rename! (workspace :groups) ((workspace :groups) :active) (workspace :rename))
+             (rename-workspace! (groups/active (workspace :groups)) (workspace :rename))
              (put! workspace :popup nil :focus-content? #t)))
           ((:sidebar)
            (put! workspace
@@ -256,8 +510,8 @@
           ((:sidebar-dismiss) (put! workspace :drawer? #f :sidebar-focus? #f :focus-content? #t))
           ((:cancel) (strip/hints-cancel! s))
           ((:new) (new-terminal!))
-          ;; The column closes when the server says the terminal has.
-          ((:rex-end) (let ((b (focused-rex))) (when b (rex/end! b))))
+          ((:rex-hide) (when (strip/focused s) (hide-app! (strip/focused s))))
+          ((:rex-undo) (undo-end!))
           ((:echo) (new-echo!))
           ((:repl) (new-repl!))
           ((:browser) (new-browser!))
@@ -266,14 +520,14 @@
            (if (eq? (workspace :popup) :palette)
                (put! workspace :popup nil)
                (begin
-                 (when (rex/connected?) (rex/refresh!))
+                 (when (rex/connected?) (rex/refresh-titles!))
                  (put! workspace :popup :palette :palette {:query "" :selected 0}))))
           ((:palette-up :palette-down)
            (palette-move! (if (eq? action :palette-up)
                               -1
                               1)))
           ((:palette-run) (palette-run!))
-          ((:close) (put! workspace :closed-column? #t) (when (strip/focused s) (close-app! (strip/focused s))))
+          ((:close) (put! workspace :closed-column? #t) (when (strip/focused s) (end-app! (strip/focused s))))
           ((:left) (strip/focus-move! s -1))
           ((:right) (strip/focus-move! s 1))
           ((:move-left) (strip/column-move! s -1))
@@ -341,6 +595,10 @@ Does nothing when none were set at startup. UI tests replace this function."
   (pty/reap!)
   (scripted! window)
   (when (rex/step!) (ui/invalidate! window))
+  (when (and (rex/loaded?) (not (eq? (rex/version) (workspace :rex-version))))
+    (put! workspace :rex-version (rex/version))
+    (sync-sessions!))
+  (when (workspace :first-terminals) (start-first-terminals!))
   (when (workspace :waiting) (start-waiting-terminals!))
   ;; Closing an app replaces :entries, so this array stays whole.
   (let ((entries ((workspace :apps) :entries)))
@@ -348,6 +606,9 @@ Does nothing when none were set at startup. UI tests replace this function."
       (let ((entry (get entries i)))
         (when (apps/step! (entry :app)) (ui/invalidate! window))
         (when (apps/finished? (entry :app)) (close-app! (entry :id))))))
+  (when (workspace :layout-dirty?)
+    (put! workspace :layout-dirty? #f)
+    (save-layout!))
   ;; System info counts seconds, so redraw it when the uptime ticks over.
   (when (eq? (workspace :popup) :sysinfo)
     (let ((uptime (sysinfo/uptime)))
@@ -457,7 +718,8 @@ one the last view asked for, e.g. by a click. Record the focus this view asks fo
   (let ((id (focused-column tree))
         (s (workspace :strip)))
     (when (and id (not (equal? id (workspace :ui-focus))) (not (equal? id (workspace :requested-focus))))
-      (strip/focus! s id))
+      (strip/focus! s id)
+      (put! workspace :layout-dirty? #t))
     (when (and id (ui/focused tree) ((ui/focused tree) :key))
       (unless (workspace :focus-keys) (put! workspace :focus-keys {}))
       (put! (workspace :focus-keys) id ((ui/focused tree) :key)))
@@ -677,6 +939,9 @@ the other popup's key switches to that one. The palette sits near the top."
                                  "Terminals run on a Rex server. Start Manse with a private one:"
                                  "tools/rex-server ./otium manse/app.ot"
                                  "or put a server's unix:// address in MANSE_REX_SERVER."))))
+               ((:notice)
+                (card ((workspace :notice) :title)
+                      (list (ui/label {:size theme/UI_SIZE :font :ui} ((workspace :notice) :text)))))
                ((:rename)
                 (card "Rename workspace"
                       (list (ui/text-field {:key :rename
@@ -759,11 +1024,12 @@ the other popup's key switches to that one. The palette sits near the top."
     (activate! ((workspace :groups) :active))
     (put! workspace :shell (settings/options :shell))
     (put! workspace :script (script))
+    (put! workspace :restored? #f :rex-version nil :saved-layout nil)
+    (open-layout!)
     (connect-rex!)
     (unwind-protect
       (begin
-        (dotimes (i (settings/options :terminals))
-          (new-terminal!))
+        (put! workspace :first-terminals (settings/options :terminals))
         (let ((window (ui/open {:title "Manse"
                                 :width (settings/options :width)
                                 :height (settings/options :height)
@@ -781,5 +1047,7 @@ the other popup's key switches to that one. The palette sits near the top."
           (put! workspace :window window)
           (ui/set-view! window (fn () (view (window :tree))))
           (ui/run)))
+      (save-layout!)
+      (layout/close!)
       (for-each (fn (entry) (apps/remove! (workspace :apps) (entry :id))) (copy ((workspace :apps) :entries)))
       (rex/disconnect!))))

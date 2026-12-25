@@ -1,0 +1,36 @@
+(require manse.layout :as layout)
+(require otium.test :refer (check fails? report))
+(require otium.sqlite :as sql)
+(require otium.process :as process)
+
+(def saved
+  {:session "session:a"
+   :active? #t
+   :expanded? #f
+   :focused 1
+   :columns [{:kind "rex" :block "block:1" :width 0 :hidden? #f}
+             {:kind "repl" :block nil :width 3 :hidden? #f}
+             {:kind "rex" :block "block:2" :width 1 :hidden? #t}]})
+
+(def (same? a b)
+  (equal? (str a) (str b)))
+
+(def file (str (process/getenv "MANSE_TEST_DIR") "/new/layout.db"))
+
+(layout/open! file)
+(check "nothing stored" nil (layout/load "session:a"))
+(layout/save! [saved {:session "session:b" :active? #f :expanded? #t :focused nil :columns []}])
+(layout/close!)
+(layout/open! file)
+(check "read back" #t (same? saved (layout/load "session:a")))
+(check "an empty workspace" [] ((layout/load "session:b") :columns))
+(layout/save! [(put saved :columns [])])
+(check "saving replaces" [] ((layout/load "session:a") :columns))
+(check "only what was given" #t (table? (layout/load "session:b")))
+(layout/forget! "session:b")
+(check "forgotten" nil (layout/load "session:b"))
+(sql/execute! layout/db (sql/raw "PRAGMA user_version = 99"))
+(layout/close!)
+(check "a newer file is refused" #t (fails? (fn () (layout/open! file))))
+(check "and closed" nil layout/db)
+(report "manse layout")

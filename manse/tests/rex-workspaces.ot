@@ -1,0 +1,189 @@
+;; Workspaces as Rex sessions, and the saved layout, against the server in
+;; MANSE_REX_SERVER with the layout file in MANSE_LAYOUT. tests/manse/tests.py
+;; starts a private one.
+(require manse.apps :as apps)
+(require manse.layout :as layout)
+(require manse.rex :as rex)
+(require manse.strip :as strip)
+(require manse.workspace :as workspace :refer (workspace))
+(require manse.workspaces :as groups)
+(require otium.thread :as thread)
+(require otium.test :refer (check report))
+
+(def window {:tree nil})
+
+(def (start-manse!)
+  "What main does, without a window."
+  (put! workspace
+        :apps (apps/registry)
+        :groups (groups/new)
+        :hidden {}
+        :shell "/bin/sh"
+        :restored? #f
+        :rex-version nil
+        :saved-layout nil)
+  (workspace/activate! ((workspace :groups) :active))
+  (workspace/open-layout!)
+  (workspace/connect-rex!)
+  (wait-for (fn () (and (workspace :restored?) (settled?)))))
+
+(def (stop-manse!)
+  (workspace/save-layout!)
+  (layout/close!)
+  (for-each (fn (entry) (apps/remove! (workspace :apps) (entry :id))) (copy ((workspace :apps) :entries)))
+  (rex/disconnect!))
+
+(def (wait-for done?)
+  (let loop ((tries 0))
+    (workspace/step! window)
+    (cond
+      ((done?) #t)
+      ((>= tries 500) #f)
+      (else (thread/sleep 0.01) (loop (+ tries 1))))))
+
+(def (settled?)
+  "Whether every workspace has its session."
+  (for-all :session (items)))
+
+(def (settle!)
+  "Give events time to arrive, for checks that something doesn't happen."
+  (dotimes (_ 30)
+    (workspace/step! window)
+    (thread/sleep 0.01)))
+
+(def (call method arguments)
+  (let ((answer nil))
+    (rex/request! method
+                  arguments
+                  (fn (result problem)
+                    (when problem (error problem))
+                    (set! answer result)))
+    (unless (wait-for (fn () answer)) (error "no answer to" method))
+    answer))
+
+(def (items)
+  ((workspace :groups) :items))
+
+(def (names)
+  (array-to-list (map :name (items))))
+
+(def (named name)
+  (find (fn (item) (equal? (item :name) name)) (items)))
+
+(def (columns name)
+  "Each column's kind in a workspace, or its block for a Rex terminal, with its width."
+  (let ((item (named name)))
+    (and item
+         (map (fn (column)
+                (let ((app (workspace/find-app (column :id))))
+                  (list (or (get (apps/info app) :rex-block)
+                            (get (find (fn (entry) (eq? (entry :app) app)) ((workspace :apps) :entries)) :kind))
+                        (column :width))))
+              (array-to-list ((item :strip) :columns))))))
+
+(def (column-count name)
+  (length (or (columns name) '())))
+
+(def (focused-block)
+  (get (apps/info (workspace/find-app (strip/focused (workspace :strip)))) :rex-block))
+
+(def (outside! session)
+  "Start a terminal the way another client would."
+  (((call "session.new_window"
+          {"session_id" session "layout" {"block" {"flavor" "com.superlogical.terminal.shell" "options" {}}}})
+    "block_ids")
+   0))
+
+(start-manse!)
+(check "the first workspace gets a session" '("Workspace 1") (names))
+(workspace/new-terminal!)
+(check "Cmd+T opens in it" #t (wait-for (fn () (= 1 (column-count "Workspace 1")))))
+
+(def first-block (focused-block))
+
+(workspace/new-repl!)
+(workspace/action! :widen)
+(strip/focus-move! (workspace :strip) -1)
+(workspace/new-terminal!)
+(wait-for (fn () (= 3 (column-count "Workspace 1"))))
+
+(def second-block (focused-block))
+
+(check "a new terminal goes right of the focused column"
+       (list (list first-block 1) (list second-block 1) '("repl" 2))
+       (columns "Workspace 1"))
+
+(def other ((call "session.create" {"label" "other"}) "session_id"))
+
+(check "a session made elsewhere appears" #t (wait-for (fn () (named "other"))))
+(check "without switching to it" "Workspace 1" ((groups/active (workspace :groups)) :name))
+
+(def outside-block (outside! other))
+
+(check "and so does its terminal" #t (wait-for (fn () (equal? (columns "other") (list (list outside-block 1))))))
+(call "session.set_label" {"session_id" other "label" "renamed"})
+(check "and its new name" #t (wait-for (fn () (named "renamed"))))
+
+(workspace/action! :narrow)
+(workspace/move-app! (strip/focused (workspace :strip)) ((named "renamed") :id))
+(check "a terminal moves between sessions, keeping its width"
+       #t
+       (wait-for (fn () (equal? (columns "renamed") (list (list outside-block 1) (list second-block 0))))))
+(settle!)
+(check "and stays there" (list (list outside-block 1) (list second-block 0)) (columns "renamed"))
+(check "leaving the rest" (list (list first-block 1) '("repl" 2)) (columns "Workspace 1"))
+(check "Rex agrees" 2 (length ((call "session.view" {"session_id" other}) "windows")))
+
+(workspace/action! :rex-hide)
+(settle!)
+(check "a hidden terminal has no column" (list (list outside-block 1)) (columns "renamed"))
+(check "but is still running" 1 (length (rex/hidden-terminals)))
+
+(workspace/new-workspace!)
+(check "a new workspace gets a session" #t (wait-for (fn () (and (settled?) (= 3 (length (rex/sessions)))))))
+(workspace/new-browser!)
+(settle!)
+
+(def before (map (fn (name) (list name (columns name))) (names)))
+
+(stop-manse!)
+(check "everything is closed" 0 (length ((workspace :apps) :entries)))
+(start-manse!)
+(settle!)
+(check "columns come back in order, with their widths" before (map (fn (name) (list name (columns name))) (names)))
+(check "in the same workspace" (car (reverse (names))) ((groups/active (workspace :groups)) :name))
+(check "and the hidden terminal stays hidden" 1 (length (rex/hidden-terminals)))
+(workspace/action! (list :rex-show other second-block))
+(check "until it is shown" second-block (focused-block))
+
+(workspace/action! :close)
+(check "Cmd+W closes the column at once" 1 (column-count "renamed"))
+(settle!)
+(check "and the terminal" 1 (length ((rex/session other) :terminals)))
+(workspace/action! :rex-undo)
+(check "which can be brought back" #t (wait-for (fn () (equal? second-block (focused-block)))))
+
+(workspace/action! :workspace-delete)
+(settle!)
+(check "a workspace with columns isn't deleted"
+       #t
+       (if (named "renamed")
+           #t
+           #f))
+(call "session.attach" {"session_id" other})
+(call "session.destroy" {"session_id" other})
+(check "one whose session ends goes" #t (wait-for (fn () (not (named "renamed")))))
+(call "session.attach" {"session_id" ((named "Workspace 1") :session)})
+(call "session.destroy" {"session_id" ((named "Workspace 1") :session)})
+(check "unless Manse's own apps are in it"
+       #t
+       (wait-for (fn () (and (equal? (columns "Workspace 1") '(("repl" 2))) (settled?)))))
+(settle!)
+(check "no notices" nil (workspace :popup))
+
+(def quiet (workspace :rex-version))
+
+(settle!)
+(check "and nothing keeps changing" quiet (workspace :rex-version))
+(stop-manse!)
+(report "rex workspaces")

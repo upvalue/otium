@@ -1,0 +1,107 @@
+(ns manse.layout)
+
+;; What Manse remembers about each workspace in an SQLite file: the order and
+;; widths of its columns, and which of Manse's own apps were open. Rex keeps the
+;; terminals themselves. A session that no longer exists leaves its rows behind,
+;; since it may belong to another server.
+
+(require otium.process :as process)
+(require otium.resource :as resource)
+(require otium.sqlite :as sql)
+
+(def- VERSION 1)
+
+(defonce db nil)
+
+(def (path)
+  "MANSE_LAYOUT, or layout.db beside the config file."
+  (or (process/getenv "MANSE_LAYOUT") (let ((home (process/getenv "HOME"))) (and home (str home "/.manse/layout.db")))))
+
+;; lint: allow(rest-arguments) takes any number of SQL parameters
+(def- (run! text . parameters)
+  (sql/execute! db (apply sql/raw text parameters)))
+
+(def (open! file)
+  "Open the layout in file, creating it if needed."
+  (close!)
+  (let ((directory (path-parent file)))
+    (unless (or (equal? directory "") (file-exists? directory)) (make-directory directory)))
+  (set! db (sql/open file))
+  (try
+    (let ((version (get (get (run! "PRAGMA user_version") 0) 0)))
+      ;; With these, saving doesn't wait for the disk.
+      (run! "PRAGMA journal_mode = WAL")
+      (run! "PRAGMA synchronous = NORMAL")
+      (run! "PRAGMA busy_timeout = 200")
+      (when (> version VERSION) (error (str "a newer Manse wrote " file)))
+      (when (= version 0)
+        (resource/with ((_ (sql/transaction db)))
+                       (run! "CREATE TABLE workspaces (
+  session TEXT PRIMARY KEY,
+  active INTEGER NOT NULL,
+  expanded INTEGER NOT NULL,
+  focused INTEGER)")
+                       (run! "CREATE TABLE columns (
+  session TEXT NOT NULL REFERENCES workspaces,
+  position INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  block TEXT,
+  width INTEGER NOT NULL,
+  hidden INTEGER NOT NULL,
+  PRIMARY KEY (session, position))")
+                       (run! (str "PRAGMA user_version = " VERSION)))))
+    (catch problem
+      (close!)
+      (error problem))))
+
+(def (close!)
+  (when db
+    (let ((open db))
+      (set! db nil)
+      (resource/close open nil))))
+
+(def- (flag value)
+  (if value
+      1
+      0))
+
+(def (save! workspaces)
+  "Replace what is stored for these workspaces: {:session :active? :expanded? :focused :columns}.
+Columns are {:kind :block :width :hidden?}, and :focused is the position of one, or nil."
+  (resource/with ((_ (sql/transaction db)))
+                 (for ((w :in workspaces))
+                   (forget-rows! (w :session))
+                   (run! "INSERT INTO workspaces VALUES (?, ?, ?, ?)"
+                         (w :session)
+                         (flag (w :active?))
+                         (flag (w :expanded?))
+                         (w :focused))
+                   (for ((column :in (w :columns)) (position :range (length (w :columns))))
+                     (run! "INSERT INTO columns VALUES (?, ?, ?, ?, ?, ?)"
+                           (w :session)
+                           position
+                           (column :kind)
+                           (column :block)
+                           (column :width)
+                           (flag (column :hidden?)))))))
+
+(def- (forget-rows! session)
+  (run! "DELETE FROM columns WHERE session = ?" session)
+  (run! "DELETE FROM workspaces WHERE session = ?" session))
+
+(def (forget! session)
+  "Remove what is stored for a session that has been destroyed."
+  (resource/with ((_ (sql/transaction db))) (forget-rows! session)))
+
+(def (load session)
+  "What save! stored for a session, or nil."
+  (let ((rows (run! "SELECT active, expanded, focused FROM workspaces WHERE session = ?" session)))
+    (unless (empty? rows)
+      (let ((row (get rows 0)))
+        {:session session
+         :active? (= (get row 0) 1)
+         :expanded? (= (get row 1) 1)
+         :focused (get row 2)
+         :columns (map (fn (row) {:kind (get row 0) :block (get row 1) :width (get row 2) :hidden? (= (get row 3) 1)})
+                       (run! "SELECT kind, block, width, hidden FROM columns WHERE session = ? ORDER BY position"
+                             session))}))))

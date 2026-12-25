@@ -5,8 +5,8 @@
 #
 # MANSE_REX_SERVER and REX_SERVER name the private server for the command and
 # for the terminals the server runs. Without REX_SERVER, rex commands typed in
-# those terminals would act on your own server. State is thrown away unless
-# --state keeps it.
+# those terminals would act on your own server. State, including Manse's layout
+# (MANSE_LAYOUT), is thrown away unless --state keeps it.
 set -eu
 state=
 if [ "${1-}" = --state ]; then
@@ -17,12 +17,22 @@ fi
 command -v rex >/dev/null || { echo 'rex-server: rex is not installed' >&2; exit 127; }
 
 # Socket paths are limited to about 100 bytes, so this can't be in TMPDIR.
-dir=$(mktemp -d /tmp/rex-dev.XXXXXX)
+if [ -n "$state" ]; then
+    # Rex keeps saved sessions by socket address, so --state needs the same one
+    # each time.
+    mkdir -p "$state"
+    state=$(cd "$state" && pwd -P)
+    dir=/tmp/rex-dev-$(id -u)-$(printf %s "$state" | cksum | cut -d' ' -f1)
+    mkdir -m 700 "$dir" || { echo "rex-server: remove $dir if no server is using $state" >&2; exit 1; }
+else
+    dir=$(mktemp -d /tmp/rex-dev.XXXXXX)
+fi
 unset REX_BLOCK REX_SESSION REX_CLIENT
 export REX_SERVER="unix://$dir/s.sock" REX_AUTOSTART=0
 export MANSE_REX_SERVER="$REX_SERVER"
 : >"$dir/init.lua"
 mkdir -p "${state:=$dir/state}"
+export MANSE_LAYOUT="$state/manse-layout.db"
 rex server run --listen "$REX_SERVER" --state-dir "$state" --config "$dir/init.lua" >"$dir/log" 2>&1 &
 server=$!
 finish() {

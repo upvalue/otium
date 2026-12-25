@@ -2,6 +2,7 @@
 import os
 import shutil
 import subprocess
+import tempfile
 
 from harness import Skip, case, test
 
@@ -37,14 +38,26 @@ def sidebar_ui(t):
     t.expect(t.otium('-L', '.', 'manse/tests/sidebar-ui.ot'), contains=['sidebar layout:'])
 
 
-@test('manse rex live', needs=['ffi'], timeout=60)
-def rex_live(t):
-    """Against a private Rex server, where Rex is installed."""
-    if not shutil.which('rex') or os.environ.get('OTIUM_VM'):
-        raise Skip('needs Rex and native threads')
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    result = subprocess.run([os.path.join(root, 'tools/rex-server'), os.path.join(root, 'otium'),
-                             '-L', root, os.path.join(root, 'manse/tests/rex-live.ot')],
-                            capture_output=True, text=True, timeout=50)
-    if 'rex live: 15 checks passed' not in result.stdout:
-        raise AssertionError(result.stdout + result.stderr)
+def rex_live(name, summary):
+    @test('manse ' + name, needs=['ffi'], timeout=60)
+    def run(t):
+        """Against a private Rex server, where Rex is installed."""
+        if not shutil.which('rex') or os.environ.get('OTIUM_VM'):
+            raise Skip('needs Rex and native threads')
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        result = subprocess.run([os.path.join(root, 'tools/rex-server'), os.path.join(root, 'otium'),
+                                 '-L', root, os.path.join(root, 'manse/tests/' + name + '.ot')],
+                                capture_output=True, text=True, timeout=50)
+        if summary not in result.stdout:
+            raise AssertionError(result.stdout + result.stderr)
+
+
+rex_live('rex-live', 'rex live: 13 checks passed')
+rex_live('rex-workspaces', 'rex workspaces: 27 checks passed')
+
+
+@test('manse layout', needs=['ffi'])
+def layout(t):
+    with tempfile.TemporaryDirectory() as directory:
+        t.expect(t.otium('-L', '.', 'manse/tests/layout.ot', env={'MANSE_TEST_DIR': directory}),
+                 contains=['checks passed'])

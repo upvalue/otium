@@ -1,0 +1,136 @@
+;; A custom input port whose :read returns [fd event] parks only the thread
+;; reading it, and is called again when the descriptor is ready.
+(require otium.ffi :as ffi)
+(require otium.test :refer (check fails? report))
+(require otium.thread :as thread :refer (spawn sleep))
+
+(ffi/defbindings libc
+                 load!
+                 (c-pipe "pipe" (pointer) int #f)
+                 (c-read "read" (int pointer size-t) ptrdiff-t #f)
+                 (c-write "write" (int pointer size-t) ptrdiff-t #f)
+                 (c-close "close" (int) int #f))
+(load! '("/usr/lib/libSystem.B.dylib" "libc.so.6"))
+
+(def (open-pipe)
+  (let ((fds (ffi/alloc 'int 2)))
+    (defer
+      (begin
+        (c-pipe fds)
+        [(ffi/ref fds 'int 0) (ffi/ref fds 'int 1)])
+      (ffi/free! fds))))
+
+(def (send! fd text)
+  (let ((bytes (string->utf8 text))
+        (memory (ffi/alloc 'u8 (bytevector-length (string->utf8 text)))))
+    (ffi/write-bytes! memory bytes)
+    (c-write fd memory (bytevector-length bytes))
+    (ffi/free! memory)))
+
+;; Asks to wait before each byte it reads.
+(def (pipe-port fd)
+  (let ((waited? #f)
+        (memory (ffi/alloc 'u8 1)))
+    (make-input-port "pipe"
+                     {:read (fn (bytes start _end)
+                              (set! waited? (not waited?))
+                              (cond
+                                (waited? [fd :read])
+                                ((= (c-read fd memory 1) 1) (bytevector-u8-set! bytes start (ffi/ref memory 'u8 0)) 1)
+                                (else (eof-object))))
+                      :close (fn () (ffi/free! memory))})))
+
+(def (elapsed-ms thunk)
+  (let ((start (current-jiffy)))
+    (thunk)
+    (quotient (- (current-jiffy) start) 1000000)))
+
+;; Lines arrive in pieces, split inside a character, while another thread runs.
+(def ends (open-pipe))
+
+(def port (pipe-port (ends 0)))
+
+(def ticks 0)
+
+(def ticker
+  (spawn (fn ()
+           (while #t
+             (set! ticks (+ ticks 1))
+             (sleep 0.005)))))
+
+(spawn (fn ()
+         (sleep 0.05)
+         (send! (ends 1) "one\ntw")
+         (sleep 0.05)
+         (send! (ends 1) "o é\nlast")
+         (sleep 0.05)
+         (c-close (ends 1))))
+(check "one" (read-line port))
+(check "two é" (read-line port))
+(check "last" (read-line port))
+(check #t (eof-object? (read-line port)))
+(check "another thread ran" #t (> ticks 5))
+(thread/kill! ticker)
+(close-port port)
+(c-close (ends 0))
+
+;; A limit calls :read again with nothing ready.
+(def quiet (open-pipe))
+
+(def calls 0)
+
+(def (limited seconds)
+  (make-input-port "limited"
+                   {:read (fn (_bytes _start _end)
+                            (set! calls (+ calls 1))
+                            (if (= (modulo calls 2) 1)
+                                [(quiet 0) :read seconds]
+                                (eof-object)))}))
+
+(check "waits for the limit" #t (<= 90 (elapsed-ms (fn () (read-u8 (limited 0.1)))) 1000))
+(check 2 calls)
+(check #t (eof-object? (read-u8 (limited 0))))
+
+;; Where the thread can't be switched, the process waits instead.
+(check "waits inside atomically" #t (<= 90 (elapsed-ms (fn () (thread/atomically (read-u8 (limited 0.1))))) 1000))
+
+;; A pipe with room is ready to write at once, and nil sets no limit.
+(def writable
+  (let ((asked? #f))
+    (make-input-port "writable"
+                     {:read (fn (_bytes _start _end)
+                              (set! asked? (not asked?))
+                              (if asked?
+                                  [(quiet 1) :write nil]
+                                  (eof-object)))})))
+
+(check #t (eof-object? (read-u8 writable)))
+
+;; Killing a thread ends its wait, and so does closing the port under it.
+(def stuck (pipe-port (quiet 0)))
+
+(def reader (spawn (fn () (read-line stuck))))
+
+(sleep 0.02)
+(thread/kill! reader)
+(thread/join reader)
+(check :killed (thread/status reader))
+(close-port stuck)
+
+(def closing (pipe-port (quiet 0)))
+
+(def closed-under
+  (spawn (fn ()
+           (try
+             (read-line closing)
+             (catch (error? c) (c :reason))))))
+
+(sleep 0.02)
+(close-port closing)
+(check :closed (thread/join closed-under 2))
+
+(for-each (fn (request)
+            (check request #t (fails? (fn () (read-u8 (make-input-port "bad" {:read (fn (_b _s _e) request)}))))))
+          [[] [0] [0 :both] [-1 :read] ["0" :read] [0 :read "soon"] [0 :read 1 2]])
+
+(report "custom port waits")

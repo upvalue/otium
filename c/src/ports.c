@@ -645,6 +645,55 @@ static bool check(ot_state* rt, const char* who, ot_value p, bool input) {
   return true;
 }
 
+/* A custom port's :read has no bytes yet and returned request: [fd :read] or
+ * [fd :write], maybe followed by seconds or nil. Wait until the descriptor is
+ * ready or the time is up. True when :read can be called again now; false when the
+ * thread parked, to dispatch the whole call again, or on an error. */
+static bool custom_wait(ot_state* rt, ot_value* port, ot_value request) {
+#ifdef OTIUM_FREESTANDING
+  (void)port, (void)request;
+  return oti_error(rt, "custom ports can't wait for descriptors here");
+#else
+  size_t n = oti_as_array(request)->length;
+  ot_value* items = oti_as_array_data(oti_as_array(request)->data)->items;
+  size_t length = 0;
+  const char* event =
+      (n == 2 || n == 3) && oti_kind(items[1], K_KEYWORD) ? oti_text_bytes(items[1], &length) : "";
+  bool writing = length == 6 && !memcmp(event, ":write", 6);
+  if ((!writing && !(length == 5 && !memcmp(event, ":read", 5))) || !ot_is_int(items[0]) ||
+      ot_to_int(items[0]) < 0 || ot_to_int(items[0]) > INT_MAX)
+    return oti_error(rt, "a custom port waits with [fd :read] or [fd :write], and maybe seconds");
+  int fd = (int)ot_to_int(items[0]);
+  /* In nanoseconds, or 0 for no limit. */
+  uint64_t left = 0;
+  if (n == 3 && items[2] != OT_NIL) {
+    double seconds;
+    if (!oti_number(rt, "custom port", items[2], &seconds)) return false;
+    left = seconds > 1e9 ? (uint64_t)1e18 : seconds > 0 ? (uint64_t)(seconds * 1e9) + 1 : 1;
+  }
+  if (can_wait(rt)) {
+    if (port_object(*port)->waitq == OT_NIL) {
+      ot_value queue = oti_thread_make_waitq(rt);
+      if (!queue) return false;
+      port_object(*port)->waitq = queue;
+    }
+    oti_thread_io_wait(rt, port_object(*port)->waitq, fd, writing, left);
+    return false;
+  }
+  /* The thread can't be switched, so the process waits, in short slices to
+   * notice an interrupt. */
+  struct pollfd wait = {.fd = fd, .events = writing ? POLLOUT : POLLIN};
+  for (;;) {
+    if (!oti_interrupt_point(rt)) return false;
+    uint64_t step = left && left < 10000000u ? left : 10000000u;
+    int polled = poll(&wait, 1, (int)((step + 999999u) / 1000000u));
+    if (polled > 0) return true;
+    if (polled < 0 && errno != EINTR) return oti_error(rt, "fd poll failed");
+    if (left && !(left -= step)) return true;
+  }
+#endif
+}
+
 static int peek(ot_state* rt, ot_value* port, size_t ahead) {
   oti_port_obj* s = port_object(*port);
   if (s->kind < 2)
@@ -679,6 +728,10 @@ static int peek(ot_state* rt, ot_value* port, size_t ahead) {
       if (result == OT_EOF) {
         port_object(*port)->eof = true;
         return -1;
+      }
+      if (oti_kind(result, K_ARRAY)) {
+        if (!custom_wait(rt, port, result)) return -2;
+        continue;
       }
       if (!oti_natural(result, &n) || !n || n > available) {
         oti_fail(rt, "invalid custom port read count");

@@ -1797,6 +1797,16 @@ static const void* helper_address(uint64_t id) {
 
 #define APPLY_VALUE (((ot_value)B_APPLY << 8) | TAG_BUILTIN)
 
+/* Park the thread on a builtin call that has to wait, whose arguments are on
+ * the value stack from first. The builtin may have run Otium code, such as a
+ * port's callback, whose calls went through native.callee and native.args. */
+static _Noreturn void park(ot_state* rt, ot_value callee, size_t first, size_t argc) {
+  oti_copy_words(rt->native.args, rt->stack + first, argc);
+  rt->native.callee = callee;
+  rt->native.argc = argc;
+  oti_thread_wait(rt);
+}
+
 /* The C half of the call_other stub: native.callee applied to native.argc
  * arguments in native.args. Returns the result, or 0 after leaving a closure
  * and its arguments in native.callee, native.argc and native.args for the
@@ -1809,9 +1819,10 @@ static W dispatch(ot_state* rt) {
     /* A new thread has no VM stack until something needs one. */
     oti_copy_words(rt->stack + base, rt->native.args, argc);
     rt->sp = base + argc;
-    ot_value result = oti_builtin(rt, (unsigned)(callee >> 8), base, argc);
+    unsigned id = (unsigned)(callee >> 8);
+    ot_value result = oti_builtin(rt, id, base, argc);
     rt->sp = base;
-    if (result == OTI_PARKED) oti_thread_wait(rt);
+    if (result == OTI_PARKED) park(rt, ((ot_value)id << 8) | TAG_BUILTIN, base, argc);
     if (!result || oti_failed(rt)) oti_native_raise(rt);
     return result;
   }
@@ -1844,7 +1855,7 @@ static W dispatch(ot_state* rt) {
     if (oti_primitive_value(f)) {
       ot_value result = oti_call_primitive(rt, base, argc);
       rt->sp = base;
-      if (result == OTI_PARKED) oti_thread_wait(rt);
+      if (result == OTI_PARKED) park(rt, rt->stack[base], base + 1, argc);
       if (!result || oti_failed(rt)) oti_native_raise(rt);
       return result;
     }

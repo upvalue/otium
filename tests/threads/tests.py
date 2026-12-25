@@ -34,6 +34,11 @@ def threads_test(name, native_only=None):
     return register
 
 
+@threads_test('threads custom port waits')
+def custom_port_waits(t):
+    t.expect(t.otium('tests/threads/custom-port-waits.ot'), contains=['checks passed'])
+
+
 def seeded(program):
     def run(t):
         for seed in SEEDS:

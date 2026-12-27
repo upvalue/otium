@@ -1,0 +1,27 @@
+;; Run by session.ot: a full screen program whose forked child is told to end
+;; while it still has the program's signal handlers.
+(require otium.ffi :as ffi)
+(require otium.thread :as thread)
+(require otium.tui :as tui)
+(require otium.ui :as ui)
+
+(def libc (ffi/open-library ffi/c-library))
+
+(def fork (ffi/bind libc "fork" '() 'int #f))
+
+(def getpid (ffi/bind libc "getpid" '() 'int #f))
+
+(def kill (ffi/bind libc "kill" '(int int) 'int #f))
+
+(def waitpid (ffi/bind libc "waitpid" '(int pointer int) 'int #f))
+
+(defonce model {:text "before"})
+
+(def (fork-and-end!)
+  (let ((pid (fork)))
+    (when (= pid 0) (kill (getpid) 15))
+    (waitpid pid ffi/null 0)
+    (put! model :text "the child is gone")))
+
+(thread/send-after 0.2 (thread/self) :fork)
+(tui/run {:view (fn () (ui/label {} (model :text))) :on-message (fn (_) (fork-and-end!))})

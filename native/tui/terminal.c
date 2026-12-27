@@ -14,10 +14,13 @@
 enum { TUI_WAIT = -1, TUI_ERROR = -3 };
 
 typedef struct tui_terminal tui_terminal;
+
 struct tui_terminal {
   int fd;
   struct termios before;
   volatile sig_atomic_t taken;
+  // The process that took it over.
+  pid_t owner;
   // What to write when giving the terminal back.
   char leave[256];
   size_t leave_size;
@@ -29,7 +32,9 @@ static tui_terminal* volatile terminals;
 static int resized[2] = {-1, -1};
 
 static void give_back(tui_terminal* t) {
-  if (!t->taken) return;
+  // A forked child has these handlers until it resets them, and may be told to
+  // end before that. The terminal isn't its to give back.
+  if (!t->taken || t->owner != getpid()) return;
   t->taken = 0;
   // Blocking again, or the end of this could be lost.
   fcntl(t->fd, F_SETFL, fcntl(t->fd, F_GETFL) & ~O_NONBLOCK);
@@ -69,7 +74,8 @@ static void set_up(void) {
     struct sigaction old, action = {.sa_handler = on_end};
     sigemptyset(&action.sa_mask);
     // Leave alone what the runtime or the user already handles or ignores.
-    if (sigaction(ends[i], NULL, &old) == 0 && old.sa_handler == SIG_DFL) sigaction(ends[i], &action, NULL);
+    if (sigaction(ends[i], NULL, &old) == 0 && old.sa_handler == SIG_DFL)
+      sigaction(ends[i], &action, NULL);
   }
   if (pipe(resized) < 0) return;
   for (int i = 0; i < 2; i++) {
@@ -126,6 +132,7 @@ int tui_take(tui_terminal* t, const char* leave) {
   t->leave_size = size;
   struct termios raw = t->before;
   cfmakeraw(&raw);
+  t->owner = getpid();
   t->taken = 1;
   if (tcsetattr(t->fd, TCSAFLUSH, &raw) == 0) return 1;
   t->taken = 0;

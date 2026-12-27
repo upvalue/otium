@@ -89,4 +89,10 @@
 (check "the screen is back after exit" #f (player/full-screen? p))
 (player/close! p)
 
+;; A forked child that is told to end leaves the terminal alone.
+(set! p (player/play "./otium --no-project tests/tui/fork.ot" 40 8))
+(shows "the child is gone")
+(check "still on the alternate screen" #t (player/full-screen? p))
+(player/close! p)
+
 (report "tui session")

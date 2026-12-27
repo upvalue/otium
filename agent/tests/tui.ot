@@ -11,6 +11,10 @@
 (def (hides text)
   (player/wait-for p (str "no " text) (fn (rows) (not (string-contains? (string-join "\n" rows) text)))))
 
+(def (leaves)
+  "Wait for the program to end. Its status is a row of its own, unlike a command's."
+  (check "exit status" #t (player/wait-for p "status 0" (fn (rows) (exists (fn (row) (equal? row "status 0")) rows)))))
+
 (def (type! text)
   (player/type! p text))
 
@@ -63,7 +67,7 @@
 (type! "\x3;")
 (shows "What should it do?")
 (type! "\x3;")
-(shows "status 0")
+(leaves)
 (check "the screen is back" #f (player/full-screen? p))
 (player/close! p)
 
@@ -107,6 +111,6 @@
 (type! "\x3;")
 (shows "What should it do?")
 (type! "\x3;")
-(shows "status 0")
+(leaves)
 (player/close! p)
 (report "agent tui")

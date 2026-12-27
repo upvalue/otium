@@ -1,0 +1,63 @@
+;; agent/instructions.ot -- a plugin that tells the model what AGENTS.md says.
+;;
+;; It reads the one in the current directory and those above it, up to the top
+;; of the git repository, once, when the agent starts. They come from whoever
+;; wrote the project, and the reviewer doesn't take them for the user's words.
+
+(ns agent.instructions)
+
+(require agent.command :as command)
+(require agent.core :as agent)
+(require agent.plugin :as plugin)
+(require agent.text :as text)
+(require otium.cli :as cli)
+
+(def NAME "AGENTS.md")
+
+;; The most characters to take from one file.
+(def LIMIT 40000)
+
+(def- INTRODUCTION
+  "The project has instructions for you, below. Follow them unless the user says otherwise. If two disagree, the one further down counts. Other directories can have an AGENTS.md of their own: read it before you change anything there.")
+
+(defclass Instructions
+  :is plugin/Plugin
+  ;; [path text] for each file, from the top directory down.
+  files)
+
+;; The directories from top down to here, or only here when it isn't below top.
+(def- (directories top here)
+  (if (or (equal? top here) (not (string-starts-with? here (str top "/"))))
+      [here]
+      (concat (directories top (path-parent here)) [here])))
+
+(def- PLACES "pwd -P; cd \"$(git rev-parse --show-toplevel 2>/dev/null || echo .)\" && pwd -P")
+
+(def- (read-instructions path)
+  (try
+    (text/shorten (read-file path) LIMIT)
+    (catch (error? c) (error (str "could not read " path ": " (condition-message c))))))
+
+(def (find-instructions)
+  "The project's instructions, as [path text] for each file."
+  (let ((out (buffer)))
+    (command/run "/bin/sh" ["sh" "-c" PLACES] 10 (fn (part) (buffer-push! out part)))
+    (let ((lines (string-split (buffer->string out) "\n")))
+      (map (fn (path) [path (read-instructions path)])
+           (filter file-regular? (map (fn (directory) (str directory "/" NAME)) (directories (lines 1) (lines 0))))))))
+
+(defmethod (plugin/system (instructions Instructions) agent text)
+  (apply str
+         text
+         "\n\n"
+         INTRODUCTION
+         (map (fn (file)
+                (agent/tell agent {:type :note :text (str "Following " (file 0))})
+                (str "\n\n<instructions from=\"" (file 0) "\">\n" (string-trim (file 1)) "\n</instructions>"))
+              (array-to-list (instructions :files)))))
+
+(def plugin
+  {:options '((flag no-instructions (names "--no-instructions") (help "Leave out what AGENTS.md says")))
+   :start (fn (arguments _)
+            (unless (cli/ref arguments 'no-instructions)
+              (let ((files (find-instructions))) (unless (empty? files) (make Instructions :files files)))))})

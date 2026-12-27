@@ -30,7 +30,7 @@
 
 (defabstract Plugin)
 
-(defgeneric (system plugin text)
+(defgeneric (system plugin agent text)
   "The system message, given what it is so far. Called once, when the agent starts.")
 
 (defgeneric (tools plugin agent tools)
@@ -45,7 +45,7 @@
 (defgeneric (run plugin agent call next)
   "Run a call that was allowed, which next does, and return the text for the model.")
 
-(defmethod (system (_ Plugin) text)
+(defmethod (system (_ Plugin) agent text)
   text)
 
 (defmethod (tools (_ Plugin) agent tools)

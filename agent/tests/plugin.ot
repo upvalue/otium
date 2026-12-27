@@ -21,10 +21,10 @@
 (def (says? call word)
   (string-contains? ((call :arguments) "command") word))
 
-(defmethod (plugin/system (_ Outer) text)
+(defmethod (plugin/system (_ Outer) agent text)
   (str text " outer"))
 
-(defmethod (plugin/system (_ Inner) text)
+(defmethod (plugin/system (_ Inner) agent text)
   (str text " inner"))
 
 (defmethod (plugin/run (_ Outer) agent call next)

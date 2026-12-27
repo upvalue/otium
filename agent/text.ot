@@ -1,0 +1,15 @@
+;; agent/text.ot -- cutting text to size.
+
+(ns agent.text)
+
+(def (shorten text limit)
+  "The text, with its middle left out if it has more characters than limit."
+  (let ((size (string-length text))
+        (half (quotient limit 2)))
+    (if (<= size limit)
+        text
+        (str (substring text 0 half)
+             "[... "
+             (- size (* 2 half))
+             " characters left out ...]"
+             (substring text (- size half))))))

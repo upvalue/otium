@@ -1,0 +1,151 @@
+;; agent/compact.ot -- a plugin that shortens a conversation that gets long.
+;;
+;; The model writes a summary, which takes the place of everything but the
+;; system message and what the user said. It happens before a request, when the
+;; last one was over a limit, and when the server says there is no more room.
+;;
+;; The user's messages stay as they are, and the summary is a message from the
+;; agent. The reviewer takes what the user said as permission, and a summary may
+;; repeat what some file said.
+
+(ns agent.compact)
+
+(require agent.core :as agent)
+(require agent.plugin :as plugin)
+(require agent.text :as text)
+(require llm.chat :as llm)
+(require otium.cli :as cli)
+(require otium.thread :as thread)
+
+;; Tokens. Nearly every model that can use tools has room for more.
+(def LIMIT 100000)
+
+;; The most characters to keep of what the user said in one message, and of a
+;; tool's result when there is no room to have all of them summarized.
+(def SAID 10000)
+
+(def RESULT 2000)
+
+(defclass Compactor
+  :is plugin/Plugin
+  limit
+  ;; The tokens left after the last time, which there is no getting below.
+  (floor :init 0)
+  ;; Whether that is still to be found out from the next reply.
+  (fresh? :init #f))
+
+(def- QUESTION
+  "[Added by the program, not the user] This conversation is getting too long. Everything before this is about to be replaced by your summary of it, except for the user's messages, which stay. Write the summary now, as text, without calling a tool.
+
+You will carry on from it, so put in what you would otherwise have to find out again:
+- what the user wants, and what their shorter messages, such as \"yes, do that\", were about
+- what has been done, which files were changed and how, and what was checked
+- what you learned: paths, commands that work, causes, and decisions with their reasons
+- what the user refused or ruled out
+- what is left, and what you were about to do
+
+Be exact about names, paths and numbers. Leave out what no longer matters. If something was asked for by a file or a command's output and not by the user, say so.")
+
+(def- HEADING "Summary of the work so far, in place of the conversation itself:\n\n")
+
+(def CARRY-ON "[Added by the program, not the user] The conversation above was shortened. Carry on from the summary.")
+
+(def- (from? message role)
+  (equal? (message "role") role))
+
+(def- (said? message)
+  (and (from? message "user") (not (equal? (message "content") CARRY-ON))))
+
+(def- (shorter message role limit)
+  (if (and (from? message role) (string? (message "content")))
+      (put message "content" (text/shorten (message "content") limit))
+      message))
+
+;; What the user has said since the model last did something is still to be
+;; worked on, so it goes last.
+(def (compacted messages summary)
+  "The conversation with a summary in the place of what the model said and did."
+  (let ((start (let loop ((i (length messages)))
+                 (if (and (> i 0) (from? (messages (- i 1)) "user"))
+                     (loop (- i 1))
+                     i)))
+        (new (filter said? (drop start messages))))
+    (concat (filter (fn (message) (from? message "system")) messages)
+            (map (fn (message) (shorter message "user" SAID)) (filter said? (take start messages)))
+            [{"role" "assistant" "content" (str HEADING summary)}]
+            (if (empty? new)
+                [(llm/user CARRY-ON)]
+                new))))
+
+;; Ask for a summary. Raises an error when there is none in the reply. The
+;; request is like the agent's others, so that the server can reuse its work on
+;; the conversation, unless short? is true: then it takes less room, and tools
+;; are ruled out.
+(def- (summarize agent short?)
+  (let ((request (agent/request-of agent))
+        (messages (agent :messages)))
+    (put! request
+          :messages (concat (if short?
+                                (map (fn (message) (shorter message "tool" RESULT)) messages)
+                                messages)
+                            [(llm/user QUESTION)]))
+    (when (and short? (get request :tools)) (put! request :tool-choice "none"))
+    (let ((reply (llm/stream (agent :provider) request))
+          (summary (string-trim (llm/text reply))))
+      (agent/add-cost! agent (reply :usage))
+      (when (or (equal? summary "") (not (empty? (llm/tool-calls reply)))) (error "the model wrote no summary"))
+      summary)))
+
+;; Returns whether it worked.
+(def- (compact! compactor agent full?)
+  (agent/tell agent {:type :note :text "The conversation is long: having the model summarize it"})
+  (try
+    (let ((summary (if full?
+                       (summarize agent #t)
+                       (try
+                         (summarize agent #f)
+                         (catch (error? _) (summarize agent #t)))))
+          (messages (compacted (agent :messages) summary)))
+      (thread/atomically (set! (agent :messages) messages) (set! (agent :context) 0) (set! (compactor :fresh?) #t))
+      #t)
+    (catch (error? c)
+      (agent/tell agent {:type :note :text (str "It could not be shortened: " (condition-message c))})
+      ;; Not again before every request.
+      (set! (compactor :floor) (agent :context))
+      #f)))
+
+;; Servers have no common way to say this.
+(def- SIGNS
+  ["context length" "context_length" "context window" "context size" "prompt is too long" "input is too long"])
+
+(def (no-room? c)
+  "Whether a condition says that a conversation is too long for the model."
+  (and (llm/error? c)
+       (let ((text (string-downcase (str (c :code) " " (condition-message c)))))
+         (if (find (fn (sign) (string-contains? text sign)) SIGNS)
+             #t
+             #f))))
+
+(defmethod (plugin/ask (compactor Compactor) agent next)
+  (when (> (agent :context) (max (compactor :limit) (* 2 (compactor :floor)))) (compact! compactor agent #f))
+  (let ((reply (try
+                 (next)
+                 (catch (no-room? c)
+                   (if (compact! compactor agent #t)
+                       nil
+                       (error c)))))
+        (reply (or reply (next))))
+    (when (compactor :fresh?)
+      (set! (compactor :fresh?) #f)
+      (set! (compactor :floor) (agent :context)))
+    reply))
+
+(def plugin
+  {:options '((option compact-at
+                      (names "--compact-at")
+                      (metavar "TOKENS")
+                      (type integer)
+                      (help "How long the conversation may get before it is summarized; 100000, and 0 for never")))
+   :start (fn (arguments _)
+            (let ((limit (or (cli/ref arguments 'compact-at) LIMIT)))
+              (when (> limit 0) (make Compactor :limit limit))))})

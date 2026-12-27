@@ -51,8 +51,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def answer(self, reply):
         if isinstance(reply, int):
-            body = json.dumps({'error': {'code': reply, 'message': 'no luck'}}).encode()
-            self.send_response(reply)
+            reply = (reply, 'no luck')
+        if isinstance(reply, tuple):
+            status, message = reply
+            body = json.dumps({'error': {'code': status, 'message': message}}).encode()
+            self.send_response(status)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -292,6 +295,79 @@ def plugin(t):
     model = Model(t, runs(*map(sh, commands)), says('ok'), runs(sh('echo fine')), says('ok'))
     t.expect(t.run(t.command('-L', '.', 'agent/tests/plugin.ot'),
                    env={**model.env, 'MARK': str(mark)}), contains=['checks passed'])
+
+
+@option('agent instructions')
+def instructions(t):
+    project = t.scratch / 'project'
+    (project / 'a/b').mkdir(parents=True)
+    subprocess.run(['git', 'init', '-q', str(project)], check=True)
+    (t.scratch / 'AGENTS.md').write_text('above the project')
+    (project / 'AGENTS.md').write_text('Use tabs.\n')
+    (project / 'a/b/AGENTS.md').write_text('é' * 50000)
+    command = t.command('-L', os.getcwd(), os.path.abspath('agent/console.ot'), '--')
+
+    def system(*arguments):
+        model = Model(t, says('ok'))
+        result = t.run([*command, *arguments, 'go'], env=model.env, cwd=project / 'a/b')
+        t.expect(result, stdout='ok\n')
+        return model.requests[0]['messages'][0]['content'], result.stderr
+
+    text, shown = system()
+    top, deep = (f'{(project / path).resolve()}/AGENTS.md' for path in ('.', 'a/b'))
+    t.check(f'<instructions from="{top}">\nUse tabs.\n</instructions>' in text, text[:3000])
+    t.check(text.index('Use tabs') < text.index(deep) and 'above the project' not in text, text[:3000])
+    t.check('10000 characters left out' in text and len(text) < 43000, len(text))
+    t.check(f'Following {top}\nFollowing {deep}\n' in shown, shown)
+    text, shown = system('--no-instructions')
+    t.check('AGENTS.md' not in text + shown, text, shown)
+
+
+def roles(request):
+    return [(m['role'], m.get('content')) for m in request['messages'][1:]]
+
+
+@option('agent compact')
+def compact(t):
+    # Every reply says that the conversation has 1000 tokens.
+    limit = ('--yes', '--no-instructions', '--compact-at', '900')
+    carry_on = '[Added by the program, not the user] The conversation above was shortened. Carry on from the summary.'
+
+    # Between turns, what the user says next stays last. As a summary can't get
+    # below 1000 tokens here, it isn't tried again for the third message.
+    model = Model(t, says('one'), says('SUM'), says('two'), says('three'))
+    result = model.run(*limit, stdin='first\nsecond\nthird\n')
+    t.expect(result, stdout='one\ntwo\nthree\n', stderr=['having the model summarize it', '$0.0369'])
+    first, asked, second, third = model.requests
+    t.check(asked['messages'][:2] == first['messages'] and asked['tools'] == first['tools'], asked)
+    t.check('Write the summary now' in asked['messages'][-1]['content'], asked)
+    (_, said), (role, summary), (_, new) = roles(second)
+    t.check((said, role, new) == ('first', 'assistant', 'second') and summary.endswith('\n\nSUM'), second)
+    t.check(second['messages'][0] == first['messages'][0], second)
+    t.check(third['messages'][:4] == second['messages'], third)
+
+    # In the middle of a turn, after a first try that calls a tool instead.
+    model = Model(t, runs(sh('seq 1 3000')), runs(sh('touch never')), says('SUM'), says('ok'))
+    t.expect(model.run(*limit, 'go'), stdout='ok\n')
+    _, whole, short, after = model.requests
+    t.check(len(model.results(1)[0]) > 13000 and 'tool_choice' not in whole, whole)
+    t.check(len(model.results(2)[0]) < 2100 and short['tool_choice'] == 'none', short)
+    t.check([c for _, c in roles(after)][::2] == ['go', carry_on], after)
+
+    # When the server has no more room, whatever the limit is.
+    model = Model(t, says('one'), (400, "This model's maximum context length is 9 tokens"), says('SUM'), says('two'))
+    t.expect(model.run('--no-instructions', stdin='first\nsecond\n'), stdout='one\ntwo\n')
+    t.check([c for _, c in roles(model.requests[-1])][::2] == ['first', 'second'], model.requests[-1])
+
+    # Without a summary the conversation stays as it was.
+    model = Model(t, says('one'), 400, 400, says('two'))
+    t.expect(model.run(*limit, stdin='first\nsecond\n'), stdout='one\ntwo\n', stderr=['could not be shortened: llm: no luck'])
+    t.check([c for _, c in roles(model.requests[-1])] == ['first', 'one', 'second'], model.requests[-1])
+
+    # It can be turned off.
+    model = Model(t, says('one'), (400, 'prompt is too long'))
+    t.expect(model.run('--compact-at', '0', stdin='first\nsecond\n'), stdout='one\n', stderr=['too long'])
+    t.check(len(model.requests) == 2, model.requests)
 
 
 @option('agent review')

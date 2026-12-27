@@ -11,6 +11,7 @@
 (require agent.core :as agent)
 (require agent.plugin :as plugin)
 (require agent.review-prompt :as prompt)
+(require agent.text :as text)
 (require llm.chat :as llm)
 (require otium.cli :as cli)
 (require otium.json :as json)
@@ -24,19 +25,8 @@
 
 (def TEXT-LIMIT 12000)
 
-(def- (shorten text limit)
-  (let ((size (string-length text))
-        (half (quotient limit 2)))
-    (if (<= size limit)
-        text
-        (str (substring text 0 half)
-             "[... "
-             (- size (* 2 half))
-             " characters left out ...]"
-             (substring text (- size half))))))
-
 (def- (entry from text limit)
-  {"from" from "text" (shorten text limit)})
+  {"from" from "text" (text/shorten text limit)})
 
 ;; The command in one of a message's tool calls, or the arguments as they are
 ;; when there is none to be found.

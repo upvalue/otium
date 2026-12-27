@@ -175,6 +175,7 @@
 (def- (run)
   (let ((status (receive ({:event event} (on-event event))
                          ({:line line} (on-line line))
+                         ({:ready _} (ask-line! "> ") nil)
                          ({:exit _ :reason reason} (error "the agent ended" reason)))))
     (or status (run))))
 
@@ -201,7 +202,8 @@
       (begin
         (if message
             (say! message)
-            (ask-line! "> "))
+            ;; After what starting the agent had to say.
+            (send (self) {:ready #t}))
         (run))
       (agent/close! (state :agent)))))
 

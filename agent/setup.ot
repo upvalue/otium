@@ -7,7 +7,9 @@
 
 (ns agent.setup)
 
+(require agent.compact :as compact)
 (require agent.core :as agent)
+(require agent.instructions :as instructions)
 (require agent.prompt :as prompt)
 (require agent.review :as review)
 (require agent.sandbox :as sandbox)
@@ -81,7 +83,7 @@
 
 ;; The plugins an agent can have, the outermost first. The reviewer has to know
 ;; whether a command would run in the sandbox.
-(def PLUGINS [sandbox/plugin review/plugin])
+(def PLUGINS [sandbox/plugin review/plugin instructions/plugin compact/plugin])
 
 (def command
   (cli/compile

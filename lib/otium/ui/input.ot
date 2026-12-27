@@ -180,6 +180,7 @@ Returns true when the hovered nodes changed."
       ((and (eq? kind :key-down) (or (not (get event :repeat #f)) (and node (ui/repeat-key? (ui/instance node) event))))
        (set! (focus :drop-text?) #f)
        (cond
+         ((and node (ui/takes-key? (ui/instance node) event)) (ui/send! node event))
          ((and (or (equal? key "Tab") (equal? key "Shift+Tab"))
                (or (not node) (get (node :options) :tab-navigation #t)))
           (unless (get event :repeat #f) (focus-next! tree (equal? key "Shift+Tab"))))

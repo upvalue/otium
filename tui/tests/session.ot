@@ -34,6 +34,23 @@
 (type! "\r")
 (last-row-is "")
 
+;; Escape, and a little later a key, is as good as Alt with it.
+(type! "one two")
+(shows "one two")
+(type! "\e")
+(thread/sleep 0.2)
+(type! "b")
+(type! "X")
+(last-row-is "one Xtwo")
+
+;; When that is nothing, the key is typed.
+(type! "\e")
+(thread/sleep 0.2)
+(type! "j")
+(last-row-is "one Xjtwo")
+(type! "\r")
+(last-row-is "")
+
 ;; The button is on the row above the field.
 (type! "\e[<0;3;7M\e[<0;3;7m")
 (shows "1 clicks")

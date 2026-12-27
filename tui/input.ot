@@ -46,9 +46,22 @@
 (def- (named-key n)
   (get {9 "Tab" 10 "Return" 13 "Return" 27 "Escape" 32 "Space" 127 "Backspace"} n))
 
-;; A key by its code point, with modifiers.
-(def- (code-key n modifiers)
-  (let ((name (or (named-key n) (string-upcase (string (integer->char n)))))
+;; A key by its code point, with modifiers, and what it is with Shift if that is
+;; known. Shift with anything but a letter is left out of the name then: "Alt+<".
+(def- (code-key n modifiers &optional (shifted nil))
+  (let ((sign? (and shifted
+                    (> shifted 32)
+                    (not (named-key shifted))
+                    (= 1 (bitwise-and (- modifiers 1) 1))
+                    (equal? (string-upcase (string (integer->char shifted)))
+                            (string-downcase (string (integer->char shifted))))))
+        (n (if sign?
+               shifted
+               n))
+        (modifiers (if sign?
+                       (- modifiers 1)
+                       modifiers))
+        (name (or (named-key n) (string-upcase (string (integer->char n)))))
         (plain? (= 0 (bitwise-and (- modifiers 1) 6))))
     (key name modifiers (and plain? (>= n 32) (not (= n 127)) (string (integer->char n))))))
 
@@ -114,6 +127,10 @@
 (def- (numbers text)
   (map (fn (part) (or (string->number ((string-split (str part ":") ":") 0)) 0)) (string-split text ";")))
 
+;; The 60 in "44:60;4", which is what the key makes with Shift.
+(def- (shifted-code text)
+  (let ((parts (string-split ((string-split text ";") 0) ":"))) (string->number (get parts 1 ""))))
+
 (def- (sequence decoder parameters final)
   (let ((private (and (not (equal? parameters "")) (string-ref parameters 0)))
         (fields (numbers (if (contains? '(#\< #\? #\>) private)
@@ -123,7 +140,7 @@
     (cond
       ((eq? private #\<) (mouse decoder fields (eq? final #\m)))
       ((contains? '(#\? #\>) private) [])
-      ((eq? final #\u) (code-key (fields 0) modifiers))
+      ((eq? final #\u) (code-key (fields 0) modifiers (shifted-code parameters)))
       ((eq? final #\Z) (key "Tab" 2))
       ((eq? final #\t)
        (if (= (fields 0) 48)
@@ -133,7 +150,7 @@
        (cond
          ((= (fields 0) 200) (set! (decoder :paste?) #t) [])
          ;; Another way of sending modified keys.
-         ((= (fields 0) 27) (code-key (get fields 2 27) modifiers))
+         ((= (fields 0) 27) (code-key (get fields 2 27) modifiers (get fields 2 27)))
          ((number-key (fields 0)) (key (number-key (fields 0)) modifiers))
          (else [])))
       ((letter-key final) (key (letter-key final) modifiers))

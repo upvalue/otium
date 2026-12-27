@@ -95,7 +95,7 @@
 (check "a paste doesn't submit" "x\ny|" (typing "" "\e[200~x\ry\e[201~"))
 (check "submitting" "|" (typing "send me" "\r"))
 (check "what was sent" "send me" (model :sent))
-(check "up a row that was wrapped" "one| two three" (typing "one two three" "\e[A\x5;\e[D\e[D\e[D\e[D"))
+(check "up a row that was wrapped" "one| two three" (typing "one two three" "\e[A\e[F\e[D\e[D\e[D\e[D"))
 (check "up keeps its column" "abc|\na\nabc" (typing "abc\na\nabc" "\e[A\e[A"))
 (check "leaving by the top"
        :up (begin

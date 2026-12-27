@@ -27,9 +27,10 @@
 (def- SIZE 65536)
 
 ;; Alternate screen; clusters as one character; pastes marked as such; resizes
-;; reported in the input; and modified keys, such as Shift+Return, told apart.
+;; reported in the input; and modified keys, such as Shift+Return, told apart,
+;; with the character that Shift makes.
 ;; Terminals ignore what they don't know.
-(def- ENTER "\e[?1049h\e[?2027h\e[?2004h\e[?2048h\e[>1u\e[2J\e[H")
+(def- ENTER "\e[?1049h\e[?2027h\e[?2004h\e[?2048h\e[>5u\e[2J\e[H")
 
 ;; Buttons, dragging and the wheel, with positions as decimal numbers.
 (def- MOUSE "\e[?1002h\e[?1006h")

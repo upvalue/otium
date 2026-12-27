@@ -317,6 +317,10 @@ are loaded when needed; requiring this module alone does not open a window."
 
 (defgeneric (repeat-key? widget event))
 
+;; Whether the focused widget gets a key before any shortcut, as the second key
+;; of two.
+(defgeneric (takes-key? widget event))
+
 (defgeneric (activation-key? widget event))
 
 (defmethod (default-focusable? (w Widget))
@@ -342,6 +346,9 @@ are loaded when needed; requiring this module alone does not open a window."
               '("Left" "Right" "Home" "End" "Shift+Left" "Shift+Right" "Shift+Home" "Shift+End" "Backspace" "Delete"))
       #t
       #f))
+
+(defmethod (takes-key? (w Widget) event)
+  #f)
 
 (defmethod (activation-key? (w Widget) event)
   #f)

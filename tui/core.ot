@@ -268,7 +268,11 @@
   (result :init nil)
   (error :init nil)
   ;; Whether ^C has been pressed and not yet been dealt with.
-  (interrupt? :init #f))
+  (interrupt? :init #f)
+  ;; When Escape was pressed, if that was the last key, and whether the text of
+  ;; the key after it is to be dropped.
+  (escaped :init nil)
+  (drop-text? :init #f))
 
 (defparam current-app nil)
 
@@ -318,6 +322,35 @@
   (let ((s (app :screen)))
     (unless (and s (= cols (s :cols)) (= rows (s :rows))) (set! (app :screen) (screen/screen cols rows)))))
 
+;; How long after Escape a key still counts as pressed with Alt.
+(def- ESCAPE 1)
+
+(def- (with-alt key)
+  (if (and (> (string-length key) 5) (equal? (substring key 0 5) "Ctrl+"))
+      (str "Ctrl+Alt+" (substring key 5))
+      (str "Alt+" key)))
+
+;; Escape and then a key does what the key does with Alt, or if that is
+;; nothing, what it does by itself.
+(def- (keyboard! app event)
+  (let ((down? (eq? (event :kind) :key-down))
+        (key (event :key))
+        (escape? (and down?
+                      (app :escaped)
+                      (< (- (time/seconds) (app :escaped)) ESCAPE)
+                      (not (equal? key "Escape"))
+                      (not (equal? key "Paste")))))
+    (when down?
+      (set! (app :drop-text?) #f)
+      (set! (app :escaped)
+            (if (equal? key "Escape")
+                (time/seconds)
+                nil)))
+    (cond
+      ((and escape? (events/keyboard! (app :tree) {:kind :key-down :key (with-alt key)})) (set! (app :drop-text?) #t))
+      ((and (eq? (event :kind) :text-input) (app :drop-text?)) (set! (app :drop-text?) #f))
+      (else (events/keyboard! (app :tree) event)))))
+
 (def- (event! app event)
   ;; The last event may have changed what there is to press.
   (when (app :dirty?) (refresh! app))
@@ -325,7 +358,7 @@
     ((:resize) (resize! app (event :width) (event :height)))
     ((:key-down :key-up :text-input)
      (when (equal? (event :key) "Ctrl+C") (set! (app :interrupt?) #f))
-     (events/keyboard! (app :tree) event))
+     (keyboard! app event))
     (else (events/dispatch! (app :pointer) (app :tree) event)))
   (set! (app :dirty?) #t))
 

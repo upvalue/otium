@@ -26,21 +26,21 @@
 
 (def b (make TitleBackend))
 
-(def app (terminal/open! 1 b))
+(def app (terminal/open! b))
 
-(def entry {:id 1 :name "Fallback" :app app})
+(def column {:id 1 :name "Fallback" :app app})
 
 (unwind-protect
   (begin
-    (check "initial fallback" "Fallback" (apps/label entry))
+    (check "initial fallback" "Fallback" (apps/label column))
     (set! (b :pending) "\x1b;]2;Only a title λ\x07;")
     (check "title-only output invalidates" #t (apps/step! app))
     (check "cached title in metadata" "Only a title λ" ((apps/info app) :title))
-    (check "shared label uses title" "Only a title λ" (apps/label entry))
+    (check "shared label uses title" "Only a title λ" (apps/label column))
     (check "idle does not invalidate" nil (apps/step! app))
     (set! (b :pending) "\x1b;]0;\x07;")
     (apps/step! app)
-    (check "cleared title falls back" "Fallback" (apps/label entry)))
+    (check "cleared title falls back" "Fallback" (apps/label column)))
   (apps/close! app))
 (check "closed exactly through app lifecycle" #t (b :closed?))
 (report "app titles")

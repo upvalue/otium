@@ -3,39 +3,35 @@
 (require otium.process :as process)
 (require otium.sdl :as sdl)
 (require manse.apps :as apps)
-(require manse.session :as sessions)
 (require manse.strip :as strip)
 (require manse.workspaces :as groups)
+(require manse.pty :as pty)
 (require manse.sidebar :as sidebar)
 (require manse.sysinfo :as sysinfo)
 (require manse.apps.terminal :as terminal)
 (require manse.apps.echo :as echo)
 (require manse.apps.repl :as repl)
 (require manse.apps.browser :as browser)
-(require manse.pty :as pty)
 (require manse.rex :as rex)
 (require manse.layout :as layout)
 (require manse.settings :as settings)
 (require manse.theme :as theme)
 (require manse.widgets :as w)
 
-(defonce workspace {:apps (apps/registry) :strip (strip/strip)})
+;; :hidden holds the block IDs of the Rex terminals that are running without a column.
+(defonce workspace {:groups (groups/new) :hidden {}})
 
-;; Adopt the old strip once, retaining every live app through reload.
-(unless (workspace :groups) (put! workspace :groups (groups/new (workspace :strip))))
+(def (active-strip)
+  "The columns of the workspace on screen."
+  ((groups/active (workspace :groups)) :strip))
 
-;; Block IDs of the Rex terminals that are running without a column.
-(unless (workspace :hidden) (put! workspace :hidden {}))
+(def (focus-content!)
+  "Have the focused column take the keyboard."
+  (put! workspace :focus-content? #t :sidebar-focus? #f))
 
 (def (activate! id)
   (groups/select! (workspace :groups) id)
-  (put! workspace
-        :strip ((groups/active (workspace :groups)) :strip)
-        :ui-focus nil
-        :requested-focus nil
-        :focus-content? #t
-        :drawer? #f
-        :sidebar-focus? #f))
+  (put! workspace :ui-focus nil :requested-focus nil :focus-content? #t :drawer? #f :sidebar-focus? #f))
 
 (def (new-workspace!)
   (let ((id (groups/create! (workspace :groups))))
@@ -43,14 +39,14 @@
     (activate! id)))
 
 (def (move-app! id destination)
-  "Move an app to another workspace. A Rex terminal takes the others in its Rex window along."
+  "Move a column to another workspace. A Rex terminal takes the others in its Rex window along."
   (let ((target (groups/lookup (workspace :groups) destination))
         (b (rex-backend (find-app id))))
     (cond
       ((not b) (groups/move! (workspace :groups) id destination) (activate! destination))
       ((eq? target (groups/owner (workspace :groups) id)) nil)
       ((not (target :session)) (show-notice! "Can't move the terminal" "That workspace has no Rex session."))
-      (else (let ((width (strip/width-index ((groups/owner (workspace :groups) id) :strip) id))
+      (else (let ((width ((groups/column (workspace :groups) id) :width))
                   (after (strip/focused (target :strip))))
               (rex/move! (b :session)
                          (b :block)
@@ -63,14 +59,9 @@
                                  (activate! destination))))))))
     (invalidate!)))
 
-;; lint: allow(rest-arguments) forwards any number of predicates
-(def (query-apps . predicates)
-  "Inspect app metadata, optionally filtering with a predicate."
-  (apply apps/query (workspace :apps) predicates))
-
 (def (find-app id)
-  "Get a live app for further inspection."
-  (apps/find (workspace :apps) id))
+  "The app in a column, for further inspection."
+  (let ((column (groups/column (workspace :groups) id))) (and column (column :app))))
 
 (def (invalidate!)
   "Draw again, and save the layout if it has changed."
@@ -78,24 +69,16 @@
   (when (workspace :window) (ui/invalidate! (workspace :window))))
 
 (def (add-app! name app &optional (kind nil))
-  "Register an app and open its column to the right of the focused one. kind is its key in own-apps, if it has one."
-  (let ((id (register! name app kind)))
-    (groups/add! (workspace :groups) id)
-    (put! workspace :focus-content? #t :sidebar-focus? #f)
+  "Open a column for an app to the right of the focused one, and return its ID. kind is its key in own-apps, if it has one."
+  (let ((column (groups/new-column! (workspace :groups) name app kind)))
+    (strip/add! (active-strip) column)
+    (focus-content!)
     (invalidate!)
-    id))
-
-(def- (register! name app kind)
-  (let ((id (apps/add! (workspace :apps) name app)))
-    (put! (find-entry id) :kind kind)
-    id))
-
-(def- (find-entry id)
-  (find (fn (entry) (equal? (entry :id) id)) ((workspace :apps) :entries)))
+    (column :id)))
 
 (def (close-app! id)
-  (let ((app (apps/remove! (workspace :apps) id)))
-    (groups/remove! (workspace :groups) id)
+  "Close a column and its app."
+  (let ((app (groups/close-column! (workspace :groups) id)))
     (when (workspace :focus-keys) (put! (workspace :focus-keys) id nil))
     (invalidate!)
     app))
@@ -107,13 +90,13 @@
 ;; Manse's own apps
 
 (def own-apps
-  "Name and constructor for each kind of app that a saved layout can reopen. The constructor takes the app's ID."
-  {"repl" ["REPL" (fn (id) (repl/open! id))]
-   "browser" ["Object browser" (fn (_id) (browser/open!))]
-   "echo" ["Echo" (fn (id) (terminal/open! id (echo/start)))]})
+  "Name and constructor for each kind of app that a saved layout can reopen."
+  {"repl" ["REPL" (fn () (repl/open!))]
+   "browser" ["Object browser" (fn () (browser/open!))]
+   "echo" ["Echo" (fn () (terminal/open! (echo/start)))]})
 
 (def- (make-own kind)
-  ((get (own-apps kind) 1) ((workspace :apps) :next-id)))
+  ((get (own-apps kind) 1)))
 
 (def (new-own! kind)
   (add-app! (get (own-apps kind) 0) (make-own kind) kind))
@@ -135,12 +118,14 @@
 
 (def- (rex-backend app)
   "The backend of an app that is a Rex terminal, or nil."
-  (let ((backend (and app (is-a? app terminal/TerminalApp) ((app :session) :backend))))
+  (let ((backend (and app (is-a? app terminal/TerminalApp) (app :backend))))
     (and backend (is-a? backend rex/RexBackend) backend)))
 
 (def- (terminal-column item block)
   "The ID of the column showing a Rex terminal in workspace item, or nil."
-  (find (fn (id) (let ((b (rex-backend (find-app id)))) (and b (equal? (b :block) block)))) (strip/ids (item :strip))))
+  (let ((column (find (fn (column) (let ((b (rex-backend (column :app)))) (and b (equal? (b :block) block))))
+                      ((item :strip) :columns))))
+    (and column (column :id))))
 
 (def- (open-terminal! item block claim width)
   "Add a column for a Rex terminal at the end of workspace item."
@@ -149,17 +134,19 @@
   (for-each (fn (other) (let ((id (terminal-column other block))) (when id (close-app! id))))
             (copy ((workspace :groups) :items)))
   (put! (workspace :hidden) block nil)
-  (let ((id (register! "Terminal"
-                       (terminal/open! ((workspace :apps) :next-id) (rex/open! (item :session) block claim))
-                       "rex")))
-    (strip/append! (item :strip) id width)
-    id))
+  (let ((column (groups/new-column! (workspace :groups)
+                                    "Terminal"
+                                    (terminal/open! (rex/open! (item :session) block claim))
+                                    "rex"
+                                    width)))
+    (strip/append! (item :strip) column)
+    (column :id)))
 
 (def- (show-terminal! item block after width)
   "Focus the column of a Rex terminal in workspace item, placed after another column, adding it if need be."
   (let ((id (or (terminal-column item block) (open-terminal! item block "take" width))))
     (strip/place-after! (item :strip) id after)
-    (put! workspace :focus-content? #t :sidebar-focus? #f)
+    (focus-content!)
     (invalidate!)))
 
 (def (new-terminal!)
@@ -192,7 +179,7 @@
 (def- (start-first-terminals!)
   "Start the terminals the settings ask for, unless the saved layout had columns."
   (unless (or (rex/connecting?) (and (rex/connected?) (not (workspace :restored?))))
-    (when (empty? (strip/ids (workspace :strip)))
+    (when (empty? (strip/ids (active-strip)))
       (dotimes (_ (workspace :first-terminals))
         (new-terminal!)))
     (put! workspace :first-terminals nil)))
@@ -302,13 +289,18 @@
 
 (def- (reopen-own! item column)
   (when (contains? own-apps (column :kind))
-    (let ((id (register! (get (own-apps (column :kind)) 0) (make-own (column :kind)) (column :kind))))
-      (strip/append! (item :strip) id (column :width))
-      id)))
+    (let ((opened (groups/new-column! (workspace :groups)
+                                      (get (own-apps (column :kind)) 0)
+                                      (make-own (column :kind))
+                                      (column :kind)
+                                      (column :width))))
+      (strip/append! (item :strip) opened)
+      (opened :id))))
 
 (def- (sync-sessions!)
   "Make the workspaces match the server's sessions."
   (let ((state (workspace :groups))
+        (active (state :active))
         (sessions (rex/sessions))
         (ids (map :id sessions)))
     (for-each (fn (item) (when (and (item :session) (not (member (item :session) ids))) (session-ended! item)))
@@ -326,7 +318,8 @@
       (unless (workspace :restore-active) (put! workspace :restore-active ((get (state :items) 0) :id))))
     (cond
       ((workspace :restore-active) (activate! (workspace :restore-active)) (put! workspace :restore-active nil))
-      ((not (eq? (workspace :strip) ((groups/active state) :strip))) (activate! (state :active))))
+      ;; The one on screen has gone.
+      ((not (equal? active (state :active))) (activate! (state :active))))
     (invalidate!)))
 
 ;; The saved layout
@@ -353,12 +346,11 @@
                  (columns [])
                  (focused nil))
              (for ((column :in (s :columns)))
-               (let ((entry (find-entry (column :id)))
-                     (b (rex-backend (entry :app))))
-                 (when (entry :kind)
+               (let ((b (rex-backend (column :app))))
+                 (when (column :kind)
                    (when (equal? (column :id) (strip/focused s)) (set! focused (length columns)))
                    (push! columns
-                          {:kind (entry :kind) :block (when b (b :block)) :width (column :width) :hidden? #f}))))
+                          {:kind (column :kind) :block (when b (b :block)) :width (column :width) :hidden? #f}))))
              (for ((terminal :in (let ((session (rex/session (item :session))))
                                    (if session
                                        (session :terminals)
@@ -381,35 +373,141 @@
         (put! workspace :saved-layout text)
         (keep-layout! (fn () (layout/save! now)))))))
 
-(def (terminal-sessions)
-  (map (fn (entry) ((entry :app) :session))
-       (filter (fn (entry) (eq? (dispatch-type (entry :app)) terminal/TerminalApp)) ((workspace :apps) :entries))))
+;; Keys and commands
 
-;; Keys
+(def- (step-workspace! delta)
+  "Switch to the workspace delta places on, going round at the ends."
+  (let ((items ((workspace :groups) :items))
+        (index (find-index (fn (item) (equal? (item :id) ((workspace :groups) :active))) items)))
+    (activate! ((get items (modulo (+ index delta (length items)) (length items))) :id))))
 
-(def bindings
-  "Key, label for the help panel, action and description."
-  [["Meta+B" "Cmd+B" :sidebar "Focus or hide workspace sidebar"]
-   ["Meta+P" "Cmd+P" :palette "Run a command by name"]
-   ["Meta+T" "Cmd+T" :new "New Rex terminal to the right"]
-   ["Meta+E" "Cmd+E" :echo "New echo program to the right"]
-   ["Meta+W" "Cmd+W" :close "Close the focused column, ending its program"]
-   ["Meta+Left" "Cmd+Left" :left "Focus the column to the left"]
-   ["Meta+Right" "Cmd+Right" :right "Focus the column to the right"]
-   ["Meta+Shift+Left" "Cmd+Shift+Left" :move-left "Move the column left"]
-   ["Meta+Shift+Right" "Cmd+Shift+Right" :move-right "Move the column right"]
-   ["Meta+=" "Cmd+=" :widen "Widen the column"]
-   ["Meta+-" "Cmd+-" :narrow "Narrow the column"]
-   ["Meta+Shift+=" "Cmd+Shift+=" :font-larger "Larger text"]
-   ["Meta+Shift+-" "Cmd+Shift+-" :font-smaller "Smaller text"]
-   ["Meta+J" "Cmd+J" :jump "Jump to a column by its letters"]
-   ["Meta+I" "Cmd+I" :sysinfo "Show or hide system info"]
-   ["Meta+Shift+/" "Cmd+?" :help "Show or hide these keys"]])
+(def- (save-name!)
+  (unless (equal? (workspace :rename) "")
+    (rename-workspace! (groups/active (workspace :groups)) (workspace :rename))
+    (put! workspace :popup nil :focus-content? #t)))
+
+(def- (toggle-sidebar!)
+  (put! workspace
+        :drawer? (not (workspace :drawer?))
+        :sidebar-focus? (not (workspace :sidebar-focus?))
+        :focus-content? (not (workspace :sidebar-focus?))))
+
+(def- (toggle-popup! name)
+  (put! workspace
+        :popup (if (eq? name (workspace :popup))
+                   nil
+                   name)))
+
+(def- (toggle-palette!)
+  (toggle-popup! :palette)
+  (when (workspace :popup)
+    (when (rex/connected?) (rex/refresh-titles!))
+    (put! workspace :palette {:query "" :selected 0})))
+
+(def- (show-hidden! session block)
+  (let ((item (groups/for-session (workspace :groups) session)))
+    (when item
+      (show-terminal! item block (strip/focused (item :strip)) strip/DEFAULT_WIDTH)
+      (activate! (item :id)))))
+
+(def- (change-font-size! delta)
+  (let ((spec (settings/setting-specs :font-size)))
+    (settings/configure! {:font-size (clamp (+ (settings/options :font-size) delta) (spec :min) (spec :max))})))
+
+(def- (with-focused f)
+  "Call f with the ID of the focused column, if there is one."
+  (let ((id (strip/focused (active-strip)))) (when id (f id))))
+
+(def actions
+  "What keys, the palette and the sidebar do, by ID. Those with a :name are in
+the palette, and those with a :key in the keys panel too. To run one that takes
+arguments, give action! a list of its ID and them."
+  {:workspace-new {:name "New workspace" :run (fn () (new-workspace!))}
+   :workspace-rename {:name "Rename workspace"
+                      :run (fn () (put! workspace :popup :rename :rename ((groups/active (workspace :groups)) :name)))}
+   :workspace-delete {:name "Delete empty workspace" :run (fn () (delete-workspace!))}
+   :workspace-next {:name "Next workspace" :run (fn () (step-workspace! 1))}
+   :workspace-previous {:name "Previous workspace" :run (fn () (step-workspace! -1))}
+   :repl {:name "New REPL on Manse's runtime" :run (fn () (new-repl!))}
+   :browser {:name "New object browser" :run (fn () (new-browser!))}
+   :inspect-result {:name "Inspect the last REPL result" :run (fn () (inspect-last-result!))}
+   :rex-hide {:name "Hide the focused terminal, leaving it running" :run (fn () (with-focused hide-app!))}
+   :rex-undo {:name "Reopen the last closed terminal" :run (fn () (undo-end!))}
+   :sidebar {:key "Meta+B" :name "Focus or hide workspace sidebar" :run (fn () (toggle-sidebar!))}
+   :palette {:key "Meta+P" :name "Run a command by name" :run (fn () (toggle-palette!))}
+   :new {:key "Meta+T" :name "New Rex terminal to the right" :run (fn () (new-terminal!))}
+   :echo {:key "Meta+E" :name "New echo program to the right" :run (fn () (new-echo!))}
+   :close {:key "Meta+W"
+           :name "Close the focused column, ending its program"
+           :run (fn ()
+                  (put! workspace :closed-column? #t)
+                  (with-focused end-app!)
+                  (focus-content!))}
+   :left {:key "Meta+Left"
+          :name "Focus the column to the left"
+          :run (fn ()
+                 (strip/focus-move! (active-strip) -1)
+                 (focus-content!))}
+   :right {:key "Meta+Right"
+           :name "Focus the column to the right"
+           :run (fn ()
+                  (strip/focus-move! (active-strip) 1)
+                  (focus-content!))}
+   :move-left {:key "Meta+Shift+Left" :name "Move the column left" :run (fn () (strip/column-move! (active-strip) -1))}
+   :move-right {:key "Meta+Shift+Right"
+                :name "Move the column right"
+                :run (fn () (strip/column-move! (active-strip) 1))}
+   :widen {:key "Meta+=" :name "Widen the column" :run (fn () (strip/width-step! (active-strip) 1))}
+   :narrow {:key "Meta+-" :name "Narrow the column" :run (fn () (strip/width-step! (active-strip) -1))}
+   :font-larger {:key "Meta+Shift+=" :name "Larger text" :run (fn () (change-font-size! 1))}
+   :font-smaller {:key "Meta+Shift+-" :name "Smaller text" :run (fn () (change-font-size! -1))}
+   :jump {:key "Meta+J"
+          :name "Jump to a column by its letters"
+          :run (fn ()
+                 (strip/hints-start! (active-strip))
+                 (focus-content!))}
+   :sysinfo {:key "Meta+I" :name "Show or hide system info" :run (fn () (toggle-popup! :sysinfo))}
+   :help {:key "Meta+Shift+/" :name "Show or hide these keys" :run (fn () (toggle-popup! :help))}
+   ;; Not in the palette by themselves.
+   :workspace-select {:run (fn (id) (activate! id))}
+   :workspace-expand {:run (fn (id)
+                             (let ((item (groups/lookup (workspace :groups) id)))
+                               (put! item :expanded? (not (item :expanded?)))))}
+   :app-select {:run (fn (workspace-id id)
+                       (activate! workspace-id)
+                       (strip/focus! (active-strip) id))}
+   :app-move {:run (fn (workspace-id) (with-focused (fn (id) (move-app! id workspace-id))))}
+   :rex-show {:run (fn (session block) (show-hidden! session block))}
+   :hint {:run (fn (letter) (strip/hint-type! (active-strip) letter))}
+   :cancel {:run (fn ()
+                   (strip/hints-cancel! (active-strip))
+                   (focus-content!))}
+   :sidebar-up {:run (fn () (sidebar-move! -1))}
+   :sidebar-down {:run (fn () (sidebar-move! 1))}
+   :sidebar-dismiss {:run (fn () (put! workspace :drawer? #f :sidebar-focus? #f :focus-content? #t))}
+   :palette-up {:run (fn () (palette-move! -1))}
+   :palette-down {:run (fn () (palette-move! 1))}
+   :palette-run {:run (fn () (palette-run!))}
+   :rename-save {:run (fn () (save-name!))}
+   :close-popup {:run (fn () (put! workspace :popup nil :focus-content? #t))}})
+
+(def (action! action)
+  "Run an action, given its ID or a list of its ID and arguments."
+  (if (pair? action)
+      (apply ((actions (car action)) :run) (cdr action))
+      (((actions action) :run)))
+  (invalidate!)
+  :handled)
+
+(def- (key-label key)
+  "A key's name as the Mac writes it."
+  (string-replace (string-replace key "Meta" "Cmd") "Shift+/" "?"))
 
 (def (keymap)
   (let ((map {}))
-    (for-each (fn (b) (put! map (get b 0) (get b 2))) bindings)
-    (when (strip/hinting? (workspace :strip))
+    (for ((id action :in actions))
+      (when (action :key) (put! map (action :key) id)))
+    (when (strip/hinting? (active-strip))
       (put! map "Escape" :cancel)
       (put! map "Meta+J" :cancel)
       (for-each (fn (letter) (put! map letter (list :hint letter))) strip/alphabet))
@@ -417,21 +515,8 @@
 
 ;; The command palette
 
-(def commands
-  "Name and action for commands with no key of their own."
-  [["New workspace" :workspace-new]
-   ["Rename workspace" :workspace-rename]
-   ["Delete empty workspace" :workspace-delete]
-   ["Next workspace" :workspace-next]
-   ["Previous workspace" :workspace-previous]
-   ["New REPL on Manse's runtime" :repl]
-   ["New object browser" :browser]
-   ["Inspect the last REPL result" :inspect-result]
-   ["Hide the focused terminal, leaving it running" :rex-hide]
-   ["Reopen the last closed terminal" :rex-undo]])
-
 (def (palette-commands)
-  "Every command as {:name :action :key}: the ones above, then each binding."
+  "Every command as {:name :action :key}: moves and hidden terminals, then the named actions."
   (append (for ((item :in ((workspace :groups) :items))
                 (out :collect {:name (str "Move selected app to " (item :name)) :action (list :app-move (item :id))}))
             => out)
@@ -439,9 +524,9 @@
                  {:name (str "Show hidden terminal: " (item :title))
                   :action (list :rex-show (item :session) (item :block))})
                (array-to-list (rex/hidden-terminals)))
-          (map (fn (c) {:name (get c 0) :action (get c 1)}) (array-to-list commands))
-          (for ((b :in bindings)
-                (out :collect {:name (get b 3) :action (get b 2) :key (get b 1)} :when (not (eq? (get b 2) :palette))))
+          (for ((id action :in actions)
+                (out :collect {:name (action :name) :action id :key (and (action :key) (key-label (action :key)))}
+                     :when (and (action :name) (not (eq? id :palette)))))
             => out)))
 
 (def (palette-matches)
@@ -463,149 +548,24 @@
     (put! workspace :popup nil)
     (when (< selected (length matches)) (action! ((nth matches selected) :action)))))
 
-(def (action! action)
-  (let ((s (workspace :strip)))
-    (if (pair? action)
-        (case (car action)
-          ((:workspace-select) (activate! (cadr action)))
-          ((:app-select) (activate! (cadr action)) (strip/focus! (workspace :strip) (caddr action)))
-          ((:workspace-expand)
-           (let ((item (groups/lookup (workspace :groups) (cadr action))))
-             (put! item :expanded? (not (item :expanded?)))))
-          ((:app-move) (when (strip/focused s) (move-app! (strip/focused s) (cadr action))))
-          ((:hint) (strip/hint-type! s (cadr action)))
-          ((:rex-show)
-           (let ((item (groups/for-session (workspace :groups) (cadr action))))
-             (when item
-               (show-terminal! item (caddr action) (strip/focused (item :strip)) strip/DEFAULT_WIDTH)
-               (activate! (item :id)))))
-          (else nil))
-        (case action
-          ((:workspace-new) (new-workspace!))
-          ((:workspace-delete) (delete-workspace!))
-          ((:workspace-next :workspace-previous)
-           (let ((items ((workspace :groups) :items))
-                 (index (find-index (fn (item) (equal? (item :id) ((workspace :groups) :active))) items))
-                 (next (modulo (+ index
-                                  (if (eq? action :workspace-next)
-                                      1
-                                      -1)
-                                  (length items))
-                               (length items))))
-             (activate! ((get items next) :id))))
-          ((:workspace-rename) (put! workspace :popup :rename :rename ((groups/active (workspace :groups)) :name)))
-          ((:rename-save)
-           (unless (equal? (workspace :rename) "")
-             (rename-workspace! (groups/active (workspace :groups)) (workspace :rename))
-             (put! workspace :popup nil :focus-content? #t)))
-          ((:sidebar)
-           (put! workspace
-                 :drawer? (not (workspace :drawer?))
-                 :sidebar-focus? (not (workspace :sidebar-focus?))
-                 :focus-content? (not (workspace :sidebar-focus?))))
-          ((:sidebar-up :sidebar-down)
-           (sidebar-move! (if (eq? action :sidebar-up)
-                              -1
-                              1)))
-          ((:sidebar-dismiss) (put! workspace :drawer? #f :sidebar-focus? #f :focus-content? #t))
-          ((:cancel) (strip/hints-cancel! s))
-          ((:new) (new-terminal!))
-          ((:rex-hide) (when (strip/focused s) (hide-app! (strip/focused s))))
-          ((:rex-undo) (undo-end!))
-          ((:echo) (new-echo!))
-          ((:repl) (new-repl!))
-          ((:browser) (new-browser!))
-          ((:inspect-result) (inspect-last-result!))
-          ((:palette)
-           (if (eq? (workspace :popup) :palette)
-               (put! workspace :popup nil)
-               (begin
-                 (when (rex/connected?) (rex/refresh-titles!))
-                 (put! workspace :popup :palette :palette {:query "" :selected 0}))))
-          ((:palette-up :palette-down)
-           (palette-move! (if (eq? action :palette-up)
-                              -1
-                              1)))
-          ((:palette-run) (palette-run!))
-          ((:close) (put! workspace :closed-column? #t) (when (strip/focused s) (end-app! (strip/focused s))))
-          ((:left) (strip/focus-move! s -1))
-          ((:right) (strip/focus-move! s 1))
-          ((:move-left) (strip/column-move! s -1))
-          ((:move-right) (strip/column-move! s 1))
-          ((:widen) (strip/width-step! s 1))
-          ((:narrow) (strip/width-step! s -1))
-          ((:font-larger :font-smaller)
-           (let ((spec (settings/setting-specs :font-size)))
-             (settings/configure! {:font-size (clamp (+ (settings/options :font-size)
-                                                        (if (eq? action :font-larger)
-                                                            1
-                                                            -1))
-                                                     (spec :min)
-                                                     (spec :max))})))
-          ((:jump) (strip/hints-start! s))
-          ((:help :sysinfo)
-           (put! workspace
-                 :popup (if (eq? action (workspace :popup))
-                            nil
-                            action)))
-          ((:close-popup) (put! workspace :popup nil :focus-content? #t))
-          (else nil)))
-    (when (memq action '(:left :right :jump :cancel :close)) (put! workspace :focus-content? #t :sidebar-focus? #f))
-    (invalidate!)
-    :handled))
-
-;; The frame hook: pass PTY output to the terminal, then update its render state.
-
-(def (script)
-  "What MANSE_TYPE, MANSE_TYPE_2, MANSE_KEYS and MANSE_FRAMES ask scripted! to do, or nil."
-  (let ((type (process/getenv "MANSE_TYPE"))
-        (type-2 (process/getenv "MANSE_TYPE_2"))
-        (keys (process/getenv "MANSE_KEYS"))
-        (frames (string->number (or (process/getenv "MANSE_FRAMES") "0"))))
-    (when (or type type-2 keys (and frames (> frames 0)))
-      {:type type :type-2 type-2 :keys keys :frames (or frames 0)})))
-
-(def (scripted! window)
-  "MANSE_TYPE and MANSE_TYPE_2 type into separate shells at loop iteration 30.
-MANSE_KEYS runs actions by key name, separated by spaces, at iteration 40.
-MANSE_FRAMES captures the window and quits after that many iterations.
-Does nothing when none were set at startup. UI tests replace this function."
-  (let ((script (workspace :script)))
-    (when script
-      (let ((frame (get window :tick 0))
-            (frames (script :frames)))
-        (put! window :tick (+ frame 1))
-        (when (= frame 30)
-          (for-each (fn (session)
-                      (let ((text (script (if (= (session :id) 1)
-                                              :type
-                                              :type-2))))
-                        (when (and text (not (session :exit))) (sessions/send! session (string->utf8 text)))))
-                    (terminal-sessions)))
-        (when (and (= frame 40) (script :keys))
-          (for-each (fn (name) (let ((action (get (keymap) name))) (when action (action! action))))
-                    (string-split (script :keys) " ")))
-        (when (> frames 0)
-          (when (= frame (- frames 1)) (ui/capture! window (or (process/getenv "MANSE_CAPTURE") "/tmp/manse.png")))
-          (when (>= frame frames) (put! workspace :quit? #t)))))))
-
 ;; Runs on every pass of the UI loop, so it mustn't allocate while nothing
 ;; happens; manse/tests/idle.ot checks that.
 (def (step! window)
   (pty/reap!)
-  (scripted! window)
   (when (rex/step!) (ui/invalidate! window))
   (when (and (rex/loaded?) (not (eq? (rex/version) (workspace :rex-version))))
     (put! workspace :rex-version (rex/version))
     (sync-sessions!))
   (when (workspace :first-terminals) (start-first-terminals!))
   (when (workspace :waiting) (start-waiting-terminals!))
-  ;; Closing an app replaces :entries, so this array stays whole.
-  (let ((entries ((workspace :apps) :entries)))
-    (dotimes (i (length entries))
-      (let ((entry (get entries i)))
-        (when (apps/step! (entry :app)) (ui/invalidate! window))
-        (when (apps/finished? (entry :app)) (close-app! (entry :id))))))
+  ;; Closing a column replaces :columns, so this array stays whole.
+  (let ((items ((workspace :groups) :items)))
+    (dotimes (i (length items))
+      (let ((columns (((get items i) :strip) :columns)))
+        (dotimes (j (length columns))
+          (let ((column (get columns j)))
+            (when (apps/step! (column :app)) (ui/invalidate! window))
+            (when (apps/finished? (column :app)) (close-app! (column :id))))))))
   (when (workspace :layout-dirty?)
     (put! workspace :layout-dirty? #f)
     (save-layout!))
@@ -623,11 +583,9 @@ Does nothing when none were set at startup. UI tests replace this function."
   "Refuse to close the window in the frame that Cmd+W closed a column."
   (not (workspace :closed-column?)))
 
-;; Closing from :step! would leave the frame painting with a freed renderer.
 (def (after-frame! window)
   (when (window :tree) (apply-pending-focus! (window :tree)))
-  (put! workspace :closed-column? #f)
-  (when (workspace :quit?) (ui/close! window)))
+  (put! workspace :closed-column? #f))
 
 ;; The view
 
@@ -679,7 +637,7 @@ Does nothing when none were set at startup. UI tests replace this function."
            (unless (or (null? nodes) (member (ui/focused tree) nodes)) (ui/focus! tree (car nodes)))))
         ((workspace :focus-content?)
          (let ((content (ui/find-key tree :strip))
-               (id (strip/focused (workspace :strip)))
+               (id (strip/focused (active-strip)))
                (column (and content id (column-node tree id)))
                (key (get (get workspace :focus-keys {}) id))
                (saved (and column key (ui/find-key column key)))
@@ -703,10 +661,10 @@ losing window focus clears it."
   (when (and (not (workspace :popup))
              (not (workspace :sidebar-focus?))
              (not (ui/focused tree))
-             (strip/focused (workspace :strip))
+             (strip/focused (active-strip))
              (window-focused?))
     (let ((strip-node (ui/find-key tree :strip))
-          (column (and strip-node (column-node tree (strip/focused (workspace :strip)))))
+          (column (and strip-node (column-node tree (strip/focused (active-strip)))))
           (body (and column (ui/find-key column :body))))
       (if (and body (ui/focusable? body))
           (ui/focus! tree body)
@@ -716,7 +674,7 @@ losing window focus clears it."
   "Follow UI focus that moved since the last view to a column other than the
 one the last view asked for, e.g. by a click. Record the focus this view asks for."
   (let ((id (focused-column tree))
-        (s (workspace :strip)))
+        (s (active-strip)))
     (when (and id (not (equal? id (workspace :ui-focus))) (not (equal? id (workspace :requested-focus))))
       (strip/focus! s id)
       (put! workspace :layout-dirty? #t))
@@ -733,9 +691,9 @@ one the last view asked for, e.g. by a click. Record the focus this view asks fo
     ((eq? status :closed) theme/FAINT)
     (else theme/MUTED)))
 
-(def (header s entry focused?)
-  (let ((info (apps/info (entry :app)))
-        (label (strip/label-of s (entry :id))))
+(def (header s column focused?)
+  (let ((info (apps/info (column :app)))
+        (label (strip/label-of s (column :id))))
     ;; The title lines up with the terminal's text. Running is the normal
     ;; state, so only other states get a dot.
     (ui/row {:height theme/HEADER_HEIGHT :padding-x (settings/options :padding) :gap 8 :align-items :center}
@@ -744,16 +702,16 @@ one the last view asked for, e.g. by a click. Record the focus this view asks fo
                         theme/TEXT
                         theme/FAINT)
                     theme/UI_SIZE
-                    (apps/label entry))
+                    (apps/label column))
             (w/spacer)
             (if label
                 (w/hint-badge label (strip/typed s))
-                (when focused? (w/text theme/FAINT 11 (strip/width-label s (entry :id))))))))
+                (when focused? (w/text theme/FAINT 11 (strip/width-label s (column :id))))))))
 
-(def (column s entry viewport)
-  (let ((id (entry :id))
+(def (column-view s column viewport)
+  (let ((id (column :id))
         (focused? (equal? id (strip/focused s)))
-        (source (apps/view (entry :app)))
+        (source (apps/view (column :app)))
         (body (make ui/Description
                     :properties (source :properties)
                     :key
@@ -771,16 +729,16 @@ one the last view asked for, e.g. by a click. Record the focus this view asks fo
                             (strip/focus! s id)
                             (put! workspace :sidebar-focus? #f)
                             (invalidate!))}
-               (header s entry focused?)
+               (header s column focused?)
                body)))
 
-(def (columns s entries viewport)
+(def (columns s viewport)
   "The strip's columns, edge to edge, with a line between neighbours."
-  (for ((id :in (strip/ids s))
-        (i :range (length (strip/ids s)))
+  (for ((column :in (s :columns))
+        (i :range (length (s :columns)))
         (out :collect (list (when (> i 0)
-                              (ui/column {:key (str "divider-" id) :width divider :background theme/BORDER}))
-                            (column s (find (fn (entry) (equal? (entry :id) id)) entries) viewport))))
+                              (ui/column {:key (str "divider-" (column :id)) :width divider :background theme/BORDER}))
+                            (column-view s column viewport))))
     => out))
 
 (def (card title children)
@@ -797,11 +755,11 @@ one the last view asked for, e.g. by a click. Record the focus this view asks fo
 
 (def (help)
   (card "Keys"
-        (map (fn (b)
+        (map (fn (action)
                (ui/row {:gap 10 :align-items :center}
-                       (ui/row {:width 130} (w/key-cap (get b 1)))
-                       (ui/label {:color theme/MUTED :size 12 :width 0 :grow 1} (get b 3))))
-             bindings)))
+                       (ui/row {:width 130} (w/key-cap (key-label (action :key))))
+                       (ui/label {:color theme/MUTED :size 12 :width 0 :grow 1} (action :name))))
+             (filter :key (values actions)))))
 
 (def- (duration seconds)
   (let ((h (quotient seconds 3600))
@@ -959,8 +917,7 @@ the other popup's key switches to that one. The palette sits near the top."
              (w/spacer)))
 
 (def (view tree)
-  (let ((s (workspace :strip))
-        (entries ((workspace :apps) :entries))
+  (let ((s (active-strip))
         (window-width (if (workspace :window)
                           ((workspace :window) :width)
                           900))
@@ -968,11 +925,6 @@ the other popup's key switches to that one. The palette sits near the top."
         (viewport (if narrow?
                       window-width
                       (- window-width sidebar/width))))
-    ;; Membership is explicit; never append every registered app to this strip.
-    (for-each (fn (item)
-                (for-each (fn (id) (unless (apps/find (workspace :apps) id) (strip/remove! (item :strip) id)))
-                          (strip/ids (item :strip))))
-              ((workspace :groups) :items))
     (restore-focus! tree)
     (adopt-focus! tree)
     (list (ui/row {:key :workspace
@@ -980,7 +932,7 @@ the other popup's key switches to that one. The palette sits near the top."
                    :background theme/BACKGROUND
                    :keymap (keymap)
                    :on-action (fn (action) (action! action))}
-                  (unless narrow? (sidebar/view (workspace :groups) (workspace :apps) (fn (action) (action! action))))
+                  (unless narrow? (sidebar/view (workspace :groups) (fn (action) (action! action))))
                   (ui/column {:width 0 :grow 1}
                              (when narrow?
                                (ui/button {:on-press (fn () (action! :sidebar))
@@ -991,11 +943,10 @@ the other popup's key switches to that one. The palette sits near the top."
                                            :style :bare
                                            :hover theme/HOVER}
                                           ((groups/active (workspace :groups)) :name)))
-                             (ui/scroll {:key :strip :axis :x :grow 1 :reveal (strip/focused s)}
-                                        (columns s entries viewport))))
+                             (ui/scroll {:key :strip :axis :x :grow 1 :reveal (strip/focused s)} (columns s viewport))))
           (when (and narrow? (workspace :drawer?))
             (ui/row {:key :workspace-drawer :overlay #t :modal #t :background theme/SCRIM}
-                    (sidebar/view (workspace :groups) (workspace :apps) (fn (action) (action! action)))
+                    (sidebar/view (workspace :groups) (fn (action) (action! action)))
                     (ui/column {:grow 1 :on-press (fn () (action! :sidebar-dismiss))})))
           (when (workspace :popup) (popup (workspace :popup))))))
 
@@ -1012,12 +963,10 @@ the other popup's key switches to that one. The palette sits near the top."
   (unless (and (workspace :window) (not ((workspace :window) :closed?)))
     (settings/load!)
     (process/setenv! "TERM" "xterm-256color")
-    (put! workspace :quit? #f :focus-keys {} :popup nil)
-    (put! workspace :apps (apps/registry))
+    (put! workspace :focus-keys {} :popup nil)
     (put! workspace :groups (groups/new))
     (activate! ((workspace :groups) :active))
     (put! workspace :shell (settings/options :shell))
-    (put! workspace :script (script))
     (put! workspace :restored? #f :rex-version nil :saved-layout nil)
     (open-layout!)
     (connect-rex!)
@@ -1042,5 +991,5 @@ the other popup's key switches to that one. The palette sits near the top."
           (ui/run)))
       (save-layout!)
       (layout/close!)
-      (for-each (fn (entry) (apps/remove! (workspace :apps) (entry :id))) (copy ((workspace :apps) :entries)))
+      (for-each (fn (column) (apps/close! (column :app))) (groups/columns (workspace :groups)))
       (rex/disconnect!))))

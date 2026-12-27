@@ -34,7 +34,6 @@
    :page {:rows [] :done? #t}
    :pending? #f
    :closed? #f
-   :generation 0
    :error ""
    :label "Select a binding"})
 
@@ -43,35 +42,21 @@
     (when (state :selected)
       (push! (state :history) [(state :selected) (state :label)])
       (when (> (length (state :history)) 32) (put! state :history (drop 1 (state :history)))))
-    (put! state
-          :selected [value]
-          :label label
-          :cursor #f
-          :page {:rows [] :done? #t}
-          :pending? #t
-          :error ""
-          :generation (+ 1 (state :generation)))))
+    (put! state :selected [value] :label label :cursor #f :page {:rows [] :done? #t} :pending? #t :error "")))
 
 (def (back! state)
   (when (> (length (state :history)) 0)
     (let ((previous (pop! (state :history))))
-      (put! state
-            :selected (nth previous 0)
-            :label (nth previous 1)
-            :cursor #f
-            :pending? #t
-            :error ""
-            :generation (+ 1 (state :generation))))))
+      (put! state :selected (nth previous 0) :label (nth previous 1) :cursor #f :pending? #t :error ""))))
 
 (def (refresh! state)
-  (put! state :cursor #f :pending? #t :error "" :generation (+ 1 (state :generation))))
+  (put! state :cursor #f :pending? #t :error ""))
 
 (def (next! state)
-  (unless ((state :page) :done?)
-    (put! state :cursor ((state :page) :next) :pending? #t :generation (+ 1 (state :generation)))))
+  (unless ((state :page) :done?) (put! state :cursor ((state :page) :next) :pending? #t)))
 
 (def (cancel! state)
-  (put! state :pending? #f :generation (+ 1 (state :generation)))
+  (put! state :pending? #f)
   (put! (state :namespaces) :pending? #f)
   (put! (state :bindings) :pending? #f))
 
@@ -80,16 +65,9 @@
     (let ((changed? (step-catalog! (state :namespaces))))
       (when (step-catalog! (state :bindings)) (set! changed? #t))
       (when (and (state :pending?) (state :selected))
-        (let ((generation (state :generation))
-              (selected (state :selected))
-              (cursor (state :cursor)))
-          (try
-            (let ((page (inspect/page (nth selected 0) cursor)))
-              (when (and (not (state :closed?)) (= generation (state :generation)))
-                (put! state :page page :pending? #f :error "")))
-            (catch _problem
-              (when (= generation (state :generation))
-                (put! state :pending? #f :error "Value changed or cannot be inspected; refresh to retry.")))))
+        (try
+          (put! state :page (inspect/page (nth (state :selected) 0) (state :cursor)) :pending? #f :error "")
+          (catch _problem (put! state :pending? #f :error "Value changed or cannot be inspected; refresh to retry.")))
         (set! changed? #t))
       changed?)))
 

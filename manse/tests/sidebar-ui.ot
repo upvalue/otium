@@ -35,7 +35,7 @@
                ((content :bounds) :height))
         (check "selected app has a real column"
                #t
-               (if (column-node tree (strip/focused (workspace :strip)))
+               (if (column-node tree (strip/focused (active-strip)))
                    #t
                    #f)))
       (when (< layout-width 640) (action! :sidebar)))
@@ -44,7 +44,15 @@
       (when (< layout-width 640)
         (check "narrow drawer is modal" #t (get ((ui/find-key (window :tree) :workspace-drawer) :options) :modal)))
       (ui/capture! window (str (process/getenv "OTIUM_BUILD") "/sidebar-" layout-width ".png")))
-    (when (= tick 30) (put! workspace :quit? #t))))
+    (when (= tick 30) (ui/close! window))))
+
+;; Closing the window from step! would leave the frame painting with a freed renderer.
+(def real-after-frame! after-frame!)
+
+(set! after-frame!
+      (fn (window)
+        (real-after-frame! window)
+        (scripted! window)))
 
 (main)
 (set! layout-width 480)

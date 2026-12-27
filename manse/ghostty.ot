@@ -111,9 +111,9 @@
 
 (def- CELL-FG-COLOR (enum "GhosttyRenderStateRowCellsData" "FG_COLOR" 6))
 
-(def- CELL-HAS-STYLING (enum "GhosttyRenderStateRowCellsData" "HAS_STYLING" 8))
-
-(def- CELL-GRAPHEMES-UTF8 (enum "GhosttyRenderStateRowCellsData" "GRAPHEMES_UTF8" 9))
+;; manse/native/cells.c uses these; check-enums! covers them for it.
+(enum "GhosttyRenderStateRowCellsData" "HAS_STYLING" 8)
+(enum "GhosttyRenderStateRowCellsData" "GRAPHEMES_UTF8" 9)
 
 ;; GhosttyKey codes by C name, for the keys manse.keyboard sends.
 (def- key-codes {})
@@ -215,9 +215,8 @@
 
 (def GString (layout "GhosttyString" '((ptr pointer) (len size-t))))
 
-(def GBuffer (layout "GhosttyBuffer" '((ptr pointer) (cap size-t) (len size-t))))
-
-(def- buffer-len-index (/ (ffi/offset-of GBuffer '(len)) (ffi/sizeof 'size-t)))
+;; manse/native/cells.c uses this one.
+(layout "GhosttyBuffer" '((ptr pointer) (cap size-t) (len size-t)))
 
 ;; Style's bool flags, bold to overline, sit in eight consecutive bytes: read
 ;; them as one u64.
@@ -320,6 +319,7 @@
 ;; manse/native/cells.c walks a row of cells in one call.
 (ffi/defbindings cells-library
                  %load-cells!
+                 ((private %cells-open) "manse_cells_open" (utf8) int #f)
                  ((private %row-runs)
                   "manse_row_runs"
                   (pointer pointer u32 u32 pointer int pointer int pointer int pointer)
@@ -361,7 +361,10 @@
     (%load! (library-candidates))
     (by-value-bindings!)
     (set! scratch (ffi/alloc 'u64 1)))
-  (unless cells-library (%load-cells! (pty/native-candidates)))
+  (unless cells-library
+    (%load-cells! (pty/native-candidates))
+    (unless (exists (fn (name) (= 1 (%cells-open name))) (library-candidates))
+      (error "manse-native cannot use libghostty-vt")))
   (when (eq? (get (build-info) :optimize) :debug)
     (process/write-error "manse: libghostty-vt is a debug build and will be slow\n"))
   library)
@@ -390,6 +393,7 @@
   (unless described-types (set! described-types ((json/parse (%type-json)) "types")))
   described-types)
 
+;; lint: allow(test-only-definition) the tests check the values declared here against the library
 (def (check-enums!)
   "Compare every value declared with enum against ghostty_type_json."
   (let ((described (type-descriptions))
@@ -402,6 +406,7 @@
           (set! count (+ count 1)))))
     count))
 
+;; lint: allow(test-only-definition) the tests check the layouts declared here against the library
 (def (check-layouts!)
   "Compare every declared layout's size, alignment and field offsets with ghostty_type_json."
   (let ((described (type-descriptions)))
@@ -465,7 +470,7 @@
   (when (term :handle) (%terminal-free (term :handle)))
   (when (term :write-pty) (ffi/free-callback! (term :write-pty)))
   (for-each (fn (k) (when (term k) (ffi/free! (term k))))
-            '(:rgb :codepoints :style :utf8 :utf8-buffer :scroll :run-text :runs :spans :run-counts)))
+            '(:rgb :codepoints :style :scroll :run-text :runs :spans :run-counts)))
 
 (def- (free-keyboard! term)
   (when (term :key-encoder) (%key-encoder-free (term :key-encoder)))
@@ -716,15 +721,13 @@ program's queries, so this one no longer replies to them."
                 (loop (- i 1) (cons (ffi/ref (term :codepoints) 'u32 i) acc))))))))
 
 (def (cell term)
-  "The current cell as a table: :codepoints, :fg and :bg (nil for the default), and style flags."
+  "The current cell as a table: :codepoints, :fg and :bg (nil for the default), and :flags, which combine BOLD, ITALIC, FAINT, INVERSE, INVISIBLE, STRIKETHROUGH and UNDERLINE."
   (check! "row_cells_get" (%cell-get (term :cells) CELL-STYLE (term :style)))
   (let ((s (term :style)))
     {:codepoints (cell-codepoints term)
      :fg (cell-rgb term CELL-FG-COLOR)
      :bg (cell-rgb term CELL-BG-COLOR)
-     :bold (ffi/field-ref s Style '(bold))
-     :italic (ffi/field-ref s Style '(italic))
-     :inverse (ffi/field-ref s Style '(inverse))}))
+     :flags (style-flags s)}))
 
 ;; The iterator getters take a pointer to an existing handle and reposition it.
 (def- (point! key getter source handle)
@@ -764,65 +767,6 @@ program's queries, so this one no longer replies to them."
       (f y (ffi/ref scratch 'bool 0))
       (loop (+ y 1)))))
 
-(def- (utf8-buffer! term capacity)
-  (let ((p (ffi/alloc 'u8 capacity)))
-    (unless (term :utf8-buffer) (put! term :utf8-buffer (ffi/alloc GBuffer 1)))
-    (when (term :utf8) (ffi/free! (term :utf8)))
-    (put! term :utf8 p)
-    (ffi/field-set! (term :utf8-buffer) GBuffer '(ptr) p)
-    (ffi/field-set! (term :utf8-buffer) GBuffer '(cap) capacity)))
-
-(def- (cell-rgba term key)
-  (when (= SUCCESS (%cell-get (term :cells) key (term :rgb)))
-    (let ((p (term :rgb)))
-      (bitwise-ior (bitwise-arithmetic-shift (ffi/ref p 'u8 0) 24)
-                   (bitwise-arithmetic-shift (ffi/ref p 'u8 1) 16)
-                   (bitwise-arithmetic-shift (ffi/ref p 'u8 2) 8)
-                   255))))
-
-;; One-character strings for ASCII cells, so painting a row doesn't allocate
-;; a string per cell.
-(def- ascii-text (apply array (map (fn (i) (list->string (list (integer->char i)))) (range 128))))
-
-(def- (cell-text term n)
-  (let ((p (term :utf8)))
-    (if (and (= n 1) (< (ffi/ref p 'u8 0) 128))
-        (get ascii-text (ffi/ref p 'u8 0))
-        (ffi/read-utf8-bytes p n))))
-
-(def (each-row-cell term f)
-  "Call (f x text fg bg flags) for the current row; colours are RGBA or nil and
-flags combine BOLD, ITALIC, FAINT, INVERSE, INVISIBLE, STRIKETHROUGH and
-UNDERLINE. Text strings may be shared between calls and must not be mutated."
-  ;; Lazy allocation also serves terminals that survived a reload.
-  (unless (term :utf8-buffer) (utf8-buffer! term 64))
-  (point! ROW-CELLS %row-get (term :row-iter) (term :cells))
-  (let ((buf (term :utf8-buffer)))
-    (let loop ((x 0))
-      (when (%cells-next (term :cells))
-        (check! "row_cells_get" (%cell-get (term :cells) CELL-HAS-STYLING scratch))
-        (let ((styled? (ffi/ref scratch 'bool 0))
-              (first (%cell-get (term :cells) CELL-GRAPHEMES-UTF8 buf))
-              (n (ffi/ref buf 'size-t buffer-len-index))
-              (result (if (= first -3)
-                          (begin
-                            (utf8-buffer! term n)
-                            (%cell-get (term :cells) CELL-GRAPHEMES-UTF8 buf))
-                          first)))
-          (check! "graphemes_utf8" result)
-          (when styled? (check! "cell_style" (%cell-get (term :cells) CELL-STYLE (term :style))))
-          (f x
-             (if (= n 0)
-                 " "
-                 (cell-text term n))
-             (and styled? (cell-rgba term CELL-FG-COLOR))
-             ;; Erased cells can carry a background in the content tag without a style.
-             (and (or styled? (= n 0)) (cell-rgba term CELL-BG-COLOR))
-             (if styled?
-                 (style-flags (term :style))
-                 0)))
-        (loop (+ x 1))))))
-
 ;; Buffers for manse_row_runs: a row's UTF-8, and up to capacity runs and
 ;; spans.
 (def- (runs-buffers! term capacity text-capacity)
@@ -840,9 +784,8 @@ UNDERLINE. Text strings may be shared between calls and must not be mutated."
 sharing a background, then (run! x text fg flags) for each stretch of cells
 sharing a foreground and BOLD, ITALIC, STRIKETHROUGH and UNDERLINE. Each cell's
 text is separated by 0x1F; invisible cells are spaces and faint ones have
-their colour halfway to the background. Colours follow each-row-cell, with
-defaults applied; spans cover cells from start up to end. Returns #f, calling
-neither, when manse-native was built without libghostty-vt."
+their colour halfway to the background. Colours are RGBA, with defaults
+applied; spans cover cells from start up to end."
   ;; Lazy allocation also serves terminals that survived a reload.
   (unless (term :run-text) (runs-buffers! term 256 4096))
   (let ((result (%row-runs (term :row-iter)
@@ -857,7 +800,6 @@ neither, when manse-native was built without libghostty-vt."
                            (term :run-capacity)
                            (term :run-counts))))
     (cond
-      ((= result -1) #f)
       ((= result -2)
        (runs-buffers! term (* 2 (term :run-capacity)) (* 2 (term :run-text-capacity)))
        (each-row-run term default-fg default-bg span! run!))
@@ -875,9 +817,9 @@ neither, when manse-native was built without libghostty-vt."
                   (run! (ffi/ref runs 'u32 (* 5 i))
                         (substring text start (+ start (ffi/ref runs 'u32 (+ 2 (* 5 i)))))
                         (ffi/ref runs 'u32 (+ 3 (* 5 i)))
-                        (ffi/ref runs 'u32 (+ 4 (* 5 i))))))
-              #t)))))
+                        (ffi/ref runs 'u32 (+ 4 (* 5 i)))))))))))
 
+;; lint: allow(test-only-definition) tests compare what the screen shows with it
 (def (grid term)
   "The viewport as an array of rows of cell tables. For tests; allocates per cell."
   (let ((rows []))
@@ -890,6 +832,7 @@ neither, when manse-native was built without libghostty-vt."
 (def (codepoints->string cps)
   (list->string (map integer->char cps)))
 
+;; lint: allow(test-only-definition) tests read the screen with it
 (def (text term)
   "The viewport as a list of row strings, with a space for each empty cell."
   (map (fn (row)

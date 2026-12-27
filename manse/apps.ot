@@ -27,51 +27,13 @@
 (defmethod (icon (app App))
   :app-window)
 
-(def (registry)
-  {:next-id 1 :entries []})
-
-(def (add! registry name app)
-  "Register an app with a stable ID. The registry owns its lifetime."
-  (unless (is-a? app App) (error "Expected a Manse app" app))
-  (unless (and (string? name) (> (string-length name) 0)) (error "App name must be a nonempty string" name))
-  (when (exists (fn (entry) (eq? (entry :app) app)) (registry :entries)) (error "App is already registered"))
-  (let ((entry {:id (registry :next-id) :name name :app app}))
-    (put! registry :next-id (+ 1 (registry :next-id)))
-    (push! (registry :entries) entry)
-    (entry :id)))
-
-;; lint: allow(shadowed-core-name) called as apps/find; nothing here uses core find
-(def (find registry id)
-  "Return the live app with this ID, or nil."
-  (let loop ((entries (array-to-list (registry :entries))))
-    (cond
-      ((null? entries) nil)
-      ((equal? ((car entries) :id) id) ((car entries) :app))
-      (else (loop (cdr entries))))))
-
-;; lint: allow(rest-arguments) combines any number of predicates
-(def (query registry . predicates)
-  "Return metadata tables in registration order, optionally filtered by a predicate."
-  (let ((items (map (fn (entry) (put (info (entry :app)) :id (entry :id) :name (entry :name))) (registry :entries))))
-    (if (null? predicates)
-        items
-        (filter (car predicates) items))))
-
-(def (remove! registry id)
-  "Close an app before unregistering it. Missing IDs are harmless."
-  (let ((app (find registry id)))
-    (when app
-      (close! app)
-      (put! registry :entries (filter (fn (entry) (not (equal? (entry :id) id))) (registry :entries))))
-    app))
-
-(def (label entry)
-  "The current app title, falling back to its registration name."
-  (let ((info (info (entry :app)))
+(def (label column)
+  "The title of the app in a column, falling back to the column's name."
+  (let ((info (info (column :app)))
         (title (get info :title)))
     (str (if (and (string? title) (not (equal? title "")))
              title
-             (entry :name))
+             (column :name))
          (if (eq? (get info :status) :exited)
              " · exited"
              ""))))

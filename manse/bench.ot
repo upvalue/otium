@@ -12,7 +12,8 @@
 (require (manse.workspace :as workspace))
 (require (manse.apps.terminal :as terminal))
 (require (manse.strip :as strip))
-(require (manse.session :as sessions))
+(require (manse.backend :as backend))
+(require (manse.workspaces :as groups))
 (require (manse.pty :as pty))
 (require (manse.apps :as apps))
 
@@ -25,7 +26,7 @@
 
 (defmethod (ui/paint (w terminal/Terminal) g bounds)
   (if uncached?
-      (terminal/paint-terminal (w :session) g bounds #t)
+      (terminal/paint-terminal (w :app) g bounds #t)
       (terminal/paint-cached w g bounds)))
 
 (def resizes 0)
@@ -41,11 +42,11 @@
 
 (put! workspace/workspace :window w)
 (dotimes (i 4)
-  (workspace/add-app! "Terminal" (terminal/open-shell! ((workspace/workspace :apps) :next-id) "/bin/sh")))
+  (workspace/add-app! "Terminal" (terminal/open! (backend/spawn "/bin/sh" '("sh")))))
 (ui/set-view! w (fn () (workspace/view (w :tree))))
 
-(def (sessions)
-  (workspace/terminal-sessions))
+(def (columns)
+  (groups/columns (workspace/workspace :groups)))
 
 (def (frame!)
   (ui/reconcile! (w :tree) (workspace/view (w :tree)))
@@ -56,13 +57,12 @@
 
 ;; Size the PTYs, fill each terminal with coloured output and wait for it.
 (frame!)
-(for-each (fn (session)
-            (sessions/send! session
+(for-each (fn (column)
+            (backend/write! ((column :app) :backend)
                             (string->utf8 "printf '\\033[3%dm%s\\033[0m %s\\n' $(for i in $(seq 1 60); do echo $((i % 7 + 1)) line$i /usr/lib/item/$i; done)\r")))
-          (sessions))
+          (columns))
 (let ((deadline (+ (* 1000 (time/seconds)) 1500)))
-  (while (< (* 1000 (time/seconds)) deadline)
-    (for-each (fn (entry) (apps/step! (entry :app))) ((workspace/workspace :apps) :entries))))
+  (while (< (* 1000 (time/seconds)) deadline) (for-each (fn (column) (apps/step! (column :app))) (columns))))
 (frame!)
 
 (def phases {:reconcile 0 :layout 0 :paint 0 :submit 0})
@@ -74,7 +74,7 @@
 
 ;; Full frames, focusing left and right every frame.
 (dotimes (i frames)
-  (strip/focus-move! (workspace/workspace :strip)
+  (strip/focus-move! (workspace/active-strip)
                      (if (even? (quotient i 2))
                          1
                          -1))
@@ -106,8 +106,7 @@
 (gpu/animate! (w :tree) clock (w :scale))
 
 (dotimes (i frames)
-  (let ((session ((workspace/find-app (strip/focused (workspace/workspace :strip))) :session)))
-    (put! session :version (+ 1 (get session :version 0))))
+  (terminal/changed! (workspace/find-app (strip/focused (workspace/active-strip))))
   (ui/reconcile! (w :tree) (workspace/view (w :tree)))
   (gpu/invalidate-paint! (w :tree))
   (gpu/layout! (w :tree) (w :width) (w :height) (w :scale))
@@ -123,7 +122,7 @@
 
 (def (start-move!)
   (set! moves (+ moves 1))
-  (strip/focus-move! (workspace/workspace :strip)
+  (strip/focus-move! (workspace/active-strip)
                      (if (even? moves)
                          3
                          -3))
@@ -146,7 +145,7 @@
 
 (def (start-resize!)
   (set! steps (+ steps 1))
-  (strip/width-step! (workspace/workspace :strip)
+  (strip/width-step! (workspace/active-strip)
                      (if (odd? (quotient steps 2))
                          -1
                          1))
@@ -173,5 +172,5 @@
          "PTY resizes"
          resizes)
 
-(for-each (fn (entry) (workspace/close-app! (entry :id))) (copy ((workspace/workspace :apps) :entries)))
+(for-each (fn (column) (workspace/close-app! (column :id))) (columns))
 (ui/close! w)

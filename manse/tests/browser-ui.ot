@@ -62,9 +62,17 @@
       (action! :palette-run))
     (when (= tick 65)
       (check "running a command closes the palette" nil (workspace :popup))
-      (check "and runs it" "REPL" ((last (array-to-list ((workspace :apps) :entries))) :name))
+      (check "and runs it" "REPL" ((last (array-to-list (groups/columns (workspace :groups)))) :name))
       (println "bounded page max ms: " (apply max (array-to-list measured)))
       (report "browser UI")
-      (put! workspace :quit? #t))))
+      (ui/close! window))))
+
+;; Closing the window from step! would leave the frame painting with a freed renderer.
+(def real-after-frame! after-frame!)
+
+(set! after-frame!
+      (fn (window)
+        (real-after-frame! window)
+        (scripted! window)))
 
 (main)

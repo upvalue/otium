@@ -69,15 +69,15 @@
           (println (failure problem)))))))
 
 (def (start state)
-  "The REPL as a program for manse.session, keeping its namespace and last result in state."
+  "The REPL as a program for a terminal, keeping its namespace and last result in state."
   (program/start (fn (_) (run state)) "Manse REPL"))
 
-(def (open! id)
+(def (open!)
   "A terminal app running a new REPL."
-  (let ((app (terminal/open! id (start {:namespace "user" :result #f :busy? #f}))))
+  (let ((app (terminal/open! (start {:namespace "user" :result #f :busy? #f}))))
     (try
       (begin
-        (ghostty/limit-scrollback! ((app :session) :term) 4194304 2000)
+        (ghostty/limit-scrollback! (app :term) 4194304 2000)
         app)
       (catch problem
         (apps/close! app)

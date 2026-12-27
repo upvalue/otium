@@ -57,14 +57,14 @@
 (def second-group ((workspace/workspace :groups) :active))
 
 (draw!)
-(check "new workspace does not adopt all apps" [] (strip/ids (workspace/workspace :strip)))
+(check "new workspace does not adopt all apps" [] (strip/ids (workspace/active-strip)))
 (workspace/step! (workspace/workspace :window))
 (check "hidden app still stepped" 1 (app :ticks))
 (check "hidden app not closed" #f (app :closed?))
 (workspace/move-app! id second-group)
 (draw!)
 (check "same instance after move" #t (eq? app (workspace/find-app id)))
-(check "title used" "Tick 1" (apps/label (get ((workspace/workspace :apps) :entries) 0)))
+(check "title used" "Tick 1" (apps/label (groups/column (workspace/workspace :groups) id)))
 (workspace/action! :sidebar)
 (draw!)
 (check "sidebar focus isn't a column" nil (workspace/focused-column tree))
@@ -75,7 +75,7 @@
 (check "content focus restored" id (workspace/focused-column tree))
 (workspace/new-browser!)
 
-(def browser-id (strip/focused (workspace/workspace :strip)))
+(def browser-id (strip/focused (workspace/active-strip)))
 
 (draw!)
 
@@ -101,7 +101,7 @@
 (draw!)
 (workspace/action! :palette-run)
 (draw!)
-(check "empty palette does not change membership" [id browser-id] (strip/ids (workspace/workspace :strip)))
+(check "empty palette does not change membership" [id browser-id] (strip/ids (workspace/active-strip)))
 (put! (workspace/workspace :window) :width 480)
 (workspace/action! :sidebar)
 (draw!)
@@ -115,15 +115,8 @@
 (check "select dismisses drawer" nil (ui/find-key tree :workspace-drawer))
 (require manse.workspace :reload)
 (check "reload preserves instance" #t (eq? app (workspace/find-app id)))
-(check "reload preserves membership" [id browser-id] (strip/ids (workspace/workspace :strip)))
+(check "reload preserves membership" [id browser-id] (strip/ids (workspace/active-strip)))
 
-(def legacy-strip (workspace/workspace :strip))
-
-(put! workspace/workspace :groups nil)
-(require manse.workspace :reload)
-(check "legacy reload adopts existing strip" #t (eq? legacy-strip (workspace/workspace :strip)))
-(check "legacy reload retains registry apps" #t (eq? app (workspace/find-app id)))
-(check "legacy reload retains membership" [id browser-id] (strip/ids (workspace/workspace :strip)))
 (workspace/new-workspace!)
 (set! first-group ((workspace/workspace :groups) :active))
 (workspace/close-app! id)

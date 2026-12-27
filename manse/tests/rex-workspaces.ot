@@ -14,14 +14,7 @@
 
 (def (start-manse!)
   "What main does, without a window."
-  (put! workspace
-        :apps (apps/registry)
-        :groups (groups/new)
-        :hidden {}
-        :shell "/bin/sh"
-        :restored? #f
-        :rex-version nil
-        :saved-layout nil)
+  (put! workspace :groups (groups/new) :hidden {} :shell "/bin/sh" :restored? #f :rex-version nil :saved-layout nil)
   (workspace/activate! ((workspace :groups) :active))
   (workspace/open-layout!)
   (workspace/connect-rex!)
@@ -30,7 +23,7 @@
 (def (stop-manse!)
   (workspace/save-layout!)
   (layout/close!)
-  (for-each (fn (entry) (apps/remove! (workspace :apps) (entry :id))) (copy ((workspace :apps) :entries)))
+  (for-each (fn (column) (workspace/close-app! (column :id))) (groups/columns (workspace :groups)))
   (rex/disconnect!))
 
 (def (wait-for done?)
@@ -74,18 +67,14 @@
   "Each column's kind in a workspace, or its block for a Rex terminal, with its width."
   (let ((item (named name)))
     (and item
-         (map (fn (column)
-                (let ((app (workspace/find-app (column :id))))
-                  (list (or (get (apps/info app) :rex-block)
-                            (get (find (fn (entry) (eq? (entry :app) app)) ((workspace :apps) :entries)) :kind))
-                        (column :width))))
+         (map (fn (column) (list (or (get (apps/info (column :app)) :rex-block) (column :kind)) (column :width)))
               (array-to-list ((item :strip) :columns))))))
 
 (def (column-count name)
   (length (or (columns name) '())))
 
 (def (focused-block)
-  (get (apps/info (workspace/find-app (strip/focused (workspace :strip)))) :rex-block))
+  (get (apps/info (workspace/find-app (strip/focused (workspace/active-strip)))) :rex-block))
 
 (def (outside! session)
   "Start a terminal the way another client would."
@@ -103,7 +92,7 @@
 
 (workspace/new-repl!)
 (workspace/action! :widen)
-(strip/focus-move! (workspace :strip) -1)
+(strip/focus-move! (workspace/active-strip) -1)
 (workspace/new-terminal!)
 (wait-for (fn () (= 3 (column-count "Workspace 1"))))
 
@@ -125,7 +114,7 @@
 (check "and its new name" #t (wait-for (fn () (named "renamed"))))
 
 (workspace/action! :narrow)
-(workspace/move-app! (strip/focused (workspace :strip)) ((named "renamed") :id))
+(workspace/move-app! (strip/focused (workspace/active-strip)) ((named "renamed") :id))
 (check "a terminal moves between sessions, keeping its width"
        #t
        (wait-for (fn () (equal? (columns "renamed") (list (list outside-block 1) (list second-block 0))))))
@@ -147,7 +136,7 @@
 (def before (map (fn (name) (list name (columns name))) (names)))
 
 (stop-manse!)
-(check "everything is closed" 0 (length ((workspace :apps) :entries)))
+(check "everything is closed" 0 (length (groups/columns (workspace :groups))))
 (start-manse!)
 (settle!)
 (check "columns come back in order, with their widths" before (map (fn (name) (list name (columns name))) (names)))

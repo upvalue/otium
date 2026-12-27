@@ -1,9 +1,11 @@
 (ns manse.backend)
+(require otium.time :as time)
+(require manse.ghostty :as g)
+(require manse.pty :as pty)
 
-;; The program at the other end of a terminal. manse.session/PtyBackend runs a
-;; child process or, through manse.program, Otium code on a green thread, both
-;; on the far end of a PTY. manse.rex/RexBackend shows a terminal that a Rex
-;; server runs.
+;; The program at the other end of a terminal. PtyBackend is for one on the far
+;; end of a PTY: Otium code on a green thread, through manse.program, or a child
+;; process. manse.rex/RexBackend shows a terminal that a Rex server runs.
 
 (defabstract Backend)
 
@@ -37,3 +39,60 @@
 
 (defmethod (info (backend Backend))
   {})
+
+;; --- PTYs -------------------------------------------------------------------
+
+(defclass PtyBackend
+  :is Backend
+  pty)
+
+(def (for-pty p)
+  "A backend for p, a manse.pty PTY, whatever runs on its far end."
+  (make PtyBackend :pty p))
+
+;; lint: allow(test-only-definition) tests and benchmarks drive terminals with real programs
+(def (spawn path args)
+  "A child started from path (absolute) with args, argv[0] included."
+  (for-pty (pty/spawn path args 80 24)))
+
+(def- (has-byte? bytes byte)
+  (let loop ((i 0)) (and (< i (bytevector-length bytes)) (or (= (bytevector-u8-ref bytes i) byte) (loop (+ i 1))))))
+
+(defmethod (write! (b PtyBackend) bytes)
+  (let ((p (b :pty)))
+    (pty/write-bytes! p bytes)
+    ;; A program on a thread has no process for the kernel's Ctrl+C signal.
+    (when (and (p :on-interrupt) (has-byte? bytes 3) (pty/signals? p)) ((p :on-interrupt)))))
+
+(defmethod (resize! (b PtyBackend) cols rows)
+  (pty/resize! (b :pty) cols rows))
+
+(defmethod (pump! (b PtyBackend) term budget)
+  (let ((p (b :pty)))
+    ;; The deadline is nil until there is output to time.
+    (let loop ((deadline nil))
+      (let ((n (pty/output p)))
+        (cond
+          ((not n) :eof)
+          ((= n 0)
+           (if deadline
+               #t
+               #f))
+          (else (let ((deadline (or deadline (+ (time/seconds) budget))))
+                  (g/write-bytes! term (pty/output-data p) n)
+                  (pty/consume! p)
+                  ;; Over budget, paint now and come straight back for the rest.
+                  (if (< (time/seconds) deadline)
+                      (loop deadline)
+                      (begin
+                        (pty/wake! p)
+                        #t)))))))))
+
+(defmethod (status (b PtyBackend))
+  (pty/status (b :pty)))
+
+(defmethod (info (b PtyBackend))
+  {:pid ((b :pty) :pid) :tty ((b :pty) :tty)})
+
+(defmethod (close! (b PtyBackend))
+  (pty/close! (b :pty)))

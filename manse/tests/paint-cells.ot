@@ -1,6 +1,4 @@
 (require manse.ghostty :as g)
-(require manse.apps.terminal :as terminal)
-(require otium.ffi :as ffi)
 (require otium.test :refer (check report))
 
 (def (rgba rgb)
@@ -19,79 +17,64 @@
 
 (def run-flags (bitwise-ior g/BOLD g/ITALIC g/STRIKETHROUGH g/UNDERLINE))
 
-(def (cell-runs)
-  "Spans and runs for each row, built from each-row-cell with paint-row-cells' rules."
+(def (faint fg bg)
+  "fg halfway to bg."
+  (reduce (fn (out shift)
+            (let ((channel (fn (color) (bitwise-and (bitwise-arithmetic-shift color (- shift)) 255))))
+              (bitwise-ior out (bitwise-arithmetic-shift (quotient (+ (channel fg) (channel bg)) 2) shift))))
+          255
+          '(24 16 8)))
+
+(def (expected-row cells)
+  "Spans and runs for a row of g/grid, whose cells are read one at a time."
+  (let ((spans [])
+        (runs []))
+    (for ((c :in cells) (x :range 0 (length cells)))
+      (let ((has? (fn (flag) (> (bitwise-and (c :flags) flag) 0)))
+            (own-fg (or (rgba (c :fg)) fg0))
+            (own-bg (rgba (c :bg)))
+            (bg (if (has? g/INVERSE)
+                    own-fg
+                    own-bg))
+            (plain-fg (if (has? g/INVERSE)
+                          (or own-bg bg0)
+                          own-fg))
+            (fg (if (has? g/FAINT)
+                    (faint plain-fg (or bg bg0))
+                    plain-fg))
+            (style (bitwise-and (c :flags) run-flags))
+            (shown (if (or (null? (c :codepoints)) (has? g/INVISIBLE))
+                       " "
+                       (g/codepoints->string (c :codepoints))))
+            (span (last spans))
+            (run (last runs)))
+        (when bg
+          (if (and span (= (span 2) bg) (= (span 1) x))
+              (put! span 1 (+ x 1))
+              (push! spans [x (+ x 1) bg])))
+        (if (and run (= (run 2) fg) (= (run 3) style))
+            (put! run 1 (str (run 1) "\x1f;" shown))
+            (push! runs [x shown fg style]))))
+    [spans runs]))
+
+(def (actual-rows)
   (let ((rows []))
     (g/each-row t
                 (fn (_y _dirty?)
                   (let ((spans [])
                         (runs []))
-                    (g/each-row-cell t
-                                     (fn (x text cell-fg cell-bg flags)
-                                       (let ((inverse? (> (bitwise-and flags g/INVERSE) 0))
-                                             (style (bitwise-and flags run-flags)))
-                                         (let ((fg (if inverse?
-                                                       (or cell-bg bg0)
-                                                       (or cell-fg fg0)))
-                                               (bg (if inverse?
-                                                       (or cell-fg fg0)
-                                                       cell-bg))
-                                               (span (and (not (empty? spans)) (get spans (- (length spans) 1))))
-                                               (run (and (not (empty? runs)) (get runs (- (length runs) 1))))
-                                               (shown (if (> (bitwise-and flags g/INVISIBLE) 0)
-                                                          " "
-                                                          text)))
-                                           (when (> (bitwise-and flags g/FAINT) 0) (set! fg (terminal/faint fg (or bg bg0))))
-                                           (when bg
-                                             (if (and span (equal? (get span 2) bg) (= (get span 1) x))
-                                                 (put! span 1 (+ x 1))
-                                                 (push! spans [x (+ x 1) bg])))
-                                           (if (and run (equal? (get run 2) fg) (= (get run 3) style))
-                                               (put! run 1 (str (get run 1) "\x1f;" shown))
-                                               (push! runs [x shown fg style]))))))
-                    (push! rows
-                           (list (map array-to-list (array-to-list spans)) (map array-to-list (array-to-list runs)))))))
-    (array-to-list rows)))
-
-(def (native-runs)
-  "Spans and runs from manse-native's row walker, or nil when it was built without libghostty-vt."
-  (let ((rows [])
-        (native? #t))
-    (g/each-row t
-                (fn (_y _dirty?)
-                  (let ((spans [])
-                        (runs []))
-                    (unless (g/each-row-run t
-                                            fg0
-                                            bg0
-                                            (fn (start end bg) (push! spans (list start end bg)))
-                                            (fn (x text fg flags) (push! runs (list x text fg flags))))
-                      (set! native? #f))
-                    (push! rows (list (array-to-list spans) (array-to-list runs))))))
-    (and native? (array-to-list rows))))
+                    (g/each-row-run t
+                                    fg0
+                                    bg0
+                                    (fn (start end bg) (push! spans [start end bg]))
+                                    (fn (x text fg flags) (push! runs [x text fg flags])))
+                    (push! rows [spans runs]))))
+    rows))
 
 (def (compare! label text)
   (g/write! t text)
   (g/update! t)
-  (let ((expected (g/grid t))
-        (actual [])
-        (reference []))
-    (g/each-row t
-                (fn (y _dirty?)
-                  (g/each-row-cell t
-                                   (fn (x text fg bg flags)
-                                     (let ((c (get (get expected y) x)))
-                                       (push! actual (list text (or fg nil) (or bg nil) (> (bitwise-and flags g/INVERSE) 0)))
-                                       (push! reference
-                                              (list (if (null? (c :codepoints))
-                                                        " "
-                                                        (g/codepoints->string (c :codepoints)))
-                                                    (rgba (c :fg))
-                                                    (rgba (c :bg))
-                                                    (c :inverse))))))))
-    (check label (array-to-list reference) (array-to-list actual))
-    (let ((native (native-runs)))
-      (when native (check (str label ": native runs match the cells") (cell-runs) native)))))
+  (check label (map expected-row (g/grid t)) (actual-rows)))
 
 (compare! "plain, palette, RGB, inverse and wide text"
           "plain λ é 🙂\x1b;[31;44m colour \x1b;[7m inverse \x1b;[0m\r\n\x1b;[38;2;1;2;3;48;2;4;5;6mRGB\x1b;[0m")
@@ -102,12 +85,11 @@
 (compare! "alternate screen and status bar"
           "\x1b;[?1049h\x1b;[0m\x1b;[2J\x1b;[Hfile.txt\r\n\x1b;[32m  1 \x1b;[0mhello\x1b;[6;1H\x1b;[7m-- INSERT --\x1b;[K\x1b;[0m")
 (compare! "return from alternate screen" "\x1b;[?1049l")
-(compare! "long grapheme grows UTF8 buffer" (str "\x1b;[0m\x1b;[He" (apply str (map (fn (_) "́") (range 100)))))
-(check "UTF8 buffer grew" #t (> (ffi/field-ref (t :utf8-buffer) g/GBuffer '(cap)) 64))
+(compare! "a long grapheme" (str "\x1b;[0m\x1b;[He" (apply str (map (fn (_) "́") (range 100)))))
 (compare! "a row longer than the run buffer"
           (str "\x1b;[0m\x1b;[H"
                (apply str (map (fn (_) (str "e" (apply str (map (fn (_) "́") (range 60))))) (range 40)))))
-(when (native-runs) (check "run buffer grew" #t (> (t :run-text-capacity) 4096)))
+(check "run buffer grew" #t (> (t :run-text-capacity) 4096))
 
 (def (clear!)
   (g/each-row t (fn (_y _dirty?) (g/clear-row-dirty! t)))

@@ -18,8 +18,7 @@
                  ((private %unlockpt) "unlockpt" (int) int #t)
                  ((private %ptsname) "ptsname" (int) utf8 #t)
                  ((private %open) "open" (utf8 int) int #t)
-                 ((private %close) "close" (int) int #t)
-                 ((private %kill) "kill" (int int) int #t))
+                 ((private %close) "close" (int) int #t))
 
 (ffi/defbindings native
                  %load-native!
@@ -29,7 +28,6 @@
                  ((private %write) "manse_pty_write" (int pointer size-t) long #t)
                  ((private %spawn) "manse_pty_spawn" (utf8 pointer pointer utf8) int #t)
                  ((private %resize) "manse_pty_resize" (int int int int int) int #t)
-                 ((private %raw) "manse_pty_raw" (int int) int #t)
                  ((private %signals) "manse_pty_signals" (int) int #t)
                  ((private %reader-start) "manse_reader_start" (int) pointer #t)
                  ((private %reader-stop) "manse_reader_stop" (pointer) void #t)
@@ -54,14 +52,6 @@
   "Set the terminal size the far end sees; the kernel sends a child SIGWINCH."
   (check! "resize" (%resize (pty :fd) cols rows 0 0))
   (put! pty :cols cols :rows rows))
-
-(def (raw! pty on?)
-  "Switch between raw mode and the kernel's cooked mode, the default."
-  (check! "raw"
-          (%raw (pty :fd)
-                (if on?
-                    1
-                    0))))
 
 (def (signals? pty)
   "Whether Ctrl+C is the kernel's interrupt key, as in cooked mode."
@@ -158,6 +148,7 @@ output-data is its address until consume!."
         (when (= n 0) (error "pty: write made no progress"))
         (loop (+ done n))))))
 
+;; lint: allow(test-only-definition) tests type into programs with it
 (def (write! pty text)
   (write-bytes! pty (string->utf8 text)))
 

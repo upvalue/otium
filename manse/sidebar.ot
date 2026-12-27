@@ -74,16 +74,16 @@
                                               theme/MUTED)}
                                   (fit (item :name) (- ROW_WIDTH CARET 16)))))))
 
-(def- (app-row entry workspace-id focused? dispatch)
-  (let ((app-id (entry :id))
-        (exited? (eq? (get (apps/info (entry :app)) :status) :exited)))
+(def- (app-row column workspace-id focused? dispatch)
+  (let ((id (column :id))
+        (exited? (eq? (get (apps/info (column :app)) :status) :exited)))
     (ui/row {}
             (ui/column {:width CARET})
-            (row-button (str "app-" app-id)
-                        (fn () (dispatch (list :app-select workspace-id app-id)))
+            (row-button (str "app-" id)
+                        (fn () (dispatch (list :app-select workspace-id id)))
                         (- ROW_WIDTH CARET)
                         (when focused? theme/SELECTED)
-                        (ui/icon {:name (apps/icon (entry :app))
+                        (ui/icon {:name (apps/icon (column :app))
                                   :size 14
                                   :color (cond
                                            (exited? theme/RED)
@@ -94,9 +94,9 @@
                                    :color (if focused?
                                               theme/TEXT
                                               theme/MUTED)}
-                                  (fit (apps/label entry) (- ROW_WIDTH CARET 38)))))))
+                                  (fit (apps/label column) (- ROW_WIDTH CARET 38)))))))
 
-(def (view state registry dispatch)
+(def (view state dispatch)
   (ui/row {:key :sidebar-edge :width width :background theme/BORDER}
           (ui/column {:key :sidebar
                       :width (- width 1)
@@ -117,15 +117,12 @@
                                          (ui/column {:key (str "group-" id) :gap 1}
                                                     (workspace-row item selected? dispatch)
                                                     (when (item :expanded?)
-                                                      (map (fn (app-id)
-                                                             (let ((entry (find (fn (e) (equal? (e :id) app-id))
-                                                                                (registry :entries))))
-                                                               (when entry
-                                                                 (app-row entry
-                                                                          id
-                                                                          (and selected?
-                                                                               (equal? app-id
-                                                                                       (strip/focused (item :strip))))
-                                                                          dispatch))))
-                                                           (strip/ids (item :strip)))))))
+                                                      (map (fn (column)
+                                                             (app-row column
+                                                                      id
+                                                                      (and selected?
+                                                                           (equal? (column :id)
+                                                                                   (strip/focused (item :strip))))
+                                                                      dispatch))
+                                                           ((item :strip) :columns))))))
                                      (state :items))))))

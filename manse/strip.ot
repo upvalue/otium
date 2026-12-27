@@ -1,5 +1,6 @@
 ;; The order, widths and focus of the workspace's columns, and jump hints.
-;; Columns are app IDs from the registry. No UI dependencies.
+;; A column is a table with an :id and a :width, an index into widths;
+;; manse.workspaces adds the app in it. No UI dependencies.
 (ns manse.strip)
 
 (def widths
@@ -32,15 +33,12 @@
 (def (focused-index s)
   (and (s :focused) (index-of s (s :focused))))
 
-(def (width-info s id)
-  (let ((i (index-of s id)))
-    (get widths
-         (if i
-             ((get (s :columns) i) :width)
-             1))))
+(def (column s id)
+  "The column with this ID, or nil."
+  (find (fn (column) (equal? (column :id) id)) (s :columns)))
 
-(def (width-index s id)
-  ((get (s :columns) (index-of s id)) :width))
+(def- (width-info s id)
+  (widths ((column s id) :width)))
 
 (def (width-of s id)
   ((width-info s id) :fraction))
@@ -48,7 +46,7 @@
 (def (width-label s id)
   ((width-info s id) :label))
 
-(def (add! s id)
+(def (add! s column)
   "Open a column to the right of the focused one and focus it."
   (let ((i (focused-index s)))
     (put! s
@@ -56,14 +54,13 @@
                               (if i
                                   (+ i 1)
                                   (length (s :columns)))
-                              {:id id :width DEFAULT_WIDTH}))
-    (put! s :focused id)
-    id))
+                              column)
+          :focused (column :id))))
 
-(def (append! s id width)
-  "Open a column at the end, focusing it only if nothing has focus. width is an index into widths."
-  (put! s :columns (concat (s :columns) [{:id id :width width}]))
-  (unless (s :focused) (put! s :focused id)))
+(def (append! s column)
+  "Open a column at the end, focusing it only if nothing has focus."
+  (put! s :columns (concat (s :columns) [column]))
+  (unless (s :focused) (put! s :focused (column :id))))
 
 (def (place-after! s id other)
   "Move column id to the right of column other, and focus it."
@@ -85,13 +82,6 @@
                            nil
                            ((get (s :columns) (clamp i 0 (- (length (s :columns)) 1))) :id))))
       (when (s :hinting) (hints-cancel! s)))))
-
-(def (sync! s present)
-  "Match the columns to the app IDs in present: drop missing ones, append new ones."
-  (for-each (fn (id) (unless (member id present) (remove! s id))) (ids s))
-  (for-each (fn (id) (unless (index-of s id) (put! s :columns (concat (s :columns) [{:id id :width DEFAULT_WIDTH}]))))
-            present)
-  (unless (or (s :focused) (empty? (s :columns))) (put! s :focused ((get (s :columns) 0) :id))))
 
 (def (focus! s id)
   (when (index-of s id) (put! s :focused id)))

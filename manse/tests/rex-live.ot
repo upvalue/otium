@@ -4,7 +4,7 @@
 (require manse.apps.terminal :as terminal)
 (require manse.ghostty :as g)
 (require manse.rex :as rex)
-(require manse.session :as sessions)
+(require manse.backend :as backend)
 (require otium.memory :as memory)
 (require otium.process :as process)
 (require otium.thread :as thread)
@@ -24,12 +24,12 @@
       (else (thread/sleep 0.01) (loop (+ tries 1))))))
 
 (def (screen-has? text)
-  (if (exists (fn (row) (string-contains? row text)) (g/text ((app :session) :term)))
+  (if (exists (fn (row) (string-contains? row text)) (g/text (app :term)))
       #t
       #f))
 
 (def (type! text)
-  (sessions/send! (app :session) (string->utf8 text)))
+  (backend/write! (app :backend) (string->utf8 text)))
 
 (def (call method arguments)
   "Make a request and wait for its result."
@@ -66,7 +66,7 @@
        (wait-for (fn () (equal? (array-to-list (map :title (rex/hidden-terminals))) '("work / a title")))))
 
 (def (open!)
-  (set! app (terminal/open! 1 (rex/open! session block))))
+  (set! app (terminal/open! (rex/open! session block))))
 
 (open!)
 (check "no longer listed once open" 0 (length (rex/hidden-terminals)))
@@ -77,10 +77,10 @@
 (check "typing keeps its order"
        #t
        (wait-for (fn () (screen-has? "got:0-1-2-3-4-5-6-7-8-9-10-11-12-13-14-15-16-17-18-19-end"))))
-(sessions/resize! (app :session) 71 19)
+(backend/resize! (app :backend) 71 19)
 (check "the terminal follows the size it asked for"
        #t
-       (wait-for (fn () (and (equal? 71 ((app :session) :cols)) (equal? 19 ((app :session) :rows))))))
+       (wait-for (fn () (and (equal? 71 ((app :term) :cols)) (equal? 19 ((app :term) :rows))))))
 (type! "size\n")
 (check "and so does the program" #t (wait-for (fn () (screen-has? "19 71"))))
 
@@ -113,10 +113,10 @@
            #t
            #f))
 
-(def backend (rex/open! session started))
+(def reopened (rex/open! session started))
 
-(set! app (terminal/open! 2 backend))
-(check "and opens" #t (wait-for (fn () (backend :restored?))))
+(set! app (terminal/open! reopened))
+(check "and opens" #t (wait-for (fn () (reopened :restored?))))
 (rex/end! session started)
 (check "ending it takes it out of its session at once" 0 (length ((rex/session session) :terminals)))
 (apps/close! app)

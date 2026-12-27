@@ -1,33 +1,53 @@
 (require manse.workspaces :as groups)
+(require manse.apps :as apps)
 (require manse.strip :as strip)
-(require otium.test :refer (check report))
+(require otium.test :refer (check report fails?))
 
-(def original (strip/strip))
+(defclass Probe
+  :is apps/App
+  (closed? :init #f))
 
-(strip/add! original 10)
-(strip/add! original 20)
+(defmethod (apps/close! (app Probe))
+  (set! (app :closed?) #t))
+
+(def state (groups/new))
+
+(def original ((groups/active state) :strip))
+
+(def (open!)
+  (let ((column (groups/new-column! state "Probe" (make Probe))))
+    (strip/add! ((groups/active state) :strip) column)
+    (column :id)))
+
+(def first-id (open!))
+
+(def second-id (open!))
+
+(def app ((groups/column state second-id) :app))
+
+(check "non-app rejected" #t (fails? (fn () (groups/new-column! state "Invalid" {}))))
 (strip/width-step! original 1)
-
-(def state (groups/new original))
-
-(check "migration adopts the live strip" #t (eq? original ((groups/active state) :strip)))
 
 (def second-group (groups/create! state))
 
 (check "new workspace is empty" [] (strip/ids ((groups/active state) :strip)))
-(groups/move! state 20 second-group)
-(check "source membership" [10] (strip/ids original))
-(check "source focus repaired" 10 (strip/focused original))
-(check "destination membership" [20] (strip/ids ((groups/active state) :strip)))
-(check "width preserved" "2/3" (strip/width-label ((groups/active state) :strip) 20))
-(groups/move! state 20 second-group)
-(check "same workspace move is harmless" [20] (strip/ids ((groups/active state) :strip)))
+(groups/move! state second-id second-group)
+(check "source membership" [first-id] (strip/ids original))
+(check "source focus repaired" first-id (strip/focused original))
+(check "destination membership" [second-id] (strip/ids ((groups/active state) :strip)))
+(check "width preserved" "2/3" (strip/width-label ((groups/active state) :strip) second-id))
+(groups/move! state second-id second-group)
+(check "same workspace move is harmless" [second-id] (strip/ids ((groups/active state) :strip)))
 (check "nonempty workspace cannot be deleted" nil (groups/delete! state second-group))
 (groups/rename! state second-group "Project")
 (check "rename keeps identity" "Project" ((groups/lookup state second-group) :name))
 (groups/select! state 1)
-(check "selection preserved" 10 (strip/focused ((groups/active state) :strip)))
-(groups/remove! state 20)
+(check "selection preserved" first-id (strip/focused ((groups/active state) :strip)))
+(check "every column is listed" (list first-id second-id) (map :id (array-to-list (groups/columns state))))
+(check "a moved column keeps its app" app ((groups/column state second-id) :app))
+(check "closing a column returns its app" app (groups/close-column! state second-id))
+(check "and closes it" #t (app :closed?))
+(check "closing it again does nothing" nil (groups/close-column! state second-id))
 (check "background removal stays on active workspace" 1 (state :active))
 (check "empty workspace deleted" #t (groups/delete! state second-group))
 
@@ -35,11 +55,9 @@
 
 (check "the active workspace can be deleted" #t (groups/delete! state third-group))
 (check "which goes to the first" 1 (state :active))
-(groups/remove! state 10)
+(groups/close-column! state first-id)
+(check "IDs are not reused" 3 (open!))
+(groups/close-column! state 3)
 (check "last workspace retained" nil (groups/delete! state 1))
-(check "no stale owner"
-       #f
-       (if (groups/owner state 20)
-           #t
-           #f))
+(check "no stale owner" nil (groups/owner state second-id))
 (report "workspace groups")

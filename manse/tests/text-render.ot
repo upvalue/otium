@@ -19,7 +19,7 @@
 
 (def w (ui/open {:title "text" :width width-px :height height-px :headless #t :scale scale}))
 
-(def s {:id 1 :term (g/new 40 12) :exit #t})
+(def s (make TerminalApp :backend (backend/for-pty {}) :term (g/new 40 12) :exit #t))
 
 (def term (s :term))
 
@@ -27,7 +27,7 @@
   {:width width-px :height height-px})
 
 (def (view)
-  (ui/new Terminal {:key :terminal :session s}))
+  (ui/new Terminal {:key :terminal :app s}))
 
 (ui/set-view! w view)
 
@@ -62,7 +62,7 @@
 (def (frame! text)
   (g/write! term (str "\x1b;[0m\x1b;[2J\x1b;[H" text))
   (g/update! term)
-  (put! s :version (+ 1 (get s :version 0)))
+  (changed! s)
   (ui/reconcile! (w :tree) (view))
   (gpu/invalidate-paint! (w :tree))
   (gpu/layout! (w :tree) (w :width) (w :height) (w :scale))

@@ -5,9 +5,10 @@
 (require otium.ui.gpu :as gpu)
 (require otium.ui.native :as native)
 (require manse.workspace :as workspace)
-(require manse.apps :as apps)
+(require manse.backend :as backend)
 (require manse.apps.terminal :as terminal)
 (require manse.strip :as strip)
+(require manse.workspaces :as groups)
 (require manse.theme :as theme)
 
 (def window nil)
@@ -28,10 +29,9 @@
 
 (unwind-protect
   (begin
-    (put! workspace/workspace :apps (apps/registry) :strip (strip/strip))
-    (workspace/add-app! "Terminal" (terminal/open-shell! ((workspace/workspace :apps) :next-id) "/bin/sh"))
-    (workspace/add-app! "Terminal" (terminal/open-shell! ((workspace/workspace :apps) :next-id) "/bin/sh"))
-    (strip/focus-move! (workspace/workspace :strip) -2)
+    (workspace/add-app! "Terminal" (terminal/open! (backend/spawn "/bin/sh" '("sh"))))
+    (workspace/add-app! "Terminal" (terminal/open! (backend/spawn "/bin/sh" '("sh"))))
+    (strip/focus-move! (workspace/active-strip) -2)
     (set! window
           (ui/open {:title "Allocation benchmark"
                     :width 900
@@ -53,5 +53,4 @@
                                (native/gpu-frame (window :renderer) ""))))
     (println :full-frame (average frame!)))
   (when window (ui/close! window))
-  (for-each (fn (entry) (apps/remove! (workspace/workspace :apps) (entry :id)))
-            (copy ((workspace/workspace :apps) :entries))))
+  (for-each (fn (column) (workspace/close-app! (column :id))) (groups/columns (workspace/workspace :groups))))

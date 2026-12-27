@@ -6,11 +6,14 @@
 // This walks the row here and hands back what manse.apps.terminal/paint-row draws:
 // runs of cells sharing a foreground colour and style, their graphemes
 // separated by 0x1F so each can be placed in its own column, and spans of
-// cells sharing a background. The colour rules match paint-row-cells'.
+// cells sharing a background.
 //
-// Built without libghostty-vt, manse_row_runs returns -1 and Manse walks the
-// cells from Otium instead.
+// libghostty-vt is found when Manse starts, and its headers are often not
+// installed with it, so this looks its functions up and declares what it uses
+// of them. manse.ghostty declares the same layouts and values, and
+// manse/tests/ghostty.ot compares those with the library's own description.
 
+#include <dlfcn.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -30,67 +33,97 @@ static uint32_t faint(uint32_t fg, uint32_t bg) {
   return out;
 }
 
-#ifdef MANSE_GHOSTTY
-#include <ghostty/vt.h>
+enum { SUCCESS = 0, OUT_OF_SPACE = -3 };
 
-static uint32_t rgba(GhosttyColorRgb c) {
+enum { ROW_CELLS = 3 };
+
+enum {
+  CELL_STYLE = 2,
+  CELL_BG_COLOR = 5,
+  CELL_FG_COLOR = 6,
+  CELL_HAS_STYLING = 8,
+  CELL_GRAPHEMES_UTF8 = 9
+};
+
+typedef struct {
+  uint8_t r, g, b;
+} rgb;
+
+typedef struct {
+  int32_t tag;
+  uint64_t value;
+} style_color;
+
+typedef struct {
+  size_t size;
+  style_color fg, bg, underline_color;
+  bool bold, italic, faint, blink, inverse, invisible, strikethrough, overline;
+  int32_t underline;
+} cell_style;
+
+typedef struct {
+  uint8_t* ptr;
+  size_t cap, len;
+} byte_buffer;
+
+static int (*row_get)(void* rows, int key, void* out);
+static bool (*cells_next)(void* cells);
+static int (*cells_get)(void* cells, int key, void* out);
+
+// Look the functions up in the library at path. Returns whether it has them.
+int manse_cells_open(const char* path) {
+  void* library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  if (!library) return 0;
+  *(void**)&row_get = dlsym(library, "ghostty_render_state_row_get");
+  *(void**)&cells_next = dlsym(library, "ghostty_render_state_row_cells_next");
+  *(void**)&cells_get = dlsym(library, "ghostty_render_state_row_cells_get");
+  return row_get && cells_next && cells_get;
+}
+
+static uint32_t rgba(rgb c) {
   return ((uint32_t)c.r << 24) | ((uint32_t)c.g << 16) | ((uint32_t)c.b << 8) | 255;
 }
 
 // Colours always carry alpha 255, so 0 means "none".
-static uint32_t cell_color(GhosttyRenderStateRowCells cells, GhosttyRenderStateRowCellsData key) {
-  GhosttyColorRgb c;
-  return ghostty_render_state_row_cells_get(cells, key, &c) == GHOSTTY_SUCCESS ? rgba(c) : 0;
+static uint32_t cell_color(void* cells, int key) {
+  rgb c;
+  return cells_get(cells, key, &c) == SUCCESS ? rgba(c) : 0;
 }
 
-static uint32_t style_flags(const GhosttyStyle* s) {
+static uint32_t style_flags(const cell_style* s) {
   return (s->bold ? BOLD : 0) | (s->italic ? ITALIC : 0) | (s->faint ? FAINT : 0) |
          (s->inverse ? INVERSE : 0) | (s->invisible ? INVISIBLE : 0) |
          (s->strikethrough ? STRIKE : 0) | (s->underline ? UNDERLINE : 0);
 }
-#endif
 
 // Fill text with the row's UTF-8, runs with (column, first codepoint,
 // codepoint count, RGBA, style flags) and spans with (first column, end
 // column, RGBA), and counts with the number of runs, spans and text bytes.
-// Returns 0, -1 without libghostty-vt, -2 when a buffer is too small and -3
-// when libghostty-vt fails.
+// Returns 0, -2 when a buffer is too small and -3 when libghostty-vt fails.
 int manse_row_runs(void* rows, void* row_cells, uint32_t default_fg, uint32_t default_bg,
                    uint8_t* text, int32_t text_cap, uint32_t* runs, int32_t run_cap,
                    uint32_t* spans, int32_t span_cap, int32_t* counts) {
-#ifndef MANSE_GHOSTTY
-  (void)rows, (void)row_cells, (void)default_fg, (void)default_bg, (void)text, (void)text_cap;
-  (void)runs, (void)run_cap, (void)spans, (void)span_cap, (void)counts;
-  (void)faint;
-  return -1;
-#else
-  GhosttyRenderStateRowCells cells = row_cells;
-  GhosttyResult r = ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells);
-  if (r != GHOSTTY_SUCCESS) return -3;
+  void* cells = row_cells;
+  if (row_get(rows, ROW_CELLS, &cells) != SUCCESS) return -3;
   int32_t len = 0, codepoints = 0, run_count = 0, span_count = 0;
   uint32_t run_fg = 0, run_flags = 0, span_bg = 0;
-  for (uint32_t x = 0; ghostty_render_state_row_cells_next(cells); x++) {
+  for (uint32_t x = 0; cells_next(cells); x++) {
     bool styled = false;
-    ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_HAS_STYLING,
-                                       &styled);
+    cells_get(cells, CELL_HAS_STYLING, &styled);
     // Leave a byte before the grapheme for the separator it may need.
     if (len + 1 >= text_cap) return -2;
-    GhosttyBuffer buffer = {.ptr = text + len + 1, .cap = (size_t)(text_cap - len - 1)};
-    r = ghostty_render_state_row_cells_get(
-        cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &buffer);
-    if (r == GHOSTTY_OUT_OF_SPACE) return -2;
-    if (r != GHOSTTY_SUCCESS) return -3;
+    byte_buffer buffer = {.ptr = text + len + 1, .cap = (size_t)(text_cap - len - 1)};
+    int r = cells_get(cells, CELL_GRAPHEMES_UTF8, &buffer);
+    if (r == OUT_OF_SPACE) return -2;
+    if (r != SUCCESS) return -3;
     size_t n = buffer.len;
-    uint32_t cell_fg = styled ? cell_color(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR) : 0;
+    uint32_t cell_fg = styled ? cell_color(cells, CELL_FG_COLOR) : 0;
     // Erased cells can carry a background in the content tag without a style.
-    uint32_t cell_bg =
-        styled || n == 0 ? cell_color(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR) : 0;
+    uint32_t cell_bg = styled || n == 0 ? cell_color(cells, CELL_BG_COLOR) : 0;
     uint32_t flags = 0;
     if (styled) {
-      GhosttyStyle style = GHOSTTY_INIT_SIZED(GhosttyStyle);
-      if (ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE,
-                                             &style) == GHOSTTY_SUCCESS)
-        flags = style_flags(&style);
+      cell_style style = {.size = sizeof style};
+      if (cells_get(cells, CELL_STYLE, &style) == SUCCESS) flags = style_flags(&style);
     }
     bool inverse = flags & INVERSE;
     uint32_t fg = inverse ? (cell_bg ? cell_bg : default_bg) : (cell_fg ? cell_fg : default_fg);
@@ -136,5 +169,4 @@ int manse_row_runs(void* rows, void* row_cells, uint32_t default_fg, uint32_t de
   counts[1] = span_count;
   counts[2] = len;
   return 0;
-#endif
 }

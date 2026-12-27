@@ -1,5 +1,5 @@
 (ns manse.apps.terminal)
-(require otium.time :as time)
+(require otium.ffi :as ffi)
 (require otium.ui :as ui)
 (require otium.gfx :as gfx)
 (require otium.ui.native :as native)
@@ -7,7 +7,6 @@
 (require manse.apps :as apps)
 (require manse.backend :as backend)
 (require manse.ghostty :as g)
-(require manse.session :as sessions)
 (require manse.settings :as settings)
 (require manse.fonts :as fonts)
 (require manse.keyboard :as keyboard)
@@ -15,51 +14,103 @@
 
 (defclass TerminalApp
   :is apps/App
-  session)
+  ;; What runs the program, a manse.backend/Backend, and the manse.ghostty
+  ;; terminal showing its output. The app owns both.
+  backend
+  term
+  (title :init "")
+  ;; How the program ended, or nil.
+  (exit :init nil)
+  ;; Whether all of its output has arrived.
+  (eof? :init #f)
+  (closed? :init #f)
+  ;; Goes up with each change to what is on screen. Paint caches key on it.
+  (version :init 0)
+  ;; The size last asked of a backend that sizes the terminal itself.
+  (requested :init nil)
+  ;; Part of a row left over from wheel motion.
+  (wheel-rows :init 0)
+  ;; A cell's size in logical and device pixels, for the fonts and scale in metrics-key.
+  (cell-w :init nil)
+  (cell-h :init nil)
+  (cell-w-px :init nil)
+  (cell-h-px :init nil)
+  (metrics-key :init nil)
+  (faces :init nil)
+  ;; Recordings of each row, for the settings in row-key.
+  (row-caches :init [])
+  (row-key :init nil))
 
-(def (open! id backend)
+(def (open! backend)
   "A terminal for backend, a manse.backend/Backend."
-  (make TerminalApp :session (sessions/open! id backend)))
-
-(def (open-shell! id shell)
-  (open! id (sessions/pty-backend shell (list shell))))
+  (let ((term (try
+                (g/new 80 24)
+                (catch problem
+                  (backend/close! backend)
+                  (error problem))))
+        (app (make TerminalApp :backend backend :term term)))
+    (put! term
+          :on-reply (fn (data len)
+                      (unless (or (app :closed?) (app :exit)) (backend/write! backend (ffi/read-bytes data len)))))
+    app))
 
 (defmethod (apps/info (app TerminalApp))
-  (let ((session (app :session))
+  (let ((term (app :term))
         (info {:kind :terminal
-               :title (get session :title "")
+               :title (app :title)
                :status (cond
-                         ((session :closed?) :closed)
-                         ((session :exit) :exited)
+                         ((app :closed?) :closed)
+                         ((app :exit) :exited)
                          (else :running))
-               :cols (get session :cols 80)
-               :rows (get session :rows 24)
-               :exit (if (session :exit)
-                         (copy (session :exit))
+               :cols (term :cols)
+               :rows (term :rows)
+               :exit (if (app :exit)
+                         (copy (app :exit))
                          #f)
-               :eof? (get session :eof? #f)}))
-    (for ((k v :in (backend/info (session :backend))))
+               :eof? (app :eof?)}))
+    (for ((k v :in (backend/info (app :backend))))
       (put! info k v))
     info))
 
 (defmethod (apps/icon (_app TerminalApp))
   :terminal-window)
 
+(def parse-budget
+  "Seconds a step may spend parsing before the frame paints."
+  0.008)
+
+;; Pass the program's output to the terminal, up to parse-budget, including
+;; output left after it exits.
 (defmethod (apps/step! (app TerminalApp))
-  (let ((session (app :session)))
-    (when (sessions/pump! session)
-      ;; Paint caches key on this, so idle terminals replay.
-      (put! session :version (+ 1 (get session :version 0)))
-      #t)))
+  (unless (app :closed?)
+    (let ((term (app :term))
+          (output? (if (app :eof?)
+                       #f
+                       (backend/pump! (app :backend) term parse-budget)))
+          (status (if (app :exit)
+                      nil
+                      (backend/status (app :backend)))))
+      (when (eq? output? :eof) (set! (app :eof?) #t))
+      (when output?
+        (g/update! term)
+        (set! (app :title) (g/title term)))
+      (when status (set! (app :exit) status))
+      (when (or output? status)
+        (changed! app)
+        #t))))
 
 (defmethod (apps/finished? (app TerminalApp))
-  (let ((exit ((app :session) :exit))) (and exit (equal? (get exit :exit) 0))))
+  (let ((exit (app :exit))) (and exit (equal? (get exit :exit) 0))))
 
 (defmethod (apps/close! (app TerminalApp))
-  (sessions/close! (app :session)))
+  (unless (app :closed?)
+    (set! (app :closed?) #t)
+    (unwind-protect
+      (backend/close! (app :backend))
+      (g/free! (app :term)))))
 
 (defmethod (apps/view (app TerminalApp))
-  (ui/new Terminal {:session (app :session) :tab-navigation #f}))
+  (ui/new Terminal {:app app :tab-navigation #f}))
 
 (def (font-size)
   (settings/options :font-size))
@@ -126,77 +177,77 @@ advance, and its line height times :line-height."
   "The theme colours a terminal starts from. Paint caches key on it."
   (list theme/TEXT theme/BACKGROUND))
 
-(def (apply-theme! session)
+(def (apply-theme! app)
   "Give the terminal the theme's default colours when they have changed."
-  (let ((term (session :term)))
+  (let ((term (app :term)))
     (unless (equal? (theme-key) (term :theme))
       (g/set-colors! term (rgb theme/TEXT) (rgb theme/BACKGROUND))
       (g/update! term)
       (put! term :theme (theme-key)))))
 
-(def (changed! session)
-  ;; Paint caches key on this.
-  (put! session :version (+ 1 (get session :version 0))))
+(def (changed! app)
+  (set! (app :version) (+ 1 (app :version))))
 
-(def (follow! session)
+(def (follow! app)
   "Return a viewport scrolled into history to the live output."
-  (let ((term (session :term)))
+  (let ((term (app :term)))
     (when (g/scrolled? term)
       (g/scroll-to-bottom! term)
       (g/update! term)
-      (changed! session))))
+      (changed! app))))
 
-(def (key! session event)
-  (let ((bytes (keyboard/encode (session :term) event)))
+(def (key! app event)
+  (let ((bytes (keyboard/encode (app :term) event)))
     (when bytes
       (unless (= (bytevector-length bytes) 0)
-        (follow! session)
-        (sessions/send! session bytes))
+        (follow! app)
+        (backend/write! (app :backend) bytes))
       :handled)))
 
 ;; Logical pixels per unit of wheel motion, as ui/Scroll uses.
 (def wheel-step 36)
 
-(def (wheel! session event)
+(def (wheel! app event)
   "Scroll by vertical wheel motion. Mostly horizontal motion is left to the strip."
   (let ((dx (get event :dx 0))
         (dy (get event :dy 0))
-        (term (session :term)))
-    (when (and (> (abs dy) (abs dx)) (session :cell-h))
+        (term (app :term)))
+    (when (and (> (abs dy) (abs dx)) (app :cell-h))
       ;; Trackpads send fractions of a row, so the remainder carries over.
-      (let ((rows (+ (get session :wheel-rows 0) (/ (* (- wheel-step) dy) (session :cell-h))))
+      (let ((rows (+ (app :wheel-rows) (/ (* (- wheel-step) dy) (app :cell-h))))
             (steps (exact (truncate rows)))
-            (live? (not (session :exit))))
-        (put! session :wheel-rows (- rows steps))
+            (live? (not (app :exit))))
+        (set! (app :wheel-rows) (- rows steps))
         (cond
           ((= steps 0))
           ((and live? (g/mouse-tracking? term))
            (dotimes (_ (abs steps))
-             (wheel-report! session event (< steps 0))))
+             (wheel-report! app event (< steps 0))))
           ;; Programs on the alternate screen have no scrollback; like Ghostty,
           ;; send them arrow keys.
           ((and live? (g/alternate-screen? term))
            (dotimes (_ (abs steps))
-             (key! session
+             (key! app
                    {:key (if (< steps 0)
                              "Up"
                              "Down")})))
-          (else (g/scroll! term steps) (g/update! term) (changed! session))))
+          (else (g/scroll! term steps) (g/update! term) (changed! app))))
       :handled)))
 
-(def (wheel-report! session event up?)
-  (let ((cw (session :cell-w))
-        (ch (session :cell-h))
-        (col (clamp (floor (/ (- (get event :local-x 0) (padding)) cw)) 0 (- (session :cols) 1)))
-        (row (clamp (floor (/ (- (get event :local-y 0) (padding)) ch)) 0 (- (session :rows) 1)))
-        (bytes (g/encode-wheel (session :term) (exact col) (exact row) up? (round cw) (round ch))))
-    (unless (= (bytevector-length bytes) 0) (sessions/send! session bytes))))
+(def (wheel-report! app event up?)
+  (let ((term (app :term))
+        (cw (app :cell-w))
+        (ch (app :cell-h))
+        (col (clamp (floor (/ (- (get event :local-x 0) (padding)) cw)) 0 (- (term :cols) 1)))
+        (row (clamp (floor (/ (- (get event :local-y 0) (padding)) ch)) 0 (- (term :rows) 1)))
+        (bytes (g/encode-wheel term (exact col) (exact row) up? (round cw) (round ch))))
+    (unless (= (bytevector-length bytes) 0) (backend/write! (app :backend) bytes))))
 
 ;; The widget
 
 (defclass Terminal
   :is ui/Widget
-  session
+  app
   (cache :init (gfx/cache) :state #t)
   (settled :init nil :state #t))
 
@@ -214,23 +265,22 @@ advance, and its line height times :line-height."
 
 (defmethod (ui/handle-event (w Terminal) event)
   (let ((kind (get event :kind))
-        (session (w :session)))
+        (app (w :app)))
     (cond
-      ((eq? kind :pointer-down) (unless (or (session :closed?) (session :exit)) (sessions/claim! session)) :handled)
-      ((session :closed?) :handled)
+      ((eq? kind :pointer-down) (unless (or (app :closed?) (app :exit)) (backend/claim! (app :backend))) :handled)
+      ((app :closed?) :handled)
       ;; An exited terminal's history can still be read.
-      ((eq? kind :wheel) (wheel! session event))
-      ((session :exit) :handled)
-      ((eq? kind :text-input) (follow! session) (sessions/send! session (string->utf8 (get event :text))) :handled)
-      ((eq? kind :key-down) (key! session event))
+      ((eq? kind :wheel) (wheel! app event))
+      ((app :exit) :handled)
+      ((eq? kind :text-input) (follow! app) (backend/write! (app :backend) (string->utf8 (get event :text))) :handled)
+      ((eq? kind :key-down) (key! app event))
       (else nil))))
 
-;; Output bumps the session version. Focus, size and resizing are compared by
+;; Output bumps the app version. Focus, size and resizing are compared by
 ;; the UI itself; paint's own side effects, fitting the PTY and noting the
 ;; settled size, depend only on those.
 (defmethod (ui/paint-key (w Terminal))
-  (let ((session (w :session)))
-    (list (get session :version 0) (session :exit) (session :closed?) (font-key) (theme-key) (padding))))
+  (let ((app (w :app))) (list (app :version) (app :exit) (app :closed?) (font-key) (theme-key) (padding))))
 
 ;; The outer cache replays idle terminals; row caches reuse unchanged text
 ;; after output or focus changes. While an enclosing column
@@ -240,56 +290,54 @@ advance, and its line height times :line-height."
   (paint-cached w g bounds))
 
 (def (paint-cached w g bounds)
-  (let ((session (w :session))
+  (let ((app (w :app))
         (settled (w :settled))
         (resizing? (and (g :resizing?) settled)))
     (unless resizing? (set! (w :settled) (list (bounds :width) (bounds :height))))
     (let ((area (if resizing?
                     (ui/bounds (bounds :x) (bounds :y) (car settled) (cadr settled))
                     bounds)))
-      (when resizing? (gfx/rect g bounds (rgba ((g/colors (session :term)) :background) 255)))
+      (when resizing? (gfx/rect g bounds (rgba ((g/colors (app :term)) :background) 255)))
       (gfx/cached g
                   (w :cache)
                   area
-                  (list (get session :version 0)
+                  (list (app :version)
                         (g :focused?)
-                        (session :exit)
+                        (app :exit)
                         (font-key)
                         (theme-key)
                         (padding)
                         paint-terminal
                         paint-row
-                        g/each-row-cell)
-                  (fn (g) (paint-terminal session g area (not resizing?)))))))
+                        g/each-row-run)
+                  (fn (g) (paint-terminal app g area (not resizing?)))))))
 
-(def (fit! session bounds)
+(def (fit! app bounds)
   "Resize the terminal and PTY to the cells that fit in bounds."
-  (let ((cols (max 1 (floor (/ (- (bounds :width) (* 2 (padding))) (session :cell-w)))))
-        (rows (max 1 (floor (/ (- (bounds :height) (* 2 (padding))) (session :cell-h))))))
-    (if (session :sized-by-output?)
+  (let ((cols (max 1 (floor (/ (- (bounds :width) (* 2 (padding))) (app :cell-w)))))
+        (rows (max 1 (floor (/ (- (bounds :height) (* 2 (padding))) (app :cell-h))))))
+    (if (backend/sizes-terminal? (app :backend))
         ;; The terminal changes when the new size arrives with its output.
-        (unless (or (session :exit) (equal? (session :requested) (list cols rows)))
-          (sessions/resize! session cols rows)
-          (put! session :requested (list cols rows)))
-        (unless (and (= cols (get session :cols 0)) (= rows (get session :rows 0)))
-          (g/resize! (session :term) cols rows (round (session :cell-w)) (round (session :cell-h)))
-          (unless (session :exit) (sessions/resize! session cols rows))
-          (g/update! (session :term))
-          (put! session :cols cols :rows rows)))))
+        (unless (or (app :exit) (equal? (app :requested) (list cols rows)))
+          (backend/resize! (app :backend) cols rows)
+          (set! (app :requested) (list cols rows)))
+        (let ((term (app :term)))
+          (unless (and (= cols (term :cols)) (= rows (term :rows)))
+            ;; First, so that if it fails the next frame tries again.
+            (unless (app :exit) (backend/resize! (app :backend) cols rows))
+            (g/resize! term cols rows (round (app :cell-w)) (round (app :cell-h)))
+            (g/update! term))))))
 
-;; Flags that change how a run of cells is drawn, so they end it.
-(def- run-flags (bitwise-ior g/BOLD g/ITALIC g/STRIKETHROUGH g/UNDERLINE))
-
-(def (cells! session g x y text color flags)
+(def (cells! app g x y text color flags)
   "Draw a run of cells, separated by 0x1F, in the face for flags."
   (gfx/cells g
              x
              y
              text
-             (face-for (session :faces) flags)
+             (face-for (app :faces) flags)
              (font-size)
-             (session :cell-w-px)
-             (session :cell-h-px)
+             (app :cell-w-px)
+             (app :cell-h-px)
              color
              (bitwise-ior (if (> (bitwise-and flags g/UNDERLINE) 0)
                               1
@@ -298,142 +346,71 @@ advance, and its line height times :line-height."
                               2
                               0))))
 
-(def (faint fg bg)
-  "fg halfway to bg, for faint text."
-  (bitwise-ior (bitwise-arithmetic-shift (quotient (+ (bitwise-and (bitwise-arithmetic-shift fg -24) 255)
-                                                      (bitwise-and (bitwise-arithmetic-shift bg -24) 255))
-                                                   2)
-                                         24)
-               (bitwise-arithmetic-shift (quotient (+ (bitwise-and (bitwise-arithmetic-shift fg -16) 255)
-                                                      (bitwise-and (bitwise-arithmetic-shift bg -16) 255))
-                                                   2)
-                                         16)
-               (bitwise-arithmetic-shift (quotient (+ (bitwise-and (bitwise-arithmetic-shift fg -8) 255)
-                                                      (bitwise-and (bitwise-arithmetic-shift bg -8) 255))
-                                                   2)
-                                         8)
-               255))
-
-(def (paint-terminal session g bounds fit?)
-  (let ((start (time/seconds))
-        (term (session :term)))
-    (apply-theme! session)
-    (put! session :faces (faces (g :renderer)))
+(def (paint-terminal app g bounds fit?)
+  (let ((term (app :term)))
+    (apply-theme! app)
+    (set! (app :faces) (faces (g :renderer)))
     (let ((metrics-key (list (font-key) (native/gpu-scale (g :renderer)))))
-      (unless (equal? metrics-key (session :metrics-key))
-        (put! session :cell-w nil)
-        (put! session :metrics-key metrics-key)))
+      (unless (equal? metrics-key (app :metrics-key))
+        (set! (app :cell-w) nil)
+        (set! (app :metrics-key) metrics-key)))
     ;; Cells are whole device pixels; layout works in their logical size.
-    (unless (session :cell-w)
+    (unless (app :cell-w)
       (let ((scale (native/gpu-scale (g :renderer)))
             (m (cell-metrics (g :renderer) (native/gpu-scale (g :renderer)))))
-        (put! session :cell-w-px (car m) :cell-h-px (cadr m) :cell-w (/ (car m) scale) :cell-h (/ (cadr m) scale))))
-    (when fit? (fit! session bounds))
-    (let ((cw (session :cell-w))
-          (ch (session :cell-h))
+        (set! (app :cell-w-px) (car m))
+        (set! (app :cell-h-px) (cadr m))
+        (set! (app :cell-w) (/ (car m) scale))
+        (set! (app :cell-h) (/ (cadr m) scale))))
+    (when fit? (fit! app bounds))
+    (let ((cw (app :cell-w))
+          (ch (app :cell-h))
           (x0 (+ (bounds :x) (padding)))
           (y0 (+ (bounds :y) (padding)))
           (colors (g/colors term))
-          (row-key (list (session :metrics-key)
+          (row-key (list (app :metrics-key)
                          cw
                          ch
-                         (session :cols)
-                         (session :rows)
+                         (term :cols)
+                         (term :rows)
                          (colors :foreground)
                          (colors :background)
                          (padding)
                          (g :renderer)
                          paint-row
-                         g/each-row-cell))
+                         g/each-row-run))
           (full? (= (g/dirty term) 2)))
-      (unless (equal? row-key (session :row-key)) (put! session :row-caches [] :row-key row-key))
+      (unless (equal? row-key (app :row-key))
+        (set! (app :row-caches) [])
+        (set! (app :row-key) row-key))
       (gfx/rect g bounds (rgba (colors :background) 255))
       (g/each-row term
                   (fn (y dirty?)
-                    (let ((caches (session :row-caches)))
+                    (let ((caches (app :row-caches)))
                       (when (= y (length caches)) (push! caches (gfx/cache)))
                       (let ((cache (get caches y))
-                            (area (ui/bounds x0 (+ y0 (* y ch)) (* (session :cols) cw) ch)))
+                            (area (ui/bounds x0 (+ y0 (* y ch)) (* (term :cols) cw) ch)))
                         (when (or full? dirty?) (put! cache :key nil))
                         ;; Keep glyph overhang and rectangle antialiasing at row edges.
-                        (gfx/cached g cache bounds row-key (fn (g) (paint-row session g area colors)))
+                        (gfx/cached g cache bounds row-key (fn (g) (paint-row app g area colors)))
                         (when dirty? (g/clear-row-dirty! term))))))
       (g/clear-dirty! term)
       (let ((cur (g/cursor term)))
-        (when (and cur (g :focused?) (not (session :exit)))
+        (when (and cur (g :focused?) (not (app :exit)))
           (gfx/rect g
                     (ui/bounds (+ x0 (* (car cur) cw)) (+ y0 (* (cadr cur) ch)) cw ch)
-                    (rgba (colors :foreground) 128)))))
-    (record-time! session (- (time/seconds) start))))
+                    (rgba (colors :foreground) 128)))))))
 
-(def (paint-row session g area colors)
+(def (paint-row app g area colors)
   ;; Backgrounds first, then text, from one native walk of the row.
-  (let ((cw (session :cell-w))
-        (ch (session :cell-h))
+  (let ((cw (app :cell-w))
+        (ch (app :cell-h))
         (x0 (area :x))
         (py (area :y)))
-    (unless (g/each-row-run (session :term)
-                            (rgba (colors :foreground) 255)
-                            (rgba (colors :background) 255)
-                            (fn (start end bg)
-                              (let ((left (round (+ x0 (* start cw)))))
-                                (gfx/fill g left py (- (round (+ x0 (* end cw))) left) ch bg)))
-                            (fn (x text fg flags) (cells! session g (+ x0 (* x cw)) py text fg flags)))
-      (paint-row-cells session g area colors))))
-
-;; Without manse-native's row walker, walk the cells from Otium.
-(def (paint-row-cells session g area colors)
-  (let ((cw (session :cell-w))
-        (ch (session :cell-h))
-        (x0 (area :x))
-        (py (area :y))
-        (default-fg (rgba (colors :foreground) 255))
-        (default-bg (rgba (colors :background) 255))
-        (run (buffer))
-        (run-col 0)
-        (run-color nil)
-        (run-style 0))
-    (def (flush!)
-      (when run-color (cells! session g (+ x0 (* run-col cw)) py (buffer->string run) run-color run-style))
-      (set! run (buffer)))
-    (g/each-row-cell (session :term)
-                     (fn (x text cell-fg cell-bg flags)
-                       (let ((inverse? (> (bitwise-and flags g/INVERSE) 0))
-                             (style (bitwise-and flags run-flags)))
-                         (let ((fg (if inverse?
-                                       (or cell-bg default-bg)
-                                       (or cell-fg default-fg)))
-                               (bg (if inverse?
-                                       (or cell-fg default-fg)
-                                       cell-bg)))
-                           (when (> (bitwise-and flags g/FAINT) 0) (set! fg (faint fg (or bg default-bg))))
-                           (when bg
-                             (let ((left (round (+ x0 (* x cw)))))
-                               (gfx/fill g left py (- (round (+ x0 (* (+ x 1) cw))) left) ch bg)))
-                           (if (and run-color (= fg run-color) (= style run-style))
-                               (buffer-push! run "\x1f;")
-                               (begin
-                                 (flush!)
-                                 (set! run-col x)
-                                 (set! run-color fg)
-                                 (set! run-style style)))
-                           (buffer-push! run
-                                         (if (> (bitwise-and flags g/INVISIBLE) 0)
-                                             " "
-                                             text))))))
-    (flush!)))
-
-(def (record-time! session elapsed)
-  (put! session :paint-seconds (+ elapsed (get session :paint-seconds 0)))
-  (put! session :frames (+ 1 (get session :frames 0)))
-  (when (= 0 (modulo (session :frames) 120))
-    (process/write-error (str "manse "
-                              (session :id)
-                              ": "
-                              (session :cols)
-                              "x"
-                              (session :rows)
-                              " paint "
-                              (/ (round (* (/ (session :paint-seconds) 120) 100000)) 100.0)
-                              " ms/frame\n"))
-    (put! session :paint-seconds 0)))
+    (g/each-row-run (app :term)
+                    (rgba (colors :foreground) 255)
+                    (rgba (colors :background) 255)
+                    (fn (start end bg)
+                      (let ((left (round (+ x0 (* start cw)))))
+                        (gfx/fill g left py (- (round (+ x0 (* end cw))) left) ch bg)))
+                    (fn (x text fg flags) (cells! app g (+ x0 (* x cw)) py text fg flags)))))

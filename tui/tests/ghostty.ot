@@ -38,13 +38,14 @@
    "a🙂b"])
 
 (def (seen)
-  (let ((rows []))
-    (g/each-row term
-                (fn (_y _dirty?)
-                  (let ((out []))
-                    (g/each-row-cell term (fn (_x cell _fg _bg flags) (push! out (str cell flags))))
-                    (push! rows out))))
-    rows))
+  "The text of each cell, by row."
+  (map (fn (row)
+         (map (fn (c)
+                (if (null? (c :codepoints))
+                    " "
+                    (g/codepoints->string (c :codepoints))))
+              row))
+       (g/grid term)))
 
 ;; Each sample alone: does what follows it land where we think it does?
 (for-each (fn (sample)
@@ -76,9 +77,6 @@
       (push! rows (map (fn (cell) (str (or cell " "))) ((grid :cells) y))))
     rows))
 
-(def (shown)
-  (map (fn (row) (map (fn (cell) (substring cell 0 (- (string-length cell) 1))) row)) (seen)))
-
 (g/write! term "\e[2J")
 
 (dotimes (frame 300)
@@ -93,7 +91,7 @@
   (let ((expected (wanted)))
     (g/write! term (screen/changes grid))
     (g/update! term)
-    (let ((actual (shown)))
+    (let ((actual (seen)))
       (dotimes (y ROWS)
         (dotimes (x COLS)
           (unless (equal? ((expected y) x) ((actual y) x))

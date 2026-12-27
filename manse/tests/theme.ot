@@ -9,16 +9,16 @@
 (require manse.apps.terminal :as terminal)
 (require manse.ghostty :as g)
 
-(def session {:term (g/new 4 2)})
+(def app (make terminal/TerminalApp :backend nil :term (g/new 4 2)))
 
-(terminal/apply-theme! session)
+(terminal/apply-theme! app)
 (set! theme/BACKGROUND 0x010203ff)
 (set! theme/TEXT 0xfdfeffff)
-(terminal/apply-theme! session)
+(terminal/apply-theme! app)
 (check "terminal colors follow the theme"
        '((253 254 255) (1 2 3))
-       (let ((colors (g/colors (session :term)))) (list (colors :foreground) (colors :background))))
-(g/free! (session :term))
+       (let ((colors (g/colors (app :term)))) (list (colors :foreground) (colors :background))))
+(g/free! (app :term))
 
 ;; Columns and the lines between them fill the window exactly.
 (check "two halves and a line" 1032.0 (+ (* 2 (workspace/column-width 0.5 1032)) workspace/divider))

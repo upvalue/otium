@@ -2,7 +2,7 @@
 ;; they allocate nothing.
 (require manse.workspace :as workspace)
 (require manse.apps.terminal :as terminal)
-(require manse.session :as sessions)
+(require manse.backend :as backend)
 (require otium.memory :as memory)
 (require otium.thread :as thread)
 (require otium.ui :as ui)
@@ -10,12 +10,12 @@
 
 (def PASSES 1000)
 
-(def (cat id)
-  (terminal/open! id (sessions/pty-backend "/bin/cat" '("cat"))))
+(def (cat)
+  (terminal/open! (backend/spawn "/bin/cat" '("cat"))))
 
-(def first-id (workspace/add-app! "One" (cat 1)))
+(def first-id (workspace/add-app! "One" (cat)))
 
-(def second-id (workspace/add-app! "Two" (cat 2)))
+(def second-id (workspace/add-app! "Two" (cat)))
 
 (def tree (ui/root))
 

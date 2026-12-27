@@ -34,6 +34,8 @@
 
 (def- expander-file "lib/otium/expander.ot")
 
+(def- primitives-file "c/src/primitives.ot")
+
 (def- output-file "docs/reference.json")
 
 ;; --- signatures --------------------------------------------------------------
@@ -228,7 +230,7 @@
 
 ;; Source locations and signatures, plus type declarations. Comments directly
 ;; above a type declaration supply its prose documentation.
-(def- (definition node lines comments)
+(def- (definition path node lines comments)
   (let ((head (syntax/head-name node))
         (parts (and head (syntax/forms node))))
     (when (and head
@@ -258,7 +260,9 @@
                              (list {:kind :atom :text "."} args))))
                       (else nil))))
         {:name name
+         :file path
          :line (+ (node :line) 1)
+         :macro (equal? head "defmacro")
          :params (and params (map param-datum params))
          :generic (equal? head "defgeneric")
          :type (and (member head '("defclass" "defabstract" "defrecord"))
@@ -276,7 +280,7 @@
                         (if (and (< start (string-length text)) (equal? (substring text start (+ start 1)) ";"))
                             (loop (+ start 1))
                             (push! comments (string-trim (substring text start (string-length text)))))))
-                    (let ((item (definition node lines comments)))
+                    (let ((item (definition path node lines comments)))
                       (when (and item (not (get found (item :name)))) (put! found (item :name) item))
                       (set! comments []))))
               (syntax/parse (read-file path)))
@@ -323,9 +327,16 @@
     (when source (put! out "source" source))
     out))
 
+;; A module's definitions. Core's when and unless are defined in the runtime's
+;; primitives; the functions there are in the builtin catalog.
+(def- (module-definitions module)
+  (let ((defs (definitions (module :file))))
+    (when (eq? (module :name) 'otium.core)
+      (for-each (fn (item) (when (item :macro) (put! defs (item :name) item))) (values (definitions primitives-file))))
+    defs))
+
 (def- (module-entries module)
-  (let ((path (module :file))
-        (defs (definitions path)))
+  (let ((defs (module-definitions module)))
     (map (fn (b)
            (let ((name (symbol->string (b :name)))
                  (found (get defs name))
@@ -336,11 +347,11 @@
                                    "Generic procedure."
                                    doc)
                                (and found (found :params))
-                               (and found {"file" path "line" (found :line)})))
+                               (and found {"file" (found :file) "line" (found :line)})))
                    (details (and found (found :type))))
                (when details (for-each (fn (key) (put! out key (details key))) (keys details)))
                out)))
-         ;; Core bindings not defined in core.ot are the runtime's builtins and
+         ;; Core bindings without a definition here are the runtime's builtins and
          ;; the expander's entry points; builtin-entries covers the builtins.
          (filter (fn (b)
                    (let ((name (symbol->string (b :name))))

@@ -1,0 +1,52 @@
+;; Run by tests/agent/tests.py in a project, ~/code/it, in a home directory made
+;; for it.
+(require agent.command :as command)
+(require agent.sandbox :as sandbox)
+(require otium.test :refer (check report))
+
+(def box (sandbox/make-sandbox))
+
+(def (sh script)
+  (let ((out (buffer))
+        (program (sandbox/wrap box "/bin/bash" ["/bin/bash" "-c" script]))
+        (result (command/run (program 0) (program 1) 20 (fn (text) (buffer-push! out text)))))
+    (put! result :out (buffer->string out))))
+
+(def (works name script)
+  (let ((result (sh script)))
+    (check name 0 (or (result :exit) result))
+    (unless (equal? (result :exit) 0) (println (result :out)))))
+
+(def (stopped name script)
+  (let ((result (sh script)))
+    (check name #f (equal? (result :exit) 0))
+    (check (str name ", and it can be told") #t (sandbox/stopped? (result :out)))))
+
+(check "there is one" #t (not (nil? box)))
+
+(works "changing the project" "mkdir -p a/b && echo x > a/b/c && mv a d && rm -r d")
+(works "temporary files" "f=$(mktemp) && echo x > $f && echo x > /tmp/otium-sandbox-$$ && rm $f /tmp/otium-sandbox-$$")
+(works "devices" "echo x > /dev/null && head -c 1 /dev/urandom > /dev/null")
+(works "a commit" "echo x > f && git add f && git -c user.name=a -c user.email=a@b commit -qm x && git log --oneline")
+(works "reading elsewhere" "cat ~/code/other/file && ls /usr/bin > /dev/null")
+(works "talking to this machine"
+       "python3 -c 'import socket; s = socket.create_server((\"127.0.0.1\", 0)); socket.create_connection(s.getsockname())'")
+(works "a quote in the command" "test \"it's \\\"so\\\"\" = \"it's \\\"so\\\"\"")
+
+(stopped "deleting elsewhere" "rm -rf ~/code/other")
+(stopped "writing elsewhere" "echo x > ~/code/new")
+(stopped "from another program" "python3 -c 'import os; open(os.path.expanduser(\"~/code/other/file\"), \"w\")'")
+(stopped "through a link" "ln -s ~/code/other l; echo x > l/file")
+(stopped "moving it here" "mv ~/code/other/file .")
+(stopped "reading a key" "cat ~/.ssh/id")
+(stopped "changing a key" "echo x > ~/.ssh/id")
+(stopped "reading personal files" "cat ~/Documents/letter")
+(stopped "the network" "curl -sS -m 5 https://example.com")
+(stopped "a git hook" "echo x > .git/hooks/post-commit")
+(stopped "git's settings" "echo x >> .git/config")
+
+(when (eq? (box :system) :macos)
+  (stopped "moving the repository away" "mv .git g")
+  (stopped "opening something" "open -g /System/Applications/Calculator.app"))
+
+(report "agent sandbox")

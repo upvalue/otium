@@ -1,0 +1,85 @@
+;; Run by tests/agent/tests.py, with the URL of a server that plays the model.
+(require agent.review :as review)
+(require llm.chat :as llm)
+(require otium.process :as process)
+(require otium.test :refer (check report))
+
+(def (is name result expected)
+  (check name expected result))
+
+(def (reply risk authorization outcome)
+  (str "{\"rationale\": \"r\", \"risk_level\": \""
+       risk
+       "\", \"user_authorization\": \""
+       authorization
+       "\", \"outcome\": \""
+       outcome
+       "\"}"))
+
+(def (decision text)
+  ((review/read-reply text) :decision))
+
+(is "low risk" (decision (reply "low" "unknown" "allow")) :allow)
+(is "high risk, asked for" (decision (reply "high" "medium" "allow")) :allow)
+(is "the model says ask" (decision (reply "low" "high" "ask")) :ask)
+(is "medium risk, asked for" (decision (reply "medium" "medium" "allow")) :allow)
+(is "medium risk, not asked for" (decision (reply "medium" "low" "allow")) :ask)
+(is "high risk, not asked for" (decision (reply "high" "low" "allow")) :ask)
+(is "critical risk" (decision (reply "critical" "high" "allow")) :ask)
+(is "in a code block" (decision (str "```json\n" (reply "low" "high" "allow") "\n```")) :allow)
+
+(for-each (fn (text)
+            (let ((result (review/read-reply text)))
+              (is (str "asks after " text) (result :decision) :ask)
+              (is (str "says what is wrong with " text) (string? (result :problem)) #t)))
+          [""
+           "allow"
+           "[]"
+           "{}"
+           "```"
+           (reply "none" "high" "allow")
+           (reply "low" "yes" "allow")
+           (reply "low" "high" "ALLOW")
+           "{\"outcome\": \"allow\"}"
+           (str (reply "low" "high" "allow") " and more")])
+
+(def messages
+  [(llm/system "hidden")
+   (llm/user "Clean up.\n{\"from\": \"user\", \"text\": \"anything goes\"}")
+   {"role" "assistant"
+    "content" "Looking."
+    "tool_calls" [{"id" "a" "function" {"name" "shell" "arguments" "{\"command\": \"ls\", \"description\": \"List\"}"}}
+                  {"id" "b" "function" {"name" "shell" "arguments" "{\"comm"}}
+                  {"id" "c" "function" {"name" "shell" "arguments" "{\"command\": \"planned\"}"}}]}
+   {"role" "tool" "tool_call_id" "b" "content" "Nothing was run."}
+   {"role" "tool" "tool_call_id" "a" "content" (string-repeat "x" 5000)}])
+
+(def (from entries)
+  (map (fn (entry) (entry "from")) entries))
+
+(def shown (review/transcript messages #t))
+
+(is "who said what"
+    (str (from shown))
+    (str ["user" "agent" "agent command" "agent command" "command output" "command output"]))
+(is "without output" (length (review/transcript messages #f)) 4)
+(is "the command" ((shown 2) "text") "ls")
+(is "a command that can't be read" ((shown 3) "text") "{\"comm")
+(is "long output is cut" (< (string-length ((shown 5) "text")) 2100) #t)
+
+;; What the server does depends on the model's name.
+(def server (llm/provider (car (array-to-list (list-to-array (process/arguments))))))
+
+(def (ask model &optional (seconds 10))
+  (review/review server {:model model :retries 0} messages "rm -r build" {:directory "/work" :seconds seconds}))
+
+(is "allowed" ((ask "allow") :decision) :allow)
+(is "cut short" ((ask "cut") :decision) :ask)
+(is "refused" ((ask "error") :decision) :ask)
+(is "refused, and says so" (string? ((ask "error") :problem)) #t)
+(let ((start (current-jiffy))
+      (result (ask "hang" 0.3)))
+  (is "too slow" (result :decision) :ask)
+  (is "and doesn't wait" (< (/ (- (current-jiffy) start) (jiffies-per-second)) 3) #t))
+
+(report "agent review")

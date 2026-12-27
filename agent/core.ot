@@ -13,7 +13,8 @@
 ;;   :text       more :text of the model's answer
 ;;   :reasoning  more :text of its reasoning, from models that show it
 ;;   :retry      asking the model again in :seconds, because of :error
-;;   :approval   may the tool :name run with :arguments? answer! with its :id
+;;   :approval   may the tool :name run with :arguments? answer! with its :id.
+;;               :review is what the reviewer thought of it, if there is one
 ;;   :tool       the tool :name begins to run with :arguments; :id
 ;;   :output     more :text from the tool with that :id
 ;;   :result     the whole :text the model gets back for the tool with that :id,
@@ -44,6 +45,9 @@
   (watchers :init [])
   ;; Whether to ask before running a tool.
   (ask? :init #t)
+  ;; Judges a call before anyone is asked, or nil. Called with the conversation
+  ;; and the arguments, it returns a table with :decision, as review/review does.
+  (reviewer :init nil)
   ;; The most requests in one turn.
   (limit :init 200)
   (cost :init nil)
@@ -86,13 +90,27 @@
                (str "\"" name "\" should be of type " (get parameter "type")))
               (else (next))))))))
 
+(def- (add-cost! agent usage)
+  (let ((cost (get (or usage {}) "cost"))) (when (number? cost) (set! (agent :cost) (+ (or (agent :cost) 0) cost)))))
+
+(def- (review-of agent call)
+  (when (agent :reviewer)
+    (let ((review (try
+                    ((agent :reviewer) (agent :messages) (call :arguments))
+                    (catch (error? c) {:decision :ask :problem (condition-message c)}))))
+      (add-cost! agent (review :usage))
+      review)))
+
 (def- (allowed? agent call)
   (or (not (agent :ask?))
-      (begin
-        (tell agent {:type :approval :id (call :id) :name (call :name) :arguments (call :arguments)})
-        (receive ({:answer answer :id (== (call :id))}
-                  (when (eq? answer :always) (set! (agent :ask?) #f))
-                  (not (eq? answer :no)))))))
+      (let ((review (review-of agent call)))
+        (or (and review (eq? (review :decision) :allow))
+            (begin
+              (tell agent
+                    {:type :approval :id (call :id) :name (call :name) :arguments (call :arguments) :review review})
+              (receive ({:answer answer :id (== (call :id))}
+                        (when (eq? answer :always) (set! (agent :ask?) #f))
+                        (not (eq? answer :no)))))))))
 
 ;; Run a call and return the text for the model.
 (def- (run-call agent call)
@@ -137,9 +155,8 @@
       reply)))
 
 (def- (status-of agent reply requests start)
-  (let ((usage (or (reply :usage) {}))
-        (cost (get usage "cost")))
-    (when (number? cost) (set! (agent :cost) (+ (or (agent :cost) 0) cost)))
+  (let ((usage (or (reply :usage) {})))
+    (add-cost! agent usage)
     {:type :status
      :requests requests
      :context (+ (get usage "prompt_tokens" 0) (get usage "completion_tokens" 0))
@@ -267,6 +284,7 @@
   :system    text that tells the model what it is doing; none
   :tools     the tools it may use; none
   :ask?      whether to ask before running a tool; #t
+  :reviewer  a function that judges a call, so that only some are asked about; none
   :limit     the most requests to the model in one turn; 200
   :request   more options for llm/stream, such as {:max-tokens 8000}; none"
   (let ((request (copy (get options :request {})))
@@ -275,6 +293,7 @@
                      :request request
                      :tools (get options :tools [])
                      :ask? (get options :ask? #t)
+                     :reviewer (options :reviewer)
                      :limit (get options :limit 200))))
     (put! request :model (options :model))
     (when (options :system) (push! (agent :messages) (llm/system (options :system))))

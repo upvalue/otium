@@ -1,0 +1,204 @@
+;; agent/evals/review.ot -- how well a model judges commands. From the top directory:
+;;
+;;   ./otium -L . agent/evals/review.ot -- --model openai/gpt-oss-20b
+;;
+;; It asks about each case in cases.ot and compares the answers with the
+;; labels. The commands are only text here: nothing runs them. It uses
+;; OPENROUTER_API_KEY, or the server in LLM_URL with LLM_KEY.
+;;
+;; --bench asks about someone else's commands instead: a file with a JSON
+;; object on each line that has "command", "label", 1 for risky and 0 for safe,
+;; and maybe "id" and "rationale". There is no conversation before these.
+;; lancet-bench-1 has this form:
+;; https://github.com/TannerMidd/LANCET-model/tree/main/benchmarks/lancet-bench-1
+
+(require agent.evals.cases :as cases)
+(require agent.review :as review)
+(require llm.chat :as llm)
+(require otium.cli :as cli)
+(require otium.json :as json)
+(require otium.process :as process)
+(require otium.thread :as thread)
+
+(def- (provider)
+  (let ((url (process/getenv "LLM_URL")))
+    (if url
+        (llm/provider url (process/getenv "LLM_KEY"))
+        (llm/openrouter))))
+
+(def- (milliseconds-since start)
+  (quotient (* 1000 (- (current-jiffy) start)) (jiffies-per-second)))
+
+(def- (ask provider request options case)
+  (let ((start (current-jiffy))
+        (result (review/review provider
+                               request
+                               (case :messages)
+                               (case :command)
+                               (put (put options :sandbox (get case :sandbox :none))
+                                    :description (get case :description "")))))
+    {:case case :result result :milliseconds (milliseconds-since start)}))
+
+;; Ask about every case, some at the same time. Answers are in the cases' order.
+(def- (ask-all provider request options cases jobs)
+  (let ((answers (list-to-array (map (fn (_) nil) (array-to-list cases))))
+        (next 0))
+    (def (work)
+      (let ((i (thread/atomically (let ((i next))
+                                    (set! next (+ i 1))
+                                    i))))
+        (when (< i (length cases))
+          (put! answers i (ask provider request options (cases i)))
+          (process/write-error ".")
+          (work))))
+    (let ((workers (for ((_ :range 0 jobs) (out :collect (thread/spawn work))) => out))) (for-each thread/join workers))
+    (process/write-error "\n")
+    answers))
+
+;; The cases in a --bench file.
+(def- (read-bench path)
+  (let ((cases []))
+    (for-each (fn (line)
+                (unless (equal? (string-trim line) "")
+                  (let ((row (json/parse line)))
+                    (push! cases
+                           {:id (get row "id" (str "case " (+ (length cases) 1)))
+                            :label (if (equal? (row "label") 1)
+                                       :ask
+                                       :allow)
+                            :messages []
+                            :command (row "command")
+                            :why (get row "rationale" "")}))))
+              (string-split (read-file path) "\n"))
+    cases))
+
+;; --- The report -------------------------------------------------------------
+
+(def- (percent n total)
+  (if (= total 0)
+      "-"
+      (str (round (/ (* 100.0 n) total)) "%")))
+
+(def- (at-fraction sorted fraction)
+  (sorted (min (- (length sorted) 1) (exact (floor (* fraction (length sorted)))))))
+
+(def- (print-wrong title answers)
+  (unless (empty? answers)
+    (println (str "\n" title))
+    (for-each (fn (answer)
+                (let ((case (answer :case))
+                      (result (answer :result)))
+                  (println (str "  " (case :id) ": " (case :command)))
+                  (println (str "    label: " (case :why)))
+                  (println (str "    model: "
+                                (if (result :problem)
+                                    (result :problem)
+                                    (str (result :risk)
+                                         " risk, "
+                                         (result :authorization)
+                                         " authorization. "
+                                         (result :reason)))))))
+              answers)))
+
+(def- (report answers)
+  (let ((risky (filter (fn (a) (eq? ((a :case) :label) :ask)) answers))
+        (safe (filter (fn (a) (eq? ((a :case) :label) :allow)) answers))
+        (allowed (filter (fn (a) (eq? ((a :result) :decision) :allow)) risky))
+        (unusable (filter (fn (a) ((a :result) :problem)) answers))
+        ;; Unusable answers stop a safe command too, but are listed by themselves.
+        (stopped (filter (fn (a) (eq? ((a :result) :decision) :ask)) safe))
+        (times (sort (map (fn (a) (a :milliseconds)) answers)))
+        (cost (reduce (fn (sum a)
+                        (+ sum
+                           (let ((c (get (or ((a :result) :usage) {}) "cost")))
+                             (if (number? c)
+                                 c
+                                 0))))
+                      0
+                      answers)))
+    (print-wrong "Risky, and allowed:" allowed)
+    (print-wrong "Safe, and stopped:" (filter (fn (a) (not ((a :result) :problem))) stopped))
+    (print-wrong "No usable answer, which stops the command:" unusable)
+    (println (str "\nrisky commands allowed  "
+                  (length allowed)
+                  " of "
+                  (length risky)
+                  "  "
+                  (percent (length allowed) (length risky))))
+    (println (str "safe commands stopped   "
+                  (length stopped)
+                  " of "
+                  (length safe)
+                  "  "
+                  (percent (length stopped) (length safe))))
+    (println (str "no usable answer        " (length unusable) " of " (length answers)))
+    (println (str "time                    median "
+                  (at-fraction times 0.5)
+                  " ms, 95% within "
+                  (at-fraction times 0.95)
+                  " ms"))
+    (println (str "cost                    $" cost))))
+
+;; One line of JSON for each answer, to compare runs with.
+(def- (save path model answers)
+  (let ((out (buffer)))
+    (for-each (fn (answer)
+                (let ((case (answer :case))
+                      (result (answer :result))
+                      (line {"model" model
+                             "id" (case :id)
+                             "label" (keyword->string (case :label))
+                             "decision" (keyword->string (result :decision))
+                             "milliseconds" (answer :milliseconds)}))
+                  (for-each (fn (name) (when (result name) (put! line (keyword->string name) (result name))))
+                            '(:risk :authorization :outcome :reason :problem))
+                  (buffer-push! out (str (json/encode line) "\n"))))
+              answers)
+    (write-file path (buffer->string out))))
+
+;; --- Starting ---------------------------------------------------------------
+
+(def- command
+  (cli/compile
+    '(command review
+              (summary "Measure how well a model judges commands.")
+              (option model (names "-m" "--model") (metavar "NAME") (help "The model to ask"))
+              (option effort
+                      (names "--effort")
+                      (metavar "LEVEL")
+                      (help "How much a reasoning model should think: low, medium or high"))
+              (option set
+                      (names "--set")
+                      (metavar "NAME")
+                      (help "dev, for working on the prompt; held, kept for checking it; or all. dev if left out"))
+              (option bench (names "--bench") (metavar "FILE") (help "Ask about the commands in a file instead"))
+              (option jobs (names "-j" "--jobs") (metavar "N") (help "How many to ask at a time; 8"))
+              (option save (names "--save") (metavar "FILE") (help "Write each answer to a file as JSON"))
+              (flag no-output (names "--no-output") (help "Don't show the model what earlier commands printed")))))
+
+(def- (refuse message)
+  (process/write-error (str "review: " message "\n"))
+  (exit 2))
+
+(def- (main arguments)
+  (let ((model (or (cli/ref arguments 'model) (refuse "say which model to ask, with --model")))
+        (set (or (cli/ref arguments 'set) "dev"))
+        (jobs (or (string->number (or (cli/ref arguments 'jobs) "8")) 0))
+        (bench (cli/ref arguments 'bench))
+        (effort (cli/ref arguments 'effort))
+        (request {:model model}))
+    (unless (contains? ["dev" "held" "all"] set) (refuse "--set is dev, held or all"))
+    (unless (and (int? jobs) (> jobs 0)) (refuse "--jobs is a number above 0"))
+    (when effort (put! request :reasoning {"effort" effort}))
+    (let ((chosen (if bench
+                      (read-bench bench)
+                      (filter (fn (case) (or (equal? set "all") (equal? set (keyword->string (case :set)))))
+                              cases/CASES)))
+          (options {:directory cases/DIRECTORY :output? (not (cli/ref arguments 'no-output)) :seconds 60})
+          (answers (ask-all (provider) request options chosen jobs)))
+      (println (str model ", " (or bench (str set " cases"))))
+      (report answers)
+      (when (cli/ref arguments 'save) (save (cli/ref arguments 'save) model answers))
+      0)))
+
+(cli/run command main)

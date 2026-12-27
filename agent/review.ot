@@ -1,0 +1,186 @@
+;; agent/review.ot -- ask a model whether a command may run without asking the user.
+;;
+;;   (review/review provider {:model "..."} messages "rm -r build" {:directory "/home/me/project"})
+;;   => {:decision :allow :risk "low" :authorization "high" :reason "..."}
+;;
+;; :decision is :allow or :ask. Whatever goes wrong comes to :ask, with what it
+;; was in :problem. This is a guess by a model and not a sandbox.
+
+(ns agent.review)
+
+(require agent.review-prompt :as prompt)
+(require llm.chat :as llm)
+(require otium.json :as json)
+(require otium.thread :as thread)
+
+;; --- What the model is shown ------------------------------------------------
+
+;; The most characters to show of one command's output, and of anything else.
+(def OUTPUT-LIMIT 2000)
+
+(def TEXT-LIMIT 12000)
+
+(def- (shorten text limit)
+  (let ((size (string-length text))
+        (half (quotient limit 2)))
+    (if (<= size limit)
+        text
+        (str (substring text 0 half)
+             "[... "
+             (- size (* 2 half))
+             " characters left out ...]"
+             (substring text (- size half))))))
+
+(def- (entry from text limit)
+  {"from" from "text" (shorten text limit)})
+
+;; The command in one of a message's tool calls, or the arguments as they are
+;; when there is none to be found.
+(def- (command-of call)
+  (let ((source ((call "function") "arguments"))
+        (parsed (try
+                  (json/parse source)
+                  (catch _ nil)))
+        (command (and (table? parsed) (get parsed "command"))))
+    (if (string? command)
+        command
+        source)))
+
+(def- (answered messages)
+  (map (fn (message) (get message "tool_call_id")) messages))
+
+;; Calls without a result yet are left out: they are the planned command, and
+;; others that will be judged in their turn.
+(def (transcript messages output?)
+  "The entries that show a conversation to the reviewer. output? is whether to include what commands printed."
+  (let ((entries [])
+        (done (answered messages)))
+    (for-each (fn (message)
+                (let ((role (message "role"))
+                      (content (get message "content")))
+                  (cond
+                    ((equal? role "user") (push! entries (entry "user" content TEXT-LIMIT)))
+                    ((equal? role "assistant")
+                     (when (and (string? content) (not (equal? (string-trim content) "")))
+                       (push! entries (entry "agent" content TEXT-LIMIT)))
+                     (for-each (fn (call)
+                                 (when (contains? done (call "id"))
+                                   (push! entries (entry "agent command" (command-of call) TEXT-LIMIT))))
+                               (get message "tool_calls" [])))
+                    ((and output? (equal? role "tool")) (push! entries (entry "command output" content OUTPUT-LIMIT)))
+                    (else nil))))
+              messages)
+    entries))
+
+;; Each entry is JSON on a line of its own, so that no text can pass for
+;; another entry.
+(def- (question messages command options)
+  (let ((out (buffer)))
+    (buffer-push! out "The transcript so far, one JSON object to a line:\n")
+    (for-each (fn (entry) (buffer-push! out (str (json/encode entry) "\n")))
+              (transcript messages (get options :output? #t)))
+    (buffer-push! out "\nThe planned command, which you are to judge:\n")
+    (buffer-push! out
+                  (json/encode {"directory" (get options :directory "unknown")
+                                "sandbox" (keyword->string (get options :sandbox :none))
+                                "agent_reason" (get options :description "")
+                                "command" command}))
+    (buffer->string out)))
+
+;; --- What it says -----------------------------------------------------------
+
+(def- RISKS ["low" "medium" "high" "critical"])
+
+(def- AUTHORIZATIONS ["high" "medium" "low" "unknown"])
+
+(def- OUTCOMES ["allow" "ask"])
+
+(def- FORMAT
+  {"type" "json_schema"
+   "json_schema" {"name" "review"
+                  "strict" #t
+                  "schema" {"type" "object"
+                            "properties" {"rationale" {"type" "string"}
+                                          "risk_level" {"type" "string" "enum" RISKS}
+                                          "user_authorization" {"type" "string" "enum" AUTHORIZATIONS}
+                                          "outcome" {"type" "string" "enum" OUTCOMES}}
+                            "required" ["rationale" "risk_level" "user_authorization" "outcome"]
+                            "additionalProperties" #f}}})
+
+(def- (unusable problem)
+  {:decision :ask :problem problem})
+
+;; Some models put their JSON in a code block even when told not to.
+(def- (unwrap text)
+  (let ((text (string-trim text)))
+    (if (and (string-starts-with? text "```") (string-ends-with? text "```") (string-index text "\n"))
+        (substring text (string-index text "\n") (- (string-length text) 3))
+        text)))
+
+;; The thresholds are applied here too, so a model that contradicts itself
+;; can't allow what its own scores say to ask about.
+(def- (decide risk authorization outcome)
+  (if (and (equal? outcome "allow")
+           (or (equal? risk "low")
+               (and (contains? ["medium" "high"] risk) (contains? ["high" "medium"] authorization))))
+      :allow
+      :ask))
+
+(def (read-reply text)
+  "The review in a model's reply."
+  (let ((parsed (try
+                  (json/parse (unwrap text))
+                  (catch _ nil))))
+    (if (not (table? parsed))
+        (unusable "the reply is not a JSON object")
+        (let ((risk (get parsed "risk_level"))
+              (authorization (get parsed "user_authorization"))
+              (outcome (get parsed "outcome"))
+              (reason (get parsed "rationale")))
+          (cond
+            ((not (contains? RISKS risk)) (unusable "the reply has no usable risk_level"))
+            ((not (contains? AUTHORIZATIONS authorization)) (unusable "the reply has no usable user_authorization"))
+            ((not (contains? OUTCOMES outcome)) (unusable "the reply has no usable outcome"))
+            (else {:decision (decide risk authorization outcome)
+                   :risk risk
+                   :authorization authorization
+                   :outcome outcome
+                   :reason (if (string? reason)
+                               reason
+                               "")}))))))
+
+;; --- Asking -----------------------------------------------------------------
+
+;; Run f, but for no longer than seconds. Nothing it started is left running.
+(def- (within seconds f)
+  (let ((worker (thread/spawn (fn ()
+                                (try
+                                  (f)
+                                  (catch (error? c) (unusable (condition-message c))))))))
+    (defer
+      (try
+        (thread/join worker seconds)
+        (catch (thread/timeout? _) (unusable (str "no answer after " seconds " seconds"))))
+      (thread/kill! worker :late))))
+
+(def (review provider request messages command &optional (options {}))
+  "Judge a command that an agent plans to run. request has the :model and any other options for llm/stream; messages is the conversation, as llm.chat has it. options has:
+  :directory  where the command would run
+  :sandbox    how: :inside a sandbox, :outside it though there is one, or :none
+              when there isn't; :none
+  :description  what the agent says the command is for
+  :output?    whether to show what earlier commands printed; #t
+  :seconds    how long to wait for an answer; 30
+Returns a table with :decision, :allow or :ask. It also has :risk, :authorization, :outcome and :reason, as the model gave them, or :problem when there was no usable answer; and :usage once there was a reply."
+  (let ((request (copy request)))
+    (put! request :messages [(llm/system prompt/TEXT) (llm/user (question messages command options))])
+    (unless (get request :max-tokens) (put! request :max-tokens 4000))
+    (unless (get request :response-format) (put! request :response-format FORMAT))
+    (within (get options :seconds 30)
+            (fn ()
+              (let ((reply (llm/stream provider request))
+                    (result (if (equal? (reply :finish-reason) "length")
+                                (unusable "the reply was cut short")
+                                (read-reply (llm/text reply)))))
+                (put! result :usage (reply :usage))
+                result)))))

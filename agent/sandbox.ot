@@ -1,0 +1,208 @@
+;; agent/sandbox.ot -- limits on what a command can do, kept by the system.
+;;
+;; In the sandbox a command can change files in the project and the temporary
+;; directories only. It can't use the network, except to talk to this machine,
+;; or read the places where credentials and personal files usually are. It can
+;; still damage the project itself, and read anything else.
+;;
+;; macOS has sandbox-exec, which Apple calls deprecated but which still works.
+;; Linux needs bubblewrap.
+
+(ns agent.sandbox)
+
+(require agent.command :as command)
+(require otium.process :as process)
+
+;; In the home directory. Nothing in the sandbox can read or change these.
+(def SECRETS
+  [".ssh"
+   ".gnupg"
+   ".aws"
+   ".azure"
+   ".kube"
+   ".docker"
+   ".config/gh"
+   ".config/gcloud"
+   ".netrc"
+   ".npmrc"
+   ".pypirc"
+   ".git-credentials"
+   ".password-store"
+   "Library/Keychains"
+   "Library/Cookies"
+   "Library/Application Support/Google/Chrome"
+   "Library/Application Support/Firefox"
+   "Library/Safari"
+   ".mozilla"
+   ".config/google-chrome"])
+
+;; Or these, unless the project is in one of them.
+(def PERSONAL
+  ["Desktop"
+   "Documents"
+   "Downloads"
+   "Movies"
+   "Music"
+   "Pictures"
+   "Library/Mail"
+   "Library/Messages"
+   "Library/Mobile Documents"])
+
+(defclass Sandbox
+  ;; :macos or :linux
+  system
+  home
+  ;; The directories that can be changed.
+  writable
+  ;; Where git keeps this project's repository, or nil.
+  git)
+
+;; --- macOS ------------------------------------------------------------------
+
+(def- (quoted text)
+  (str "\"" (string-replace (string-replace text "\\" "\\\\") "\"" "\\\"") "\""))
+
+(def- (rule action what kind paths)
+  (if (empty? paths)
+      ""
+      (str "("
+           action
+           " "
+           what
+           (apply str (map (fn (path) (str " (" kind " " (quoted path) ")")) (array-to-list paths)))
+           ")\n")))
+
+(def- (in-home box names)
+  (map (fn (name) (str (box :home) "/" name)) names))
+
+;; The last rule that fits is the one that counts.
+(def (profile box)
+  "What sandbox-exec is told."
+  (let ((git (box :git)))
+    (str "(version 1)\n(allow default)\n"
+         "(deny file-write*)\n"
+         (rule "allow" "file-write*" "subpath" (box :writable))
+         "(allow file-write* (regex #\"^/dev/(null|zero|tty|ptmx|fd/.*|ttys[0-9]+)$\"))\n"
+         ;; What git runs by itself, and the settings that can name more.
+         (if git
+             (str (rule "deny" "file-write*" "subpath" [(str git "/hooks")])
+                  (rule "deny" "file-write*" "literal" [(str git "/config")])
+                  (rule "deny" "file-write-unlink" "literal" [git]))
+             "")
+         (rule "deny" "file-read-data" "subpath" (in-home box PERSONAL))
+         (rule "allow" "file-read-data" "subpath" (box :writable))
+         (rule "deny" "file-read-data file-write*" "subpath" (in-home box SECRETS))
+         "(deny network*)\n"
+         "(allow network* (local ip \"localhost:*\"))\n"
+         "(allow network-outbound (remote ip \"localhost:*\"))\n"
+         ;; Ways to have something outside the sandbox do the work.
+         "(deny job-creation)\n(deny lsopen)\n(deny appleevent-send)\n"
+         "(deny mach-lookup (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.securityd.xpc\")"
+         " (global-name-prefix \"com.apple.coreservices.launchservicesd\"))\n")))
+
+;; --- Linux ------------------------------------------------------------------
+
+;; Later mounts cover earlier ones.
+(def (bwrap-arguments box)
+  "What bwrap is told, before the command."
+  (let ((out ["bwrap"
+              "--ro-bind"
+              "/"
+              "/"
+              "--dev"
+              "/dev"
+              "--proc"
+              "/proc"
+              "--unshare-pid"
+              "--unshare-ipc"
+              "--unshare-net"
+              "--die-with-parent"
+              "--new-session"]))
+    (def (add! words)
+      (for-each (fn (word) (push! out word)) words))
+    (def (hide! path)
+      (cond
+        ((file-directory? path) (add! ["--tmpfs" path]))
+        ((file-exists? path) (add! ["--ro-bind" "/dev/null" path]))
+        (else nil)))
+    (for-each hide! (in-home box PERSONAL))
+    (for-each (fn (path) (add! ["--bind" path path])) (box :writable))
+    (for-each hide! (in-home box SECRETS))
+    (when (box :git)
+      (for-each (fn (name)
+                  (let ((path (str (box :git) "/" name))) (when (file-exists? path) (add! ["--ro-bind" path path]))))
+                ["hooks" "config"]))
+    out))
+
+;; --- Setting up -------------------------------------------------------------
+
+;; Real paths, since the rules see what symbolic links lead to: this directory,
+;; the home directory, the temporary ones, then the project's directory and
+;; where git keeps its repository, if it is in one.
+(def- FACTS
+  "real() { (cd \"$1\" 2>/dev/null && pwd -P) || echo; }
+real .; real \"$HOME\"; real /tmp; real \"${TMPDIR:-/tmp}\"
+real \"$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /nowhere)\"
+real \"$(git rev-parse --show-toplevel 2>/dev/null || echo /nowhere)\"
+real \"$(git rev-parse --git-common-dir 2>/dev/null || echo /nowhere)\"
+uname -s; PATH=/usr/bin:/bin command -v bwrap || echo")
+
+(def- (known? path)
+  (not (equal? path "")))
+
+(def (make-sandbox)
+  "The sandbox for a project in the current directory, or nil when this system has none."
+  (let ((out (buffer)))
+    (command/run "/bin/sh" ["sh" "-c" FACTS] 10 (fn (text) (buffer-push! out text)))
+    (match (string-split (buffer->string out) "\n")
+      ([here home temporary own-temporary system-temporary top git system bwrap & _]
+       ;; A home directory that is kept in git is too much to open up.
+       (let ((broad? (fn (path) (or (equal? path "/") (string-starts-with? (str home "/") (str path "/")))))
+             (project (if (and (known? top) (not (broad? top)))
+                          top
+                          here))
+             (writable (filter (fn (path) (and (known? path) (not (broad? path))))
+                               [project temporary own-temporary system-temporary]))
+             (git (and (known? git) (not (broad? project)) git)))
+         ;; The repository of a worktree is somewhere else.
+         (when (and git (not (string-starts-with? git (str project "/")))) (push! writable git))
+         (cond
+           ((and (equal? system "Darwin") (file-exists? "/usr/bin/sandbox-exec"))
+            (make Sandbox :system :macos :home home :writable writable :git git))
+           ((and (equal? system "Linux") (known? bwrap))
+            (make Sandbox :system :linux :home home :writable writable :git git))
+           (else nil)))))))
+
+(def (wrap box path arguments)
+  "The program and arguments that run a program in the sandbox, as [path arguments]."
+  (let ((rest (cons path (cdr (array-to-list arguments)))))
+    (if (eq? (box :system) :macos)
+        ["/usr/bin/sandbox-exec" (list-to-array (append (list "sandbox-exec" "-p" (profile box)) rest))]
+        ["/usr/bin/bwrap" (list-to-array (append (array-to-list (bwrap-arguments box)) (list "--") rest))])))
+
+;; --- What was stopped -------------------------------------------------------
+
+;; What programs print when the sandbox stops them. Neither system says so to
+;; the program, or to whoever started it.
+(def- SIGNS
+  ["Operation not permitted"
+   "Read-only file system"
+   "PermissionError"
+   "Permission denied"
+   "EPERM"
+   "EROFS"
+   "EACCES"
+   "Could not resolve host"
+   "Temporary failure in name resolution"
+   "nodename nor servname"
+   "Name or service not known"
+   "Network is unreachable"
+   "ENOTFOUND"
+   "getaddrinfo"
+   "-54"])
+
+(def (stopped? output)
+  "Whether a command that failed with this output may have been stopped by the sandbox."
+  (if (find (fn (sign) (string-contains? output sign)) SIGNS)
+      #t
+      #f))

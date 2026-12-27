@@ -3,8 +3,11 @@
 ;; agent/setup.ot says where models come from.
 ;;
 ;; Return sends, and Shift+Return or Ctrl+J starts a new line. ^C stops what
-;; the agent is doing, then clears the message, then quits. PageUp, PageDown
-;; and the wheel scroll, and Ctrl+O shows all of the commands' output.
+;; the agent is doing, then clears the message, then quits. PageUp or Alt+V,
+;; PageDown or Ctrl+V, and the wheel scroll, and Ctrl+O shows all of the
+;; commands' output. Up and Down at the ends of the message, or Alt+P and Alt+N,
+;; go through those sent before, and Ctrl+R searches them. The other keys for
+;; writing are Emacs's, in tui/edit.ot.
 
 (ns agent.tui)
 
@@ -22,6 +25,8 @@
 ;;           and a :kind: :user :text :reasoning :tool or :note
 ;; :draft    the message being written
 ;; :sent     messages sent before, and :back, how far back in them Up has gone
+;; :search   when searching those, a table with the :query and :at, which of
+;;           them is found, or nil
 ;; :busy?    whether a turn is going on, since :started
 ;; :stopped? whether it has been asked to stop
 ;; :asking   the :approval event to be answered, and :asked-at
@@ -149,6 +154,74 @@
                        ""
                        (sent (- (length sent) back)))))))
 
+;; --- Searching what was sent
+
+;; The newest message before end that has the query in it, ignoring case, and
+;; isn't the same as the one at end.
+(def- (find-sent query end)
+  (let ((sent (model :sent))
+        (query (string-downcase query))
+        (now (get sent end nil)))
+    (let loop ((i (- end 1)))
+      (cond
+        ((< i 0) nil)
+        ((and (not (equal? (sent i) now)) (string-contains? (string-downcase (sent i)) query)) i)
+        (else (loop (- i 1)))))))
+
+(def- (find-later query start)
+  (let ((sent (model :sent))
+        (query (string-downcase query))
+        (now (get sent start nil)))
+    (let loop ((i (+ start 1)))
+      (cond
+        ((>= i (length sent)) nil)
+        ((and (not (equal? (sent i) now)) (string-contains? (string-downcase (sent i)) query)) i)
+        (else (loop (+ i 1)))))))
+
+(def- (search-for! query)
+  (put! model
+        :search {:query query
+                 :at (if (equal? query "")
+                         nil
+                         (find-sent query (length (model :sent))))}))
+
+;; What the message box shows: what was found, or the message being written.
+(def- (draft)
+  (let ((at (and (model :search) ((model :search) :at))))
+    (if at
+        ((model :sent) at)
+        (model :draft))))
+
+(def- (search! action)
+  (let ((search (model :search)))
+    (case action
+      ((:older :newer)
+       (when (search :at)
+         (let ((at ((if (eq? action :older)
+                        find-sent
+                        find-later)
+                    (search :query)
+                    (search :at))))
+           (when at (put! search :at at)))))
+      ;; It can be changed before it is sent.
+      ((:take) (put! model :draft (draft) :search nil :back 0))
+      ((:cancel) (put! model :search nil)))
+    :handled))
+
+(def- search-keymap
+  {"Ctrl+R" :older
+   "Up" :older
+   "Ctrl+P" :older
+   "Ctrl+S" :newer
+   "Down" :newer
+   "Ctrl+N" :newer
+   "Return" :take
+   "Ctrl+J" :take
+   "Ctrl+E" :take
+   "Ctrl+G" :cancel
+   "Ctrl+C" :cancel
+   "Escape" :cancel})
+
 (def (act! action)
   (case action
     ((:interrupt)
@@ -159,6 +232,9 @@
        (else (tui/quit!))))
     ((:page-up) (tui/scroll-page! (scrolling) -1))
     ((:page-down) (tui/scroll-page! (scrolling) 1))
+    ((:recall-older) (recall! 1))
+    ((:recall-newer) (recall! -1))
+    ((:search) (search-for! ""))
     ((:all) (put! model :all? (not (model :all?))))
     ((:yes :no :always) (answer! action)))
   :handled)
@@ -168,7 +244,10 @@
       :command
       :history))
 
-(def- keymap {"Ctrl+C" :interrupt "PageUp" :page-up "PageDown" :page-down "Ctrl+O" :all})
+(def- keymap
+  {"Ctrl+C" :interrupt "PageUp" :page-up "Alt+V" :page-up "PageDown" :page-down "Ctrl+V" :page-down "Ctrl+O" :all})
+
+(def- input-keymap {"Ctrl+R" :search "Alt+P" :recall-older "Alt+N" :recall-newer})
 
 (def- question-keymap
   (let ((all (copy keymap)))
@@ -262,17 +341,30 @@
                                (str ", " (agent/dollars ((model :status) :cost)))
                                ""))))))
 
+(def- (search-view search)
+  (ui/row {:key :search :padding-x 1 :gap 1 :keymap search-keymap :on-action search!}
+          (tui/text {:style (tui/style :cyan)}
+                    (if (or (search :at) (equal? (search :query) ""))
+                        "search what was sent:"
+                        "nothing found for:"))
+          (tui/text-area {:key :query
+                          :grow 1
+                          :max-rows 1
+                          :focus (not (model :asking))
+                          :value (search :query)
+                          :on-change search-for!})))
+
 (def (view)
   (ui/column {:grow 1 :keymap keymap :on-action act!}
              (ui/scroll {:key :history :grow 1 :gap 1 :stick-to-bottom #t} (map item-view (model :items)))
              (when (model :asking) (question-view (model :asking)))
-             (ui/row {:key :input :border :muted :radius 1 :padding-x 1 :gap 1}
+             (ui/row {:key :input :border :muted :radius 1 :padding-x 1 :gap 1 :keymap input-keymap :on-action act!}
                      (tui/text {:style (tui/style :cyan)} ">")
                      (tui/text-area {:key :draft
                                      :grow 1
                                      ;; Turning on again after a question takes the focus back.
-                                     :focus (not (model :asking))
-                                     :value (model :draft)
+                                     :focus (not (or (model :asking) (model :search)))
+                                     :value (draft)
                                      :placeholder (if (model :busy?)
                                                       "Say what to do next, or ^C to stop"
                                                       "What should it do?")
@@ -280,6 +372,7 @@
                                      :on-submit (fn (text) (say! text))
                                      :on-up (fn () (recall! 1))
                                      :on-down (fn () (recall! -1))}))
+             (when (model :search) (search-view (model :search)))
              (status-view)))
 
 ;; --- Starting ---------------------------------------------------------------

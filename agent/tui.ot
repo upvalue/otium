@@ -30,7 +30,13 @@
 (defonce model {:items [] :draft "" :sent [] :back 0 :busy? #f :stopped? #f :all? #f})
 
 (def- (add-item! kind text)
-  (let ((item {:id (length (model :items)) :kind kind :text text}))
+  ;; Not how many there are, as messages that are taken back leave a gap.
+  (let ((before (and (not (empty? (model :items))) (last (model :items))))
+        (item {:id (if before
+                       (+ (before :id) 1)
+                       0)
+               :kind kind
+               :text text}))
     (push! (model :items) item)
     item))
 

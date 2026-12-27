@@ -37,6 +37,11 @@ def callback_thread(t):
         stderr=['thread other than the Otium thread'])
 
 
+@test('ffi load threads')
+def load_threads(t):
+    t.expect(t.otium('tests/ffi/load-threads.ot'), contains=['checks passed'])
+
+
 @test('ffi ownership')
 def ownership(t):
     t.expect(t.otium('tests/ffi/ownership.ot'), stdout='own: 10 checks passed\n')

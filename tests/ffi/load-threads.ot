@@ -1,0 +1,29 @@
+;; Threads that load a library at the same time must not see it as loaded
+;; before its functions are there.
+(require otium.ffi :as ffi)
+(require otium.thread :as thread)
+(require otium.test :refer (check report))
+(ffi/defbindings lib
+                 load-lib!
+                 (c-abs "abs" (int) int #f)
+                 (c-labs "labs" (long) long #f)
+                 (c-getpid "getpid" () int #f)
+                 (c-getppid "getppid" () int #f)
+                 (c-getuid "getuid" () int #f)
+                 (c-toupper "toupper" (int) int #f)
+                 (c-last "tolower" (int) int #f))
+
+(def failures 0)
+
+(def (use)
+  (unless lib (load-lib! '("/usr/lib/libSystem.B.dylib" "libc.so.6")))
+  (try
+    (c-last 65)
+    (catch c (set! failures (+ failures 1)))))
+
+(dotimes (i 1500)
+  (set! lib nil)
+  (set! c-last nil)
+  (for-each thread/join (map (fn (_) (thread/spawn use)) '(1 2 3 4))))
+(check "threads loading at once" 0 failures)
+(report "ffi load")

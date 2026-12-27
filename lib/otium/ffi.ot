@@ -301,12 +301,14 @@
       (cadr (car declaration))
       (car declaration)))
 
+(def- (%binding d library)
+  (unless (= (length d) 5)
+    (%fail "bind" "signature" "expected name, symbol, arguments, result, and collection safety boolean"))
+  #`(bind ,library ,(cadr d) ',(caddr d) ',(cadddr d) ,(list-ref d 4)))
+
 (defmacro defbindings (library loader . declarations)
   "Declare (name symbol arguments result collect-safe?) bindings; use (private name) for private vars. loader opens a path or candidate list."
-  (def (binding d)
-    (unless (= (length d) 5)
-      (%fail "bind" "signature" "expected name, symbol, arguments, result, and collection safety boolean"))
-    #`(bind ,library ,(cadr d) ',(caddr d) ',(cadddr d) ,(list-ref d 4)))
+  (def opened (gensym "opened"))
   #`(begin
       (defonce ,library nil)
       ,@(map (fn (d)
@@ -315,15 +317,18 @@
                       'def)
                  ,(%binding-name d)
                  (if ,library
-                     ,(binding d)
+                     ,(%binding d library)
                      nil)))
              declarations)
       (def (,loader source#)
-        (set! ,library
-              (open-library (if (string? source#)
-                                (list source#)
-                                source#)))
-        ,@(map (fn (d) `(set! ,(%binding-name d) ,(binding d))) declarations))))
+        ;; The library is set last: other threads take it to mean that the
+        ;; functions are ready.
+        (let ((,opened
+               (open-library (if (string? source#)
+                                 (list source#)
+                                 source#))))
+          ,@(map (fn (d) `(set! ,(%binding-name d) ,(%binding d opened))) declarations)
+          (set! ,library ,opened)))))
 
 (defmethod (close (pointer CPointer) outcome)
   (free! pointer))

@@ -7,13 +7,6 @@ prompt: |
   without an else returns `nil`.
 ---
 
-## Sources
-
-`lib/otium/expander.ot`, `lib/otium/core.ot`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 - `if`, `cond`, `when`, `unless`, `and`, `or`, `begin`.

@@ -7,13 +7,6 @@ prompt: |
   build a small interactive window, and able to change it while it runs.
 ---
 
-## Sources
-
-`lib/otium/ui.ot`, `lib/otium/ui/`, `examples/ui/`, `examples/hand/intro-ui.ot`, `tests/ui/`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 - What the library is and how to run a UI program.

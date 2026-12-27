@@ -7,13 +7,6 @@ prompt: |
   that params work like Scheme's `parameterize`, with `(setting)` to read one.
 ---
 
-## Sources
-
-`lib/otium/core.ot`, `c/src/params.c`, `tests/expander/`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 - `defparam`, reading with `(setting)`, `with-params`.

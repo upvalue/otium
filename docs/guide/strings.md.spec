@@ -6,13 +6,6 @@ prompt: |
   know when to use a symbol, a keyword or a string.
 ---
 
-## Sources
-
-`lib/otium/core.ot`, `lib/otium/format.ot`, `tests/library/chars.ot`, `tests/format/`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 - Strings and characters, common string functions, building strings.

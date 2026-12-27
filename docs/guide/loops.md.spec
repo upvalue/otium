@@ -25,12 +25,6 @@ A short line of story before an example is fine; it should never hide what
 the code does. Names like `coin`, `gem`, `hoard`, `gold` and `day` are good.
 No jokes in the code itself.
 
-## Sources
-
-The facts are in `lib/otium/loop.ot`, `tests/library/loops.ot` and the `for`
-entry in AGENT-LANG.md. Use them to check every example. Don't cite them in
-the doc, and don't describe how the macro expands.
-
 ## `for`
 
 Teach these in order, one short example each unless noted:

@@ -8,13 +8,6 @@ prompt: |
   condition system rather than Scheme's `guard`.
 ---
 
-## Sources
-
-`lib/otium/core.ot`, `tests/conditions/`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 - Signalling errors.

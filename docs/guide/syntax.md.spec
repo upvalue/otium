@@ -7,13 +7,6 @@ prompt: |
   tables, and `nil` is its own value.
 ---
 
-## Sources
-
-`c/src/reader.c`, `tests/reader/`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 - Comments, whitespace and delimiters.

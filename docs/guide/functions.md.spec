@@ -9,13 +9,6 @@ prompt: |
   and optional and rest parameters can't be combined.
 ---
 
-## Sources
-
-`lib/otium/expander.ot`, `lib/otium/core.ot`, `lib/otium/extra.ot`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 - `fn` and `(def (name args) ...)`.

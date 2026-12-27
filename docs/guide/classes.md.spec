@@ -25,14 +25,6 @@ same names through the page:
 
 No jokes in the code. Keep each example short.
 
-## Sources
-
-`lib/otium/expander.ot`, `lib/otium/core.ot`, `examples/hand/animals-multimethods.ot`, `tests/records/`,
-`tests/classes/`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 Open with the choice the reader faces. Tables are the default for loose data.

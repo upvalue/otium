@@ -8,13 +8,6 @@ prompt: |
   `put` copies, and putting `nil` in a table deletes the key.
 ---
 
-## Sources
-
-`lib/otium/core.ot`, `c/src/tables.c`, `tests/library/sequences.ot`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 One page covering all three.

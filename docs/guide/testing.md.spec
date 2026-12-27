@@ -6,13 +6,6 @@ prompt: |
   `otium.test`, run them, and read a failure.
 ---
 
-## Sources
-
-`lib/otium/test.ot`, the tests under `tests/library/`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 - Writing tests with `otium.test`.

@@ -14,6 +14,11 @@ Requires Pi (`pi`) with a provider login. In Pi, use /login and select OpenAI
 Codex for the default provider. Defaults: openai-codex/gpt-6-astra, medium
 reasoning, normal service tier. Override --provider/--model/--thinking to use
 another model; DOCS_PROVIDER and DOCS_MODEL also set the defaults.
+
+To keep a run short, the prompt already holds AGENT-LANG.md and the humanizer
+skill, and Pi writes the doc in one pass instead of revising a draft. Pi finds
+the relevant source itself: specs say what to teach, not how the code behaves
+or where it lives, since those change more often than the specs do.
 """
 import argparse
 import hashlib
@@ -62,23 +67,24 @@ Rules:
   before showing how to use it. Explain what the reader needs to understand,
   not how the runtime implements it. Introduce an idea before the first
   section that depends on it.
-- Write a guide, not a reference. The generated API reference already lists
-  every function and its details, so cover the common path and leave out
-  completeness details such as rarely used arguments, behaviour at odd edges
-  and exhaustive tables of operations. Where it helps, build examples on each
-  other so the page reads as one piece of work.
-- Read AGENT-LANG.md before writing any Otium code examples. Keep examples short
-  and check them against the source. Run each example with run_otium in the
-  order a reader would type them, and make every result comment match what
-  it prints. Don't tell the reader to do something that fails. Prefer examples that return a value over
+- Write a guide, not a reference. For each idea, explain it, show the common
+  way to use it in one example, and link to the API reference for the rest. The
+  reference already lists every function and its details. Leave out rarely used
+  arguments and options, restarts, error codes, behaviour at odd edges and
+  exhaustive tables of operations, unless the brief asks for them. Finding
+  something in the source is not a reason to mention it. Where it helps, build
+  examples on each other so the page reads as one piece of work.
+- Follow AGENT-LANG.md, included below, in Otium code examples. Keep examples
+  short. Before writing the doc, put all of its examples in one program, in the
+  order a reader would type them, printing each result, and run it with
+  run_otium. Run it again only to fix what failed. Make every result comment
+  match what it printed. Don't tell the reader to do something that fails. Prefer examples that return a value over
   ones that print. Mark code blocks as ```otium.
 - Leave out options and alternatives that don't help the reader understand the
   subject or use it.
 - Write plainly. Prefer short sentences and ordinary words over jargon.
-- Before replying, read the humanizer skill at
-  `.agents/skills/humanizer/SKILL.md` and apply it to your draft in file mode:
-  change prose only, never code blocks, inline code, paths, link targets or
-  the first line. Otium terms such as port, condition, restart, param and
+- Write the doc once, following the humanizer skill included below as you
+  write. Don't write a draft and then revise it. Otium terms such as port, condition, restart, param and
   namespace have exact meanings; keep them. Contrasts with Scheme, Clojure or
   other Lisps correct beliefs the reader holds, so keep them.
 - Name a repository file only when the reader would open it. Use backticks
@@ -86,7 +92,8 @@ Rules:
 - Link to a function or other binding in the API reference with
   `/reference/<namespace>/#<name>`, for example
   ``[`read-line`](/reference/otium.core/#read-line)``. The reference covers only
-  these namespaces: {{reference}}. Only link names that exist there.
+  these namespaces: {{reference}}. Only link names that exist there,
+  and only where the page first mentions them.
   When the page introduces one of these namespaces, link its reference page
   once, as `[otium.json](/reference/otium.json/)`.
 - Link an error or lint code to its entry on the error code page, as
@@ -94,8 +101,20 @@ Rules:
   `lib/catalog/diagnostics.json`.
 - Link to other docs with relative links from {{target}}. The docs that exist:
 {{index}}
+- Find out how the subject works today before writing. Libraries are in
+  `lib/otium/`, their tests in `tests/`. Search for the subject, read the source
+  that defines it, and try out behaviour you are unsure of with run_otium. If
+  the brief or an existing doc disagrees with the code, the code is right.
+- Open files you need together in one turn. AGENT-LANG.md and the humanizer
+  skill are included in full below, so don't open those.
 - Do not edit any files. Your only output is the reply.
 """
+
+HUMANIZER = ROOT / '.agents/skills/humanizer/SKILL.md'
+
+
+def include(path):
+    return f'<file path="{path.relative_to(ROOT)}">\n{path.read_text().strip()}\n</file>'
 
 
 def parse_spec(path):
@@ -196,7 +215,6 @@ def pi_command(system, args):
         '--tools', 'read,grep,find,ls,run_otium',
         '--no-extensions', '--no-skills', '--no-prompt-templates',
         '--no-themes', '--no-approve',
-        '--skill', str(ROOT / '.agents/skills/humanizer'),
         '--extension', str(ROOT / 'tools/docs-pi.mjs'),
         '--append-system-prompt', system,
     ]
@@ -293,6 +311,8 @@ def wrap(markdown):
         if line.lstrip().startswith('```'):
             fenced = not fenced
         if not fenced:
+            # Code in brackets with no link target would show the brackets.
+            line = re.sub(r'\[(`[^`]+`)\](?![(\[:])', r'\1', line)
             line = straighten(line)
         if fenced or line.lstrip().startswith('```') or len(line) <= WIDTH or \
                 re.match(r'\s*(#|\||<|>)', line):
@@ -375,6 +395,7 @@ def generate(spec, index, args):
         return True
     system = RULES.format(target=rel, title=meta['title'], index=index,
                           reference=', '.join(REFERENCE))
+    system = '\n\n'.join([system, include(ROOT / 'AGENT-LANG.md'), include(HUMANIZER)])
     prompt = meta['prompt'] + ('\n\n' + body if body else '')
     command = pi_command(system, args)
     if args.dry_run:
@@ -383,7 +404,9 @@ def generate(spec, index, args):
     title = f'# {MARK} {meta["title"]}'
     print(f'generating {rel}', file=sys.stderr)
     try:
+        started = time.monotonic()
         output = run_pi(command, prompt, args, rel.name)
+        print(f'{rel}: took {time.monotonic() - started:.0f}s', file=sys.stderr)
         text = final_reply(output)
         print(f'{rel}: read {", ".join(files_read(output)) or "nothing"}', file=sys.stderr)
         print(f'{rel}: ran {examples_run(output)} examples', file=sys.stderr)

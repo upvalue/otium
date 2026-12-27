@@ -6,13 +6,6 @@ prompt: |
   one `match` that both checks the shape of a value and names its parts.
 ---
 
-## Sources
-
-`lib/otium/core.ot` (the pattern matching section), `tests/match/`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 - Matching lists, arrays and tables; binding names, `_`, quoted literals.

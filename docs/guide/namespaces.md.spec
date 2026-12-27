@@ -7,13 +7,6 @@ prompt: |
   namespace's name must match its file path, as in Clojure.
 ---
 
-## Sources
-
-`c/src/modules.c`, `tests/modules/`, `tests/library/modules.ot`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 - `ns` and how module names map to files and load paths (`-L`).

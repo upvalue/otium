@@ -8,13 +8,6 @@ prompt: |
   `def` replaces `define`.
 ---
 
-## Sources
-
-`lib/otium/expander.ot`, `lib/otium/core.ot`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 - `def` for values and functions, docstrings.

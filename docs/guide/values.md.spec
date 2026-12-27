@@ -8,13 +8,6 @@ prompt: |
   returns a float for a fractional result.
 ---
 
-## Sources
-
-`lib/otium/core.ot`, `tests/equality/`, `tests/library/arithmetic.ot`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 - The built-in types and their predicates.

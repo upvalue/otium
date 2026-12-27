@@ -6,14 +6,6 @@ prompt: |
   knowing what a port is and how to read and write files and strings.
 ---
 
-## Sources
-
-`lib/otium/core.ot`, `lib/otium/resource.ot`,
-`lib/otium/json.ot`, `tests/library/ports.ot`, `tests/library/read-file.ot`.
-
-Read AGENT-LANG.md first. Check every example against the sources and the
-tests; don't cite tests in the doc.
-
 ## Cover
 
 Open with the problem ports solve before saying what they are. A program

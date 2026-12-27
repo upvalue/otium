@@ -3,7 +3,7 @@
 (require otium.thread :as thread)
 (require tui.tests.player :as player)
 
-(def p (player/play "./otium --no-project -L . agent/tui.ot; echo status $?; read x" 60 24))
+(def p (player/play "./otium --no-project -L . agent/tui.ot -- --no-skills; echo status $?; read x" 60 24))
 
 (def (shows text)
   (check (str "shows " text) #t (player/shows p text)))
@@ -68,7 +68,7 @@
 (player/close! p)
 
 ;; Going on with it shows what there was.
-(set! p (player/play "./otium --no-project -L . agent/tui.ot -- --continue; echo status $?; read x" 60 40))
+(set! p (player/play "./otium --no-project -L . agent/tui.ot -- --no-skills --continue; echo status $?; read x" 60 40))
 (shows "Going on with the session from 20")
 (shows "stopped by the user")
 (shows "ready")

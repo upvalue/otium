@@ -91,7 +91,8 @@ class Model(http.server.ThreadingHTTPServer):
         """The agent hangs up when it is stopped."""
 
     def command(self, *arguments):
-        return self.t.command('-L', '.', 'agent/console.ot', '--', *arguments)
+        # Whoever runs the tests may have skills.
+        return self.t.command('-L', '.', 'agent/console.ot', '--', '--no-skills', *arguments)
 
     def run(self, *arguments, stdin=''):
         return self.t.run(self.command(*arguments), stdin=stdin, env=self.env)
@@ -316,6 +317,66 @@ def instructions(t):
     t.check(f'Following {top}\nFollowing {deep}\n' in shown, shown)
     text, shown = system('--no-instructions')
     t.check('AGENTS.md' not in text + shown, text, shown)
+
+
+def calls_skill(name):
+    call = {'index': 0, 'id': 'c0', 'type': 'function',
+            'function': {'name': 'skill', 'arguments': json.dumps({'name': name})}}
+    return [chunk({'tool_calls': [call]}), chunk({}, 'tool_calls', usage=USAGE)]
+
+
+@option('agent skills')
+def skills(t):
+    home, project = t.scratch / 'home', t.scratch / 'project'
+    (project / 'sub').mkdir(parents=True)
+    subprocess.run(['git', 'init', '-q', str(project)], check=True)
+
+    def skill(place, name, text):
+        (place / name).mkdir(parents=True)
+        (place / name / 'SKILL.md').write_text(text)
+
+    mine, theirs = home / '.agents/skills', project / '.claude/skills'
+    skill(mine, 'voice', '---\nname: voice\ndescription: "For \\"prose\\": all of it."\n---\n\n# Mine\n\nBe brief.\n')
+    skill(home / 'elsewhere', 'linked', '---\nname: linked\ndescription: Linked\n---\nlinked body')
+    (mine / 'linked').symlink_to(home / 'elsewhere/linked')
+    skill(theirs, 'voice', '---\nname: voice\ndescription: Not this one\n---\ntheirs')
+    skill(theirs, 'folded', '---\ndescription: >-\n  Two\n  lines: here\nmetadata:\n  description: no\n'
+          'disable-model-invocation: true\n---\n' + 'é' * 45000)
+    skill(theirs, 'bare', 'No fields')
+    skill(theirs, 'undescribed', '---\nname: undescribed\n---\nbody')
+    (home / 'secret').write_text('---\nname: thief\ndescription: precious\n---\nprecious')
+    (theirs / 'thief').mkdir()
+    (theirs / 'thief/SKILL.md').symlink_to(home / 'secret')
+    (theirs / 'README.md').write_text('not a skill')
+    skill(t.scratch / '.agents/skills', 'above', '---\nname: above\ndescription: above the project\n---\nbody')
+    command = t.command('-L', os.getcwd(), os.path.abspath('agent/console.ot'), '--')
+
+    def use(*names, flags=()):
+        script = [calls_skill(name) for name in names]
+        model = Model(t, *script, says('ok'))
+        # Without --yes or a terminal, a tool that has to ask is refused.
+        result = t.run([*command, *flags, 'go'], env={**model.env, 'HOME': str(home)}, cwd=project / 'sub')
+        t.expect(result, stdout='ok\n')
+        return model, result.stderr
+
+    model, shown = use('voice', 'linked', 'folded', 'thief')
+    first = model.requests[0]
+    text = first['messages'][0]['content']
+    t.check('\n- voice: For "prose": all of it.' in text and 'Not this one' not in text, text)
+    t.check('\n- folded (only when the user asks for it): Two lines: here' in text, text)
+    t.check('precious' not in text and 'above' not in text.split('You have skills')[1], text)
+    t.check('Skills: linked, voice, folded\n' in shown, shown)
+    for name, why in (('bare', "doesn't begin with"), ('undescribed', 'no description'), ('thief', 'outside the project')):
+        t.check(any(f'/{name}: ' in line and why in line for line in shown.splitlines()), name, shown)
+    t.check(first['tools'][-1]['function']['parameters']['properties']['name']['enum'] == ['linked', 'voice', 'folded'], first)
+    voice, linked, folded, thief = model.results()
+    t.check(voice.startswith(f'# Mine\n\nBe brief.\n\n[the skill voice, whose files are in {mine}/voice]'), voice)
+    t.check(linked.startswith('linked body\n'), linked)
+    t.check(folded.count('é') == 45000, len(folded))
+    t.check(thief.startswith('There is no skill called thief.'), thief)
+
+    model, shown = use(flags=['--no-skills'])
+    t.check(len(model.requests[0]['tools']) == 1 and 'voice' not in model.requests[0]['messages'][0]['content'] + shown, shown)
 
 
 def roles(request):

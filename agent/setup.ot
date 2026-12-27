@@ -12,6 +12,7 @@
 (require agent.plugins.instructions :as instructions)
 (require agent.plugins.review :as review)
 (require agent.plugins.sandbox :as sandbox)
+(require agent.plugins.skills :as skills)
 (require agent.prompt :as prompt)
 (require agent.session :as session)
 (require agent.shell :as shell)
@@ -98,7 +99,7 @@
 
 ;; The plugins an agent can have, the outermost first. The reviewer has to know
 ;; whether a command would run in the sandbox.
-(def PLUGINS [sandbox/plugin review/plugin instructions/plugin compact/plugin])
+(def PLUGINS [skills/plugin sandbox/plugin review/plugin instructions/plugin compact/plugin])
 
 (def command
   (cli/compile

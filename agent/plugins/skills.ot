@@ -1,0 +1,215 @@
+;; agent/plugins/skills.ot -- a plugin that offers the model skills.
+;;
+;; A skill is a directory with a SKILL.md: what it is called and what it is for,
+;; between two lines of ---, and then what to do. The model gets to know the
+;; first part of each when the agent starts, and reads the rest with a tool when
+;; it needs it. https://agentskills.io has the format.
+;;
+;; They come from .agents/skills and .claude/skills in the home directory, in
+;; the current directory, and in those above it up to the top of the git
+;; repository. The user's own come before a project's with the same name.
+
+(ns agent.plugins.skills)
+
+(require agent.core :as agent)
+(require agent.plugin :as plugin)
+(require agent.text :as text)
+(require otium.cli :as cli)
+(require otium.file :as file)
+(require otium.path :as path)
+
+(def PLACES [".agents/skills" ".claude/skills"])
+
+;; The most characters to take of a description, and of a whole skill.
+(def DESCRIPTION-LIMIT 1000)
+
+(def LIMIT 60000)
+
+(defclass Skill
+  name
+  description
+  directory
+  ;; The top of the project it is from, or nil for the user's own.
+  (project :init nil)
+  ;; Whether only the user can ask for it.
+  (manual? :init #f))
+
+(defclass Skills
+  :is plugin/Plugin
+  ;; By name.
+  skills
+  ;; What was wrong with others, as lines.
+  problems)
+
+;; --- SKILL.md ---------------------------------------------------------------
+
+(def- (indented? line)
+  (or (equal? (string-trim line) "") (contains? '(#\space #\tab) (string-ref line 0))))
+
+(def- (unquoted value)
+  (let ((size (string-length value))
+        (mark (and (> size 1) (string-ref value 0))))
+    (cond
+      ((not (and mark (contains? '(#\" #\') mark) (eq? mark (string-ref value (- size 1))))) value)
+      ((eq? mark #\') (string-replace (substring value 1 (- size 1)) "''" "'"))
+      (else (string-replace (string-replace (substring value 1 (- size 1)) "\\\"" "\"") "\\\\" "\\")))))
+
+;; The fields at the top level, as text on one line. This is as much YAML as
+;; skills use there.
+(def- (fields lines)
+  (let ((all {})
+        (key nil))
+    (for-each (fn (line)
+                (let ((colon (and (not (indented? line)) (string-index line ":"))))
+                  (cond
+                    (colon (set! key (string-trim (substring line 0 colon)))
+                           (let ((value (string-trim (substring line (+ colon 1)))))
+                             (put! all
+                                   key
+                                   (if (contains? '("|" ">" "|-" ">-" "|+" ">+") value)
+                                       ""
+                                       value))))
+                    ((and key (indented? line)) (put! all key (string-trim (str (all key) " " (string-trim line)))))
+                    (else nil))))
+              lines)
+    (for ((name value :in all))
+      (put! all name (unquoted value)))
+    all))
+
+(def (parse content)
+  "[fields body] of the text of a SKILL.md, or nil if it doesn't begin with fields."
+  (let ((lines (string-split (string-replace content "\r\n" "\n") "\n")))
+    (and (equal? (string-trim (lines 0)) "---")
+         (let loop ((i 1))
+           (cond
+             ((= i (length lines)) nil)
+             ((equal? (string-trim (lines i)) "---")
+              [(fields (drop 1 (take i lines))) (string-trim (string-join "\n" (drop (+ i 1) lines)))])
+             (else (loop (+ i 1))))))))
+
+;; A project could have a link to one of the user's files, which would then be
+;; sent to the model.
+(def- (read-skill directory project)
+  (let ((file (path/join directory "SKILL.md")))
+    (when (and project (not (path/inside? (file/real-path file) (file/real-path project))))
+      (error "it is a link to somewhere outside the project"))
+    (or (parse (read-file file)) (error "it doesn't begin with a name and a description"))))
+
+;; --- Finding them -----------------------------------------------------------
+
+(def- NAME-CHARACTERS (string->list "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:"))
+
+(def- (name? text)
+  (and (< 0 (string-length text) 65) (not (find (fn (c) (not (contains? NAME-CHARACTERS c))) (string->list text)))))
+
+(def- (skill-in directory project)
+  (let ((about ((read-skill directory project) 0))
+        (name (get about "name" ""))
+        (description (get about "description" "")))
+    (when (equal? description "") (error "it has no description"))
+    (make Skill
+          :name (cond
+                  ((name? name) name)
+                  ((name? (path/name directory)) (path/name directory))
+                  (else (error "its name has characters that names can't have")))
+          :description (text/shorten description DESCRIPTION-LIMIT)
+          :directory directory
+          :project project
+          :manual? (equal? (get about "disable-model-invocation") "true"))))
+
+;; [directory project] for each place that may have skills, the user's first.
+(def- (places)
+  (let ((here (current-directory))
+        (git (file/find-above ".git" here))
+        (top (if git
+                 (path/parent git)
+                 here))
+        (all []))
+    (def (add! directory project)
+      (for-each (fn (place)
+                  (let ((full (path/join directory place))) (when (file-directory? full) (push! all [full project]))))
+                PLACES))
+    (when (file/home) (add! (file/home) nil))
+    (for-each (fn (directory) (when (path/inside? directory top) (add! directory top))) (path/ancestors here))
+    all))
+
+(def (find-skills)
+  "[skills problems]: the skills there are, by name, and what is wrong with those that can't be used, as lines."
+  (let ((skills {})
+        (problems []))
+    (for-each (fn (place)
+                (for-each (fn (name)
+                            (let ((directory (path/join (place 0) name)))
+                              (when (file-exists? (path/join directory "SKILL.md"))
+                                (try
+                                  (let ((skill (skill-in directory (place 1))))
+                                    (unless (contains? skills (skill :name)) (put! skills (skill :name) skill)))
+                                  (catch (error? c)
+                                    (push! problems
+                                           (str "Not using the skill in " directory ": " (condition-message c))))))))
+                          (list-directory (place 0))))
+              (places))
+    [skills problems]))
+
+;; --- The plugin -------------------------------------------------------------
+
+(def- INTRODUCTION
+  "You have skills: instructions for particular kinds of work, listed below. When one fits what you are about to do, read it with the skill tool first, and follow it unless the user says otherwise. Don't go by its description alone. When the user writes a skill's name after a slash, such as /name, they want you to use it. If the conversation was shortened since you read one that you still need, read it again.")
+
+(defmethod (plugin/system (plugin Skills) agent text)
+  (def (note! line)
+    (agent/tell agent {:type :note :text line}))
+  (for-each note! (plugin :problems))
+  (if (empty? (plugin :skills))
+      text
+      (begin
+        (note! (str "Skills: " (string-join ", " (keys (plugin :skills)))))
+        (str text "\n\n" INTRODUCTION "\n" (listing (plugin :skills))))))
+
+(def- (listing skills)
+  (apply str
+         (array-to-list (map (fn (skill)
+                               (str "\n- "
+                                    (skill :name)
+                                    (if (skill :manual?)
+                                        " (only when the user asks for it)"
+                                        "")
+                                    ": "
+                                    (skill :description)))
+                             (values skills)))))
+
+(def- (run skills call)
+  (let ((name ((call :arguments) "name"))
+        (skill (get skills name)))
+    (if skill
+        (str (text/shorten ((read-skill (skill :directory) (skill :project)) 1) LIMIT)
+             "\n\n[the skill "
+             name
+             ", whose files are in "
+             (skill :directory)
+             "]")
+        (str "There is no skill called " name "."))))
+
+(defmethod (plugin/tools (plugin Skills) agent tools)
+  (if (empty? (plugin :skills))
+      tools
+      (concat tools
+              [{:name "skill"
+                :description "Read one of your skills."
+                :parameters {"type" "object"
+                             "properties" {"name" {"type" "string" "enum" (keys (plugin :skills))}}
+                             "required" ["name"]}
+                :run (fn (call _) (run (plugin :skills) call))}])))
+
+;; It only reads the skills that were found.
+(defmethod (plugin/allow (plugin Skills) agent call next)
+  (if (equal? (call :name) "skill")
+      :yes (next)))
+
+(def plugin
+  {:options '((flag no-skills (names "--no-skills") (help "Don't look for skills")))
+   :start (fn (arguments _)
+            (unless (cli/ref arguments 'no-skills)
+              (let ((found (find-skills)))
+                (unless (and (empty? (found 0)) (empty? (found 1)))
+                  (make Skills :skills (found 0) :problems (found 1))))))})

@@ -85,15 +85,16 @@ if native_enabled
     depends: vm_boot, command: boot_command, env: {'OTIUM_OPT': 'none'}, build_by_default: true)
 endif
 
-# The optional UI bridge: SDL_GPU rendering (native/ui/gpu-sdl.c), SDL_ttf text
-# and Yoga layout.
+# The optional UI bridge: SDL_GPU rendering (native/ui/gpu-sdl.c), text from
+# HarfBuzz and FreeType, and Yoga layout.
 sdl3 = dependency('sdl3', version: '>= 3.4.12', required: get_option('ui'))
-sdl3_ttf = dependency('sdl3-ttf', version: '>= 3.2.2', required: get_option('ui'))
+harfbuzz = dependency('harfbuzz', version: '>= 4.0', required: get_option('ui'))
+freetype = dependency('freetype2', required: get_option('ui'))
 glslc = find_program('glslc', required: get_option('ui'))
 # Yoga is always the pinned subproject, never a system copy.
 yoga_project = subproject('yoga',
-  required: get_option('ui').disable_auto_if(not (sdl3.found() and sdl3_ttf.found() and glslc.found())))
-ui = sdl3.found() and sdl3_ttf.found() and glslc.found() and yoga_project.found()
+  required: get_option('ui').disable_auto_if(not (sdl3.found() and harfbuzz.found() and freetype.found() and glslc.found())))
+ui = sdl3.found() and harfbuzz.found() and freetype.found() and glslc.found() and yoga_project.found()
 if ui
   yoga = yoga_project.get_variable('yoga_dep')
   subproject('plutovg', default_options: [
@@ -113,7 +114,7 @@ if ui
   ui_args = ['-DOTUI_FONT_DIR="@0@"'.format(source_root / 'native/ui/fonts')]
   ui_sources = ['native/ui/renderer.c', 'native/ui/gpu-sdl.c', 'native/ui/text.c',
     'native/ui/layout.cpp']
-  ui_deps = [sdl3, sdl3_ttf, yoga, svg, libm]
+  ui_deps = [sdl3, harfbuzz, freetype, yoga, svg, libm]
   # The WebGPU backend, picked at run time with the webgpu driver. wgpu-native
   # comes prebuilt, one wrap per platform.
   wgpu_platforms = {'linux-x86_64': host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64',
@@ -141,12 +142,9 @@ if ui
   ui_events = shared_library('otium-ui-test-events', 'tests/ui/events.c',
     c_args: ui_args,
     dependencies: sdl3, override_options: native_options)
-  ui_text_reference = executable('otium-ui-text-reference', 'tests/ui/text-reference.c',
+  ui_text_checks = executable('otium-ui-text-checks', 'tests/ui/text-checks.c',
     c_args: ui_args,
-    dependencies: [sdl3, sdl3_ttf], override_options: native_options)
-  ui_caret_checks = executable('otium-ui-caret-checks', 'tests/ui/caret-checks.c',
-    c_args: ui_args,
-    link_with: ui_library, dependencies: [sdl3, sdl3_ttf, libm], override_options: native_options)
+    link_with: ui_library, dependencies: [sdl3, harfbuzz, libm], override_options: native_options)
   sdl_fixture = shared_module('sdl-fixture', 'tests/sdl/fixture.c',
     dependencies: sdl3, name_prefix: '', name_suffix: extension,
     build_by_default: false, override_options: native_options + ['c_std=c11'])
@@ -206,7 +204,7 @@ test_kwargs = {'workdir': source_root, 'env': test_env}
 test('unit', unit_tests, suite: 'c', timeout: 300,
   depends: ffi_fixtures + ffi_extra, kwargs: test_kwargs)
 if ui
-  test('ui caret', ui_caret_checks, suite: 'native', kwargs: test_kwargs)
+  test('ui text', ui_text_checks, suite: 'native', kwargs: test_kwargs)
 endif
 
 features = ['ffi', 'c-host']
@@ -220,7 +218,7 @@ if ui
   # Display tests share the window server and the build's ui-test-artifacts/, so
   # they're registered as not parallel.
   features += 'ui'
-  needed += {'ui': [ui_library, ui_events, ui_text_reference, sdl_fixture]}
+  needed += {'ui': [ui_library, ui_events, sdl_fixture]}
 endif
 listing = run_command(python, harness, '--list', ','.join(features), check: true,
   env: test_env).stdout().strip().split('\n')

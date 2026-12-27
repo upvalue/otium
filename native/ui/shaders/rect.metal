@@ -18,10 +18,17 @@ vertex Output vertex_main(Input in [[stage_in]], uint vertex_index [[vertex_id]]
   out.color = in.color; out.shape = in.shape; out.clip = in.clip;
   return out;
 }
+// Blending encoded colors draws light text on dark thinner than dark text on
+// light. Raise coverage with the text's lightness to even them out.
+static float text_coverage(float coverage, float3 color) {
+  return pow(coverage, mix(1.0, 0.69, dot(color, float3(0.2126, 0.7152, 0.0722))));
+}
 fragment float4 fragment_main(Output in [[stage_in]], texture2d<float> atlas [[texture(0)]], sampler atlas_sampler [[sampler(0)]]) {
   if (any(in.pixel < in.clip.xy) || any(in.pixel >= in.clip.zw)) discard_fragment();
   if (in.shape.w > 0) {
-    float a = in.color.a * atlas.sample(atlas_sampler, in.texcoord).r;
+    float coverage = atlas.sample(atlas_sampler, in.texcoord).r;
+    if (in.shape.w > 1.5) coverage = text_coverage(coverage, in.color.rgb);
+    float a = in.color.a * coverage;
     return float4(in.color.rgb * a, a);
   }
   float2 halfsize = in.shape.xy * 0.5;

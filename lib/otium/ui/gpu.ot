@@ -554,12 +554,20 @@ changes; see ui/paint-key."
 (defmethod (ui/layout-style (w ui/Label))
   (record-new ui/LayoutStyle (w :width) (w :height) (w :grow) 0 nil nil :stretch 0 #f #f #f))
 
+(def- (label-font w)
+  (let ((weight (w :weight))
+        (line-height (w :line-height))
+        (letter-spacing (w :letter-spacing)))
+    (if (or weight line-height letter-spacing)
+        (native/font-variant (gfx/font-index (w :font)) weight line-height letter-spacing)
+        (w :font))))
+
 (defmethod (ui/measure-key (w ui/Label))
-  (list (w :text) (w :font) (w :size) (w :wrap)))
+  (list (w :text) (w :font) (w :size) (w :wrap) (w :weight) (w :line-height) (w :letter-spacing)))
 
 (defmethod (ui/measure (w ui/Label) limits)
   (let ((text (native/text-get (w :text)
-                               (gfx/font-index (w :font))
+                               (gfx/font-index (label-font w))
                                (w :size)
                                (if (w :wrap)
                                    (ui/limit-ref limits :width -1)
@@ -584,7 +592,7 @@ changes; see ui/paint-key."
             (- (bounds :width) (preferred :width))))))
 
 (defmethod (ui/paint-key (w ui/Label))
-  (list (w :text) (w :font) (w :size) (w :color) (w :wrap) (w :align)))
+  (list (w :text) (w :font) (w :size) (w :color) (w :wrap) (w :align) (w :weight) (w :line-height) (w :letter-spacing)))
 
 (defmethod (ui/paint (w ui/Label) g bounds)
   (let ((offset (label-offset w g bounds)))
@@ -593,7 +601,7 @@ changes; see ui/paint-key."
                   bounds
                   (ui/bounds (+ (bounds :x) offset) (bounds :y) (bounds :width) (bounds :height)))
               (w :text)
-              (w :font)
+              (label-font w)
               (w :size)
               (if (g :disabled?)
                   (ui/color :muted)

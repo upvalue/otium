@@ -4,7 +4,7 @@ option('gc_profile', type: 'combo', choices: ['auto', 'large', 'small'], value: 
   description: 'Collector block and line sizes; auto picks large on 64-bit and small on 32-bit')
 option('vm_switch', type: 'boolean', value: false,
   description: 'Build the VM with portable switch dispatch instead of computed goto')
-option('ui', type: 'feature', value: 'auto', description: 'SDL3, SDL3_ttf and Yoga UI bridge')
+option('ui', type: 'feature', value: 'auto', description: 'SDL3, HarfBuzz, FreeType and Yoga UI bridge')
 option('webgpu', type: 'feature', value: 'auto',
   description: 'WebGPU UI backend through a prebuilt wgpu-native, on Linux x86-64 and macOS arm64')
 option('net', type: 'feature', value: 'auto',

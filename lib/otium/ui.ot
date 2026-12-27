@@ -107,12 +107,17 @@ are loaded when needed; requiring this module alone does not open a window."
 
 ;; Text widget with font, color, wrapping, and alignment. Supply `text`;
 ;; width and height of -1 use the measured text size.
+;; `weight` runs from 1 to 1000, `line-height` is a multiple of `size`, and
+;; `letter-spacing` is in ems; nil keeps the font's own.
 (defclass Label
   :is Widget
   text
   (font :init :ui)
   (size :init 16)
   (color :init :text)
+  (weight :init nil)
+  (line-height :init nil)
+  (letter-spacing :init nil)
   (wrap :init #t)
   (width :init -1)
   (height :init -1)

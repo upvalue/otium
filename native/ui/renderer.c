@@ -10,15 +10,21 @@
 #include "text.h"
 #include <plutosvg.h>
 
-// A glyph from a font, or with no font a box-drawing sprite: index is its
-// codepoint and w, h the cell it fills.
+// A glyph from a font at a quarter-pixel phase, or with no font a box-drawing
+// sprite: index is its codepoint and w, h the cell it fills. x, y and w, h are
+// its place in the atlas; left and top are the mask's offset from the pen.
 typedef struct {
-  TTF_Font* font;
+  OtuiFont* font;
   Uint32 index;
-  int x, y, w, h;
+  int phase, x, y, w, h, left, top;
 } Glyph;
 
-#define GLYPH_SLOTS 16384
+// shape[3] of an atlas mask: plain, or text, whose coverage the shader adjusts
+// for its color.
+enum { MASK_PLAIN = 1, MASK_TEXT = 2 };
+
+#define GLYPH_COUNT 8192
+#define GLYPH_SLOTS (GLYPH_COUNT * 2)
 
 typedef struct Image {
   struct Image* next;
@@ -53,10 +59,10 @@ typedef struct Renderer {
   Uint8* atlas_pixels;
   Image* images;
   int image_count;
-  Glyph glyphs[8192];
+  Glyph glyphs[GLYPH_COUNT];
   int glyph_slots[GLYPH_SLOTS];  // Glyph index + 1, by hash; 0 is empty.
   int glyph_count, atlas_x, atlas_y, atlas_row;
-  bool atlas_dirty;
+  bool atlas_dirty, atlas_full;
   Rect* rects;
   Uint32 count, capacity, width, height;
   Cache* caches;
@@ -345,9 +351,33 @@ static SDL_FColor rgba(Uint32 c) {
 // removed or stay off screen need no explicit release.
 #define CACHE_FRAMES 120
 
+// Empty the atlas once it is mostly full, or a frame ran out of room, so new sizes and zoom levels don't
+// run it out. Only safe between frames: everything that holds a place in the
+// atlas goes with it, and widgets record again when their cache is missing.
+static void recycle_atlas(Renderer* r) {
+  if (!r->atlas_full && r->atlas_y + r->atlas_row < ATLAS_SIZE * 3 / 4 &&
+      r->glyph_count < GLYPH_COUNT * 3 / 4)
+    return;
+  r->atlas_full = false;
+  for (int i = 0; i < r->cache_count; ++i) free(r->caches[i].rects);
+  r->cache_count = 0;
+  while (r->images) {
+    Image* next = r->images->next;
+    SDL_free(r->images->path);
+    free(r->images);
+    r->images = next;
+  }
+  r->image_count = r->glyph_count = 0;
+  memset(r->glyph_slots, 0, sizeof(r->glyph_slots));
+  memset(r->atlas_pixels, 0, ATLAS_BYTES);
+  r->atlas_x = r->atlas_y = r->atlas_row = 0;
+  r->atlas_dirty = true;
+}
+
 // Start a new CPU draw list without discarding its allocated capacity.
 void otui_gpu_clear(Renderer* r, Uint32 color) {
   r->count = 0;
+  recycle_atlas(r);
   r->clear = rgba(color);
   ++r->frames;
   for (int i = 0; i < r->cache_count;) {
@@ -489,7 +519,7 @@ bool otui_gpu_rect(Renderer* r, float x, float y, float w, float h, float radius
 }
 
 // Reserve a shelf slot shared by glyphs and SVGs. Never move entries: paint
-// recordings retain their UVs until the renderer is destroyed.
+// recordings retain their UVs until the whole atlas is recycled.
 static bool atlas_slot(Renderer* r, int w, int h, int* x, int* y) {
   int ax = r->atlas_x, ay = r->atlas_y, row = r->atlas_row;
   if (w + 2 > ATLAS_SIZE || h + 2 > ATLAS_SIZE) return SDL_SetError("UI atlas image is too large");
@@ -497,7 +527,10 @@ static bool atlas_slot(Renderer* r, int w, int h, int* x, int* y) {
     ay += row;
     ax = row = 0;
   }
-  if (ay + h + 2 > ATLAS_SIZE) return SDL_SetError("UI glyph/image atlas is full");
+  if (ay + h + 2 > ATLAS_SIZE) {
+    r->atlas_full = true;
+    return SDL_SetError("UI glyph/image atlas is full");
+  }
   *x = ax + 1;
   *y = ay + 1;
   r->atlas_x = ax + w + 2;
@@ -581,7 +614,7 @@ bool otui_gpu_image(Renderer* r, const char* path, float x, float y, float w, fl
   Rect* rect = &r->rects[start];
   rect->rect[0] = roundf(x * r->scale) / r->scale;
   rect->rect[1] = roundf(y * r->scale) / r->scale;
-  rect->shape[3] = 1;
+  rect->shape[3] = MASK_PLAIN;
   rect->uv[0] = (float)image->x / ATLAS_SIZE;
   rect->uv[1] = (float)image->y / ATLAS_SIZE;
   rect->uv[2] = (float)image->w / ATLAS_SIZE;
@@ -589,67 +622,55 @@ bool otui_gpu_image(Renderer* r, const char* path, float x, float y, float w, fl
   return true;
 }
 
-static Uint32 glyph_hash(TTF_Font* font, Uint32 index, int w, int h) {
-  uintptr_t f = (uintptr_t)font;
-  Uint32 x = (Uint32)(f ^ (f >> 32)) * 2654435761u;
-  x ^= index * 2246822519u;
+// w and h identify a sprite's cell; they are 0 when looking up a font glyph.
+static Uint32 glyph_hash(OtuiFont* font, Uint32 index, int phase, int w, int h) {
+  Uint32 x = (Uint32)((uintptr_t)font >> 4) * 2654435761u;
+  x ^= (index * OTUI_PHASES + (Uint32)phase) * 2246822519u;
   x ^= (Uint32)(w << 16 | h) * 3266489917u;
   return x ^ (x >> 15);
 }
 
-static Glyph* find_glyph(Renderer* r, TTF_Font* font, Uint32 index, int w, int h, Uint32* slot) {
-  for (Uint32 i = glyph_hash(font, index, w, h);; ++i) {
+static Glyph* find_glyph(Renderer* r, OtuiFont* font, Uint32 index, int phase, int w, int h,
+                         Uint32* slot) {
+  for (Uint32 i = glyph_hash(font, index, phase, w, h);; ++i) {
     *slot = i % GLYPH_SLOTS;
     int at = r->glyph_slots[*slot];
     if (!at) return NULL;
     Glyph* g = &r->glyphs[at - 1];
-    if (g->font == font && g->index == index && g->w == w && g->h == h) return g;
+    if (g->font == font && g->index == index && g->phase == phase &&
+        (font || (g->w == w && g->h == h)))
+      return g;
   }
 }
 
-// Reserve an atlas slot and a glyph entry for a w by h coverage mask.
-static Glyph* add_glyph(Renderer* r, TTF_Font* font, Uint32 index, int w, int h, int pw, int ph,
-                        Uint32 slot) {
-  if (r->glyph_count == 8192) {
+// Copy a w by h coverage mask into the atlas, with a one-pixel transparent
+// gutter, and remember it. Only new glyphs mark the upload dirty.
+static Glyph* add_glyph(Renderer* r, Glyph glyph, const Uint8* mask, Uint32 slot) {
+  if (r->glyph_count == GLYPH_COUNT) {
+    r->atlas_full = true;
     SDL_SetError("UI glyph cache is full");
     return NULL;
   }
-  int x = 0, y = 0;
-  if (!atlas_slot(r, pw, ph, &x, &y)) return NULL;
+  if (glyph.w && !atlas_slot(r, glyph.w, glyph.h, &glyph.x, &glyph.y)) return NULL;
+  for (int y = 0; y < glyph.h; ++y)
+    memcpy(r->atlas_pixels + (glyph.y + y) * ATLAS_SIZE + glyph.x, mask + y * glyph.w,
+           (size_t)glyph.w);
   Glyph* g = &r->glyphs[r->glyph_count++];
-  *g = (Glyph){font, index, x, y, w, h};
+  *g = glyph;
   r->glyph_slots[slot] = r->glyph_count;
   return g;
 }
 
-// Cache a rasterized glyph in the atlas, with a one-pixel transparent gutter.
-// Font objects outlive atlas entries; only new glyphs mark the upload dirty.
-static Glyph* font_glyph(Renderer* r, TTF_Font* font, Uint32 index) {
+// Font objects outlive atlas entries.
+static Glyph* font_glyph(Renderer* r, OtuiFont* font, Uint32 index, int phase) {
   Uint32 slot;
-  Glyph* g = find_glyph(r, font, index, 0, 0, &slot);
+  Glyph* g = find_glyph(r, font, index, phase, 0, 0, &slot);
   if (g) return g;
-  SDL_Surface* image = TTF_GetGlyphImageForIndex(font, index, NULL);
-  if (!image) return NULL;
-  SDL_Surface* pixels = SDL_ConvertSurface(image, SDL_PIXELFORMAT_RGBA32);
-  SDL_DestroySurface(image);
-  if (!pixels) return NULL;
-  g = add_glyph(r, font, index, 0, 0, pixels->w, pixels->h, slot);
-  if (!g) {
-    SDL_DestroySurface(pixels);
-    return NULL;
-  }
-  // RGBA32 is byte-ordered, so alpha is every fourth byte.
-  for (int y = 0; y < pixels->h; ++y) {
-    const Uint8* src = (const Uint8*)pixels->pixels + y * pixels->pitch;
-    Uint8* dst = r->atlas_pixels + (g->y + y) * ATLAS_SIZE + g->x;
-    for (int x = 0; x < pixels->w; ++x) dst[x] = src[x * 4 + 3];
-  }
-  SDL_DestroySurface(pixels);
+  OtuiBitmap b;
+  if (!otui_glyph_render(font, index, phase, &b)) return NULL;
+  g = add_glyph(r, (Glyph){font, index, phase, 0, 0, b.w, b.h, b.left, b.top}, b.pixels, slot);
+  SDL_free(b.pixels);
   return g;
-}
-
-static Glyph* glyph(Renderer* r, TTF_CopyOperation* op) {
-  return font_glyph(r, op->glyph_font, op->glyph_index);
 }
 
 #include "sprites.inc"
@@ -660,7 +681,7 @@ static Glyph* glyph(Renderer* r, TTF_CopyOperation* op) {
 static Glyph* sprite(Renderer* r, Uint32 cp, int w, int h) {
   if (!sprite_supported(cp) || w < 1 || h < 1 || w > 512 || h > 512) return NULL;
   Uint32 slot;
-  Glyph* g = find_glyph(r, NULL, cp, w, h, &slot);
+  Glyph* g = find_glyph(r, NULL, cp, 0, w, h, &slot);
   if (g) return g;
   Uint8* mask = calloc((size_t)w * h, 1);
   if (!mask) {
@@ -668,23 +689,37 @@ static Glyph* sprite(Renderer* r, Uint32 cp, int w, int h) {
     return NULL;
   }
   sprite_draw(cp, w, h, mask);
-  g = add_glyph(r, NULL, cp, w, h, w, h, slot);
-  if (g)
-    for (int y = 0; y < h; ++y)
-      memcpy(r->atlas_pixels + (g->y + y) * ATLAS_SIZE + g->x, mask + y * w, w);
+  g = add_glyph(r, (Glyph){.index = cp, .w = w, .h = h}, mask, slot);
   free(mask);
   return g;
 }
 
-static bool textured_rect(Renderer* r, float x, float y, float w, float h, Uint32 color, Glyph* g,
-                          SDL_Rect src, float cx, float cy, float cw, float ch) {
-  if (!otui_gpu_rect(r, x, y, w, h, 0, color, cx, cy, cw, ch)) return false;
+// Draw a glyph's mask with its top left at physical pixel x, y.
+static bool masked_rect(Renderer* r, const Glyph* g, float x, float y, int mask, Uint32 color,
+                        float cx, float cy, float cw, float ch) {
+  float scale = r->scale;
+  if (!g->w) return true;
+  if (!otui_gpu_rect(r, x / scale, y / scale, g->w / scale, g->h / scale, 0, color, cx, cy, cw, ch))
+    return false;
   Rect* rect = &r->rects[r->count - 1];
-  rect->shape[3] = 1;
-  rect->uv[0] = (float)(g->x + src.x) / ATLAS_SIZE;
-  rect->uv[1] = (float)(g->y + src.y) / ATLAS_SIZE;
-  rect->uv[2] = (float)src.w / ATLAS_SIZE;
-  rect->uv[3] = (float)src.h / ATLAS_SIZE;
+  rect->shape[3] = (float)mask;
+  rect->uv[0] = (float)g->x / ATLAS_SIZE;
+  rect->uv[1] = (float)g->y / ATLAS_SIZE;
+  rect->uv[2] = (float)g->w / ATLAS_SIZE;
+  rect->uv[3] = (float)g->h / ATLAS_SIZE;
+  return true;
+}
+
+// Draw placed glyphs with the text's top left at physical pixel x, y.
+static bool draw_glyphs(Renderer* r, const OtuiGlyph* glyphs, int count, float x, float y,
+                        Uint32 color, float cx, float cy, float cw, float ch) {
+  for (int i = 0; i < count; ++i) {
+    const OtuiGlyph* p = &glyphs[i];
+    const Glyph* g = font_glyph(r, p->font, p->index, p->phase);
+    if (!g ||
+        !masked_rect(r, g, x + p->x + g->left, y + p->y - g->top, MASK_TEXT, color, cx, cy, cw, ch))
+      return false;
+  }
   return true;
 }
 
@@ -729,22 +764,14 @@ bool otui_gpu_cells(Renderer* r, const char* text, int face, float size, float x
       Uint32 cp = first_codepoint(p, len, &used);
       Glyph* g = used == len ? sprite(r, cp, cell_w, cell_h) : NULL;
       if (g) {
-        if (!textured_rect(r, cell_x / scale, top / scale, cell_w / scale, cell_h / scale, color, g,
-                           (SDL_Rect){0, 0, cell_w, cell_h}, cx, cy, ccw, cch))
-          goto failed;
+        if (!masked_rect(r, g, cell_x, top, MASK_PLAIN, color, cx, cy, ccw, cch)) goto failed;
       } else if (used == len && sprite_supported(cp)) {
         goto failed;
       } else {
-        const OtuiCellOp* ops;
-        int n = otui_text_cell(p, (int)len, face, size, scale, &ops);
-        if (n < 0) goto failed;
-        for (int i = 0; i < n; ++i) {
-          SDL_Rect src = ops[i].src, dst = ops[i].dst;
-          g = font_glyph(r, ops[i].font, ops[i].index);
-          if (!g || !textured_rect(r, (cell_x + dst.x) / scale, (top + pad + dst.y) / scale,
-                                   dst.w / scale, dst.h / scale, color, g, src, cx, cy, ccw, cch))
-            goto failed;
-        }
+        const OtuiGlyph* glyphs;
+        int n = otui_text_cell(p, (int)len, face, size, scale, &glyphs);
+        if (n < 0 || !draw_glyphs(r, glyphs, n, cell_x, top + pad, color, cx, cy, ccw, cch))
+          goto failed;
       }
     }
     if (!end) break;
@@ -767,40 +794,18 @@ failed:
   return false;
 }
 
-// Expand SDL_ttf shaping operations into atlas-backed rectangle instances.
-// On failure, roll back this text run so callers never draw a partial string.
+// Draw shaped text. On failure, roll back this text run so callers never draw
+// a partial string.
 bool otui_gpu_text(Renderer* r, const char* string, int face, float size, float width, float x,
                    float y, Uint32 color, float cx, float cy, float cw, float ch) {
   float scale = otui_gpu_scale(r);
-  TTF_Text* text = otui_text_get(string, face, size, width, scale);
-  x = roundf(x * scale) / scale;
-  y = roundf(y * scale) / scale;
+  OtuiText* text = otui_text_get(string, face, size, width, scale);
   if (!text) return false;
+  const OtuiGlyph* glyphs;
+  int count = otui_text_glyphs(text, &glyphs);
   Uint32 start = r->count;
-  for (int i = 0; i < text->internal->num_ops; ++i) {
-    TTF_DrawOperation* op = &text->internal->ops[i];
-    SDL_Rect dst;
-    Glyph* g = NULL;
-    if (op->cmd == TTF_DRAW_COMMAND_COPY) {
-      g = glyph(r, &op->copy);
-      if (!g) goto failed;
-      dst = op->copy.dst;
-    } else if (op->cmd == TTF_DRAW_COMMAND_FILL) dst = op->fill.rect;
-    else continue;
-    if (!otui_gpu_rect(r, x + dst.x / scale, y + dst.y / scale, dst.w / scale, dst.h / scale, 0,
-                       color, cx, cy, cw, ch))
-      goto failed;
-    if (g) {
-      Rect* rect = &r->rects[r->count - 1];
-      rect->shape[3] = 1;
-      rect->uv[0] = (float)(g->x + op->copy.src.x) / ATLAS_SIZE;
-      rect->uv[1] = (float)(g->y + op->copy.src.y) / ATLAS_SIZE;
-      rect->uv[2] = (float)op->copy.src.w / ATLAS_SIZE;
-      rect->uv[3] = (float)op->copy.src.h / ATLAS_SIZE;
-    }
-  }
-  return true;
-failed:
+  if (draw_glyphs(r, glyphs, count, roundf(x * scale), roundf(y * scale), color, cx, cy, cw, ch))
+    return true;
   r->count = start;
   return false;
 }

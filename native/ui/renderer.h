@@ -11,7 +11,7 @@
 #define ATLAS_BYTES (ATLAS_SIZE * ATLAS_SIZE)
 
 /* One draw instance, in logical pixels: a rounded rectangle when shape.w is
- * 0, or a tinted atlas mask when it is 1. clip is x0, y0, x1, y1. */
+ * 0, a tinted atlas mask when it is 1, and a glyph when it is 2. clip is x0, y0, x1, y1. */
 typedef struct {
   float rect[4], color[4], shape[4], clip[4], uv[4];
 } Rect;

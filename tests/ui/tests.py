@@ -137,19 +137,14 @@ def gpu(t, required):
                for y in range(10, 90) for x in range(150, 160)), 'Text escaped its clip'
     assert any(0 < pixel(text_rows, x, y)[0] <= 128 and pixel(text_rows, x, y)[1] == 0
                for y in range(65, 88) for x in range(90, 140)), 'Text alpha/color missing'
-    oracle = BUILD/'otium-ui-text-reference'
-    for density in (1, 2):
-        expected = artifacts/f'text-reference-{density}.bmp'
-        subprocess.run([str(oracle), str(density), str(expected)], check=True, cwd=ROOT)
-        actual = artifacts/f'text-{density}x.bmp'
-        passed(launch('--scene', 'ui.text', '--width', 160, '--height', 120,
-                      '--scale', density, '--capture', actual))
-        expected_rows = runner.bmp_pixels(expected)[2]
-        actual_rows = runner.bmp_pixels(actual)[2]
-        # Exclude the colored overlay at the bottom of the probe.
-        for y in range(10*density, 60*density):
-            assert actual_rows[y][30*density:450*density] == expected_rows[y][30*density:450*density], (
-                density, y, 'Atlas text differs from SDL_ttf surface rendering')
+    # Glyph placement and shapes are checked in tests/ui/text-checks.c.
+    doubled = artifacts/'text-2x.bmp'
+    passed(launch('--scene', 'ui.text', '--width', 160, '--height', 120,
+                  '--scale', 2, '--capture', doubled))
+    width, height, double_rows = runner.bmp_pixels(doubled)
+    assert (width, height) == (320, 240)
+    assert any(pixel(double_rows, x, y)[0] == 255
+               for y in range(20, 120) for x in range(20, 260)), 'Text at 2x is missing'
     interaction = artifacts/'interaction.bmp'
     scripted = launch('--scene', 'ui.interaction',
                       '--script', 'ui.interaction-script',

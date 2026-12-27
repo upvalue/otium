@@ -49,11 +49,12 @@
   (put! font-files name path))
 
 (def (font-index font)
-  "Resolve :ui, :mono, or a font file path. File registrations last until UI teardown."
+  "Resolve :ui, :mono, a font file path, or a face ID. File registrations last until UI teardown."
   (cond
     ((font-files font) (font-index (font-files font)))
     ((eq? font :ui) 0)
     ((eq? font :mono) 1)
+    ((integer? font) font)
     ((string? font)
      (when (string-contains? font "\x0;") (error "Font path contains NUL"))
      (let ((face (native/font-register font)))

@@ -50,5 +50,5 @@
                                         (ui/new Toggle {:key :card3 :color 0xcc91e6ff}))
                                 (ui/label {:size 20 :color 0x67d9c0ff} "Click a card")
                                 (ui/label {}
-                                          "Text is shaped by SDL_ttf and wraps to the width Yoga provides. Resize the demo with --width to explore the layout. Café, naïve, office, λ.")))
+                                          "Text is shaped by HarfBuzz and wraps to the width Yoga provides. Resize the demo with --width to explore the layout. Café, naïve, office, λ.")))
              (ui/label {:font :mono :size 12 :color 0x9cabc2ff} "Noto Sans + JetBrains Mono / SDL_GPU")))

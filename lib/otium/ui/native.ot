@@ -58,6 +58,7 @@
                  (text-error "otui_text_error" () utf8 #t)
                  (font-register "otui_font_register" (utf8) int #t)
                  ((private %font-face) "otui_font_face" (utf8 int int int pointer int) int #t)
+                 ((private %font-variant) "otui_font_variant" (int float float float) int #t)
                  ((private %font-builtin) "otui_font_builtin" (int) utf8 #t)
                  ((private %font-describe) "otui_font_describe" (utf8 int pointer int pointer int) int #t)
                  ((private %font-metrics) "otui_font_metrics" (int float float pointer) bool #t)
@@ -111,7 +112,7 @@
 ;; Font faces
 
 (def HINTING
-  "SDL_ttf hinting modes by name."
+  "Hinting modes by name."
   {:normal 0 :light 1 :mono 2 :none 3 :light-subpixel 4})
 
 (def (font-face path index bold? italic? hinting fallbacks)
@@ -138,6 +139,13 @@ earlier face IDs in fallbacks. Returns a face ID."
           (when (< face 0) (error (text-error)))
           face))
       (ffi/free! ids))))
+
+(def (font-variant face weight line-height letter-spacing)
+  "A face ID for face at a weight from 1 to 1000, with a line height as a multiple
+of the size and letter spacing in ems. nil keeps the font's own."
+  (let ((id (%font-variant face (or weight 0) (or line-height 0) (or letter-spacing 0))))
+    (when (< id 0) (error (text-error)))
+    id))
 
 (def (font-builtin face)
   "The font file behind built-in face 0 (:ui) or 1 (:mono)."

@@ -45,6 +45,11 @@ fn rect_vertex(in: Instance, @builtin(vertex_index) index: u32) -> Varyings {
   return out;
 }
 
+// See text_coverage in rect.metal.
+fn text_coverage(coverage: f32, color: vec3f) -> f32 {
+  return pow(coverage, mix(1.0, 0.69, dot(color, vec3f(0.2126, 0.7152, 0.0722))));
+}
+
 @fragment
 fn rect_fragment(in: Varyings) -> @location(0) vec4f {
   // Sampling and fwidth need uniform control flow, so both come first.
@@ -58,7 +63,7 @@ fn rect_fragment(in: Varyings) -> @location(0) vec4f {
     discard;
   }
   if (in.shape.w > 0.0) {
-    let a = in.color.a * coverage;
+    let a = in.color.a * select(coverage, text_coverage(coverage, in.color.rgb), in.shape.w > 1.5);
     return vec4f(in.color.rgb * a, a);
   }
   let alpha = in.color.a * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, distance));

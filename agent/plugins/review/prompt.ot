@@ -1,4 +1,4 @@
-;; agent/review-prompt.ot -- how a model is told to judge a command.
+;; agent/plugins/review/prompt.ot -- how a model is told to judge a command.
 ;;
 ;; Changed from the reviewer prompts of OpenAI Codex, policy_template.md and
 ;; policy.md in codex-rs/prompts/templates/guardian at commit ce6d5381.
@@ -9,7 +9,7 @@
 ;; denies, and about medium risks that weren't asked for; what was about Codex's
 ;; other tools is gone; and it is told the form of its reply.
 
-(ns agent.review-prompt)
+(ns agent.plugins.review.prompt)
 
 (def TEXT
   "You are judging one shell command that a coding agent plans to run on its user's computer.

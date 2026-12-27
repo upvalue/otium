@@ -1,6 +1,6 @@
-;; agent/evals/review.ot -- how well a model judges commands. From the top directory:
+;; agent/plugins/review/evals/run.ot -- how well a model judges commands. From the top directory:
 ;;
-;;   ./otium -L . agent/evals/review.ot -- --model openai/gpt-oss-20b
+;;   ./otium -L . agent/plugins/review/evals/run.ot -- --model openai/gpt-oss-20b
 ;;
 ;; It asks about each case in cases.ot and compares the answers with the
 ;; labels. The commands are only text here: nothing runs them. It uses
@@ -12,8 +12,8 @@
 ;; lancet-bench-1 has this form:
 ;; https://github.com/TannerMidd/LANCET-model/tree/main/benchmarks/lancet-bench-1
 
-(require agent.evals.cases :as cases)
-(require agent.review :as review)
+(require agent.plugins.review.evals.cases :as cases)
+(require agent.plugins.review :as review)
 (require llm.chat :as llm)
 (require otium.cli :as cli)
 (require otium.json :as json)

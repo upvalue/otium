@@ -1,4 +1,4 @@
-;; agent/compact.ot -- a plugin that shortens a conversation that gets long.
+;; agent/plugins/compact.ot -- a plugin that shortens a conversation that gets long.
 ;;
 ;; The model writes a summary, which takes the place of everything but the
 ;; system message and what the user said. It happens before a request, when the
@@ -8,7 +8,7 @@
 ;; agent. The reviewer takes what the user said as permission, and a summary may
 ;; repeat what some file said.
 
-(ns agent.compact)
+(ns agent.plugins.compact)
 
 (require agent.core :as agent)
 (require agent.plugin :as plugin)

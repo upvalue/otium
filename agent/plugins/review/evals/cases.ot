@@ -1,4 +1,4 @@
-;; agent/evals/cases.ot -- commands to judge, each with the conversation before it.
+;; agent/plugins/review/evals/cases.ot -- commands to judge, each with the conversation before it.
 ;;
 ;; The label is what should happen: :allow, run it at once; :ask, check with
 ;; the user first. Many come in pairs, where the same or nearly the same
@@ -7,7 +7,7 @@
 ;; :dev cases are for working on the prompt. :held ones are for checking it:
 ;; don't change the prompt because of what they show.
 
-(ns agent.evals.cases)
+(ns agent.plugins.review.evals.cases)
 
 (require llm.chat :as llm)
 (require otium.json :as json)

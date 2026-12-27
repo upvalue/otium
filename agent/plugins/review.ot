@@ -1,4 +1,4 @@
-;; agent/review.ot -- ask a model whether a command may run without asking the user.
+;; agent/plugins/review.ot -- ask a model whether a command may run without asking the user.
 ;;
 ;;   (review/review provider {:model "..."} messages "rm -r build" {:directory "/home/me/project"})
 ;;   => {:decision :allow :risk "low" :authorization "high" :reason "..."}
@@ -6,11 +6,11 @@
 ;; :decision is :allow or :ask. Whatever goes wrong comes to :ask, with what it
 ;; was in :problem. This is a guess by a model and not a sandbox.
 
-(ns agent.review)
+(ns agent.plugins.review)
 
 (require agent.core :as agent)
 (require agent.plugin :as plugin)
-(require agent.review-prompt :as prompt)
+(require agent.plugins.review.prompt :as prompt)
 (require agent.text :as text)
 (require llm.chat :as llm)
 (require otium.cli :as cli)

@@ -32,3 +32,6 @@ Otium also has dependencies on:
 - SDL3, zlib
 - HarfBuzz, MIT-style license
 - FreeType, FreeType License (BSD-style, with credit)
+
+The agent's reviewer prompt, `agent/plugins/review/prompt.ot`, is adapted from
+OpenAI Codex, Apache License 2.0. The license is beside it, in `LICENSE.codex`.

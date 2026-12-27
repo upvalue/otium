@@ -1,4 +1,4 @@
-;; agent/sandbox.ot -- limits on what a command can do, kept by the system.
+;; agent/plugins/sandbox.ot -- limits on what a command can do, kept by the system.
 ;;
 ;; In the sandbox a command can change files in the project and the temporary
 ;; directories only. It can't use the network, except to talk to this machine,
@@ -8,7 +8,7 @@
 ;; macOS has sandbox-exec, which Apple calls deprecated but which still works.
 ;; Linux needs bubblewrap.
 
-(ns agent.sandbox)
+(ns agent.plugins.sandbox)
 
 (require agent.plugin :as plugin)
 (require agent.session :as session)

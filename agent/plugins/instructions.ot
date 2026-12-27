@@ -1,10 +1,10 @@
-;; agent/instructions.ot -- a plugin that tells the model what AGENTS.md says.
+;; agent/plugins/instructions.ot -- a plugin that tells the model what AGENTS.md says.
 ;;
 ;; It reads the one in the current directory and those above it, up to the top
 ;; of the git repository, once, when the agent starts. They come from whoever
 ;; wrote the project, and the reviewer doesn't take them for the user's words.
 
-(ns agent.instructions)
+(ns agent.plugins.instructions)
 
 (require agent.core :as agent)
 (require agent.plugin :as plugin)

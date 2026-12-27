@@ -7,12 +7,12 @@
 
 (ns agent.setup)
 
-(require agent.compact :as compact)
 (require agent.core :as agent)
-(require agent.instructions :as instructions)
+(require agent.plugins.compact :as compact)
+(require agent.plugins.instructions :as instructions)
+(require agent.plugins.review :as review)
+(require agent.plugins.sandbox :as sandbox)
 (require agent.prompt :as prompt)
-(require agent.review :as review)
-(require agent.sandbox :as sandbox)
 (require agent.session :as session)
 (require agent.shell :as shell)
 (require llm.chat :as llm)

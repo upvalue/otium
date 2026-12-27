@@ -50,25 +50,17 @@
                   (string->list text)))
       text))
 
-;; Why the reviewer left a command to the user.
-(def- (review-text review)
-  (cond
-    ((not review) "")
-    ((review :problem) (str "\n# Not reviewed: " (review :problem)))
-    (else (str "\n# Reviewer: " (review :risk) " risk, " (review :authorization) " authorization. " (review :reason)))))
+;; Text on lines that are all marked as remarks, so that none can pass for the
+;; command.
+(def- (remark text)
+  (str "# " (string-replace (string-trim text) "\n" "\n# ") "\n"))
 
 (def (describe-call event)
-  (let ((arguments (event :arguments)))
+  (let ((arguments (event :arguments))
+        (notes (apply str (map remark (array-to-list (get event :notes []))))))
     (if (equal? (event :name) "shell")
-        (str "# "
-             (arguments "description")
-             (if (get arguments "outside" #f)
-                 "\n# Outside the sandbox"
-                 "")
-             "\n$ "
-             (arguments "command")
-             (review-text (event :review)))
-        (str (event :name) " " arguments))))
+        (str (remark (arguments "description")) notes "$ " (arguments "command"))
+        (str notes (event :name) " " arguments))))
 
 (def (status-text event)
   (str (event :context)
@@ -87,21 +79,21 @@
 
 ;; --- Starting ---------------------------------------------------------------
 
+;; The plugins an agent can have, the outermost first. The reviewer has to know
+;; whether a command would run in the sandbox.
+(def PLUGINS [sandbox/plugin review/plugin])
+
 (def command
   (cli/compile
-    '(command agent
-              (summary "Give a model a task, with a shell to do it in.")
-              (argument message (required #f) (help "What to do; without it, each line of input is a message"))
-              (option model (names "-m" "--model") (metavar "NAME") (help "The model to use; AGENT_MODEL if left out"))
-              (flag yes (names "-y" "--yes") (help "Run commands without asking"))
-              (flag auto
-                    (names "--auto")
-                    (help "Have a model review commands, and ask only about those it doesn't allow"))
-              (option reviewer
-                      (names "--reviewer")
-                      (metavar "NAME")
-                      (help "The model that reviews for --auto; AGENT_REVIEWER if left out"))
-              (flag no-sandbox (names "--no-sandbox") (help "Give commands all of your permissions")))))
+    (append '(command agent
+                      (summary "Give a model a task, with a shell to do it in.")
+                      (argument message (required #f) (help "What to do; without it, each line of input is a message"))
+                      (option model
+                              (names "-m" "--model")
+                              (metavar "NAME")
+                              (help "The model to use; AGENT_MODEL if left out"))
+                      (flag yes (names "-y" "--yes") (help "Run commands without asking")))
+            (apply append (map (fn (plugin) (plugin :options)) (array-to-list PLUGINS))))))
 
 ;; Say what is missing, and exit.
 (def (refuse message)
@@ -130,42 +122,20 @@
       {:cache-control {"type" "ephemeral"}}
       {}))
 
-(def REVIEWER "openai/gpt-6-luna")
-
-;; The function that reviews calls. On another server, the reviewer is the
-;; agent's own model unless one is named.
-(def- (reviewer-for provider arguments model sandboxed?)
-  (let ((named (or (cli/ref arguments 'reviewer) (process/getenv "AGENT_REVIEWER")))
-        (elsewhere? (process/getenv "LLM_URL"))
-        (request {:model (or named
-                             (if elsewhere?
-                                 model
-                                 REVIEWER))}))
-    (unless elsewhere? (put! request :reasoning {"effort" "low"}))
-    (fn (messages call)
-      (review/review provider
-                     request
-                     messages
-                     (call "command")
-                     {:directory (current-directory)
-                      :description (call "description")
-                      :sandbox (cond
-                                 ((not sandboxed?) :none)
-                                 ((get call "outside" #f) :outside)
-                                 (else :inside))}))))
+(def- (start-plugins arguments settings)
+  (try
+    (filter (fn (plugin) plugin) (map (fn (plugin) ((plugin :start) arguments settings)) PLUGINS))
+    (catch (error? c) (refuse (condition-message c)))))
 
 (def (start arguments)
   "Start an agent as the command line asks. Its events go to the calling thread."
   (let ((model (or (cli/ref arguments 'model) (process/getenv "AGENT_MODEL"))))
     (unless model (refuse "say which model to use, with --model or AGENT_MODEL"))
-    (let ((provider (provider))
-          (box (unless (cli/ref arguments 'no-sandbox)
-                 (or (sandbox/make-sandbox)
-                     (refuse "there is no sandbox on this system: install bubblewrap, or use --no-sandbox")))))
-      (agent/start {:provider provider
+    (let ((settings {:provider (provider) :model model :request (request-for model)}))
+      (agent/start {:provider (settings :provider)
                     :model model
                     :system (prompt/text)
-                    :tools [(shell/tool box)]
+                    :tools [shell/tool]
                     :ask? (not (cli/ref arguments 'yes))
-                    :reviewer (when (cli/ref arguments 'auto) (reviewer-for provider arguments model box))
-                    :request (request-for model)}))))
+                    :plugins (start-plugins arguments settings)
+                    :request (settings :request)}))))

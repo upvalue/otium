@@ -285,6 +285,15 @@ class Reviewer(Handler):
         self.answer(reply)
 
 
+@option('agent plugin')
+def plugin(t):
+    mark = t.scratch / 'mark'
+    commands = ['echo fine'] + [f'touch {mark}; echo {word}' for word in ('refuse', 'break-allow', 'nonsense', 'break-run')]
+    model = Model(t, runs(*map(sh, commands)), says('ok'), runs(sh('echo fine')), says('ok'))
+    t.expect(t.run(t.command('-L', '.', 'agent/tests/plugin.ot'),
+                   env={**model.env, 'MARK': str(mark)}), contains=['checks passed'])
+
+
 @option('agent review')
 def review(t):
     model = Model(t, handler=Reviewer)
@@ -368,7 +377,7 @@ def auto(t):
     model = Model(t, *script, handler=Both)
     model.reviews = []
     result = model.run('--auto', stdin='go\nno\nyes\n')
-    t.expect(result, contains=['ok'], stderr=['# Outside the sandbox\n$ echo risky\n# Reviewer: high risk, low authorization. because'])
+    t.expect(result, contains=['ok'], stderr=['# Outside the sandbox\n# Reviewer: high risk, low authorization. because\n$ echo risky\n'])
     fine, stopped, wrote, refused, agreed = model.results()
     t.check(result.stderr.count('Run this?') == 2, result)
     t.check('[exit status 0]' in fine and 'sandbox' not in fine, fine)

@@ -14,23 +14,28 @@
 ;;   :reasoning  more :text of its reasoning, from models that show it
 ;;   :retry      asking the model again in :seconds, because of :error
 ;;   :approval   may the tool :name run with :arguments? answer! with its :id.
-;;               :review is what the reviewer thought of it, if there is one
-;;   :tool       the tool :name begins to run with :arguments; :id
+;;               :notes are lines to show with it
+;;   :tool       the tool :name begins to run with :arguments; :id and :notes
 ;;   :output     more :text from the tool with that :id
 ;;   :result     the whole :text the model gets back for the tool with that :id,
 ;;               also when it was refused or never ran
 ;;   :status     after each reply: :requests so far this turn, :context tokens,
 ;;               :cost in dollars since the start or nil, :seconds this turn
+;;   :note       :text about something a plugin did
 ;;   :done       the turn is over. :reason is :finished, :stopped, :limit for
 ;;               too many requests, :cut-off for a reply that was too long, or
 ;;               :error, with the condition in :error
 ;;
 ;; A tool is a table with :name, :description, :parameters, a JSON Schema, and
-;; :run, called with the arguments and a function to pass output to as it
-;; comes. It returns the text for the model.
+;; :run, called with the call and a function to pass output to as it comes. It
+;; returns the text for the model. The call has :arguments, and :launch if the
+;; tool should start programs with that instead of command/run.
+;;
+;; agent/plugin.ot says how plugins change what an agent does.
 
 (ns agent.core)
 
+(require agent.plugin :as plugin)
 (require llm.chat :as llm)
 (require otium.thread :as thread :refer (receive self send))
 
@@ -39,15 +44,15 @@
   ;; What every request has, besides the messages.
   request
   tools
-  ;; The conversation. Only added to, so that the model's server can reuse its
-  ;; work on what came before.
+  (plugins :init [])
+  ;; The conversation. Best only added to, so that the model's server can reuse
+  ;; its work on what came before.
   (messages :init [])
+  ;; The tokens in it at the last reply.
+  (context :init 0)
   (watchers :init [])
   ;; Whether to ask before running a tool.
   (ask? :init #t)
-  ;; Judges a call before anyone is asked, or nil. Called with the conversation
-  ;; and the arguments, it returns a table with :decision, as review/review does.
-  (reviewer :init nil)
   ;; The most requests in one turn.
   (limit :init 200)
   (cost :init nil)
@@ -60,7 +65,8 @@
   ;; The text of a reply that hasn't all arrived.
   (partial :init nil))
 
-(def- (tell agent event)
+(def (tell agent event)
+  "Send an event to whoever watches the agent."
   (for-each (fn (watcher) (send watcher {:agent agent :event event})) (agent :watchers)))
 
 ;; --- Tools ------------------------------------------------------------------
@@ -90,44 +96,61 @@
                (str "\"" name "\" should be of type " (get parameter "type")))
               (else (next))))))))
 
-(def- (add-cost! agent usage)
+(def (tools-of agent)
+  "The tools as the plugins have them."
+  (reduce (fn (tools plugin) (plugin/tools plugin agent tools)) (agent :tools) (agent :plugins)))
+
+(def (add-cost! agent usage)
+  "Count what a request to a model cost. usage is what its reply has, or nil."
   (let ((cost (get (or usage {}) "cost"))) (when (number? cost) (set! (agent :cost) (+ (or (agent :cost) 0) cost)))))
 
-(def- (review-of agent call)
-  (when (agent :reviewer)
-    (let ((review (try
-                    ((agent :reviewer) (agent :messages) (call :arguments))
-                    (catch (error? c) {:decision :ask :problem (condition-message c)}))))
-      (add-cost! agent (review :usage))
-      review)))
+(def- (ask-user agent call)
+  (tell agent {:type :approval :id (call :id) :name (call :name) :arguments (call :arguments) :notes (call :notes)})
+  (receive ({:answer answer :id (== (call :id))}
+            (when (eq? answer :always) (set! (agent :ask?) #f))
+            (if (eq? answer :no)
+                :no
+                :yes))))
 
-(def- (allowed? agent call)
-  (or (not (agent :ask?))
-      (let ((review (review-of agent call)))
-        (or (and review (eq? (review :decision) :allow))
-            (begin
-              (tell agent
-                    {:type :approval :id (call :id) :name (call :name) :arguments (call :arguments) :review review})
-              (receive ({:answer answer :id (== (call :id))}
-                        (when (eq? answer :always) (set! (agent :ask?) #f))
-                        (not (eq? answer :no)))))))))
+(def- (decide agent call)
+  (try
+    (plugin/around (agent :plugins)
+                   (fn (plugin next) (plugin/allow plugin agent call next))
+                   (fn ()
+                     (if (agent :ask?)
+                         (ask-user agent call)
+                         :yes)))
+    (catch (error? c)
+      (push! (call :notes) (str "Not checked: " (condition-message c)))
+      (ask-user agent call))))
+
+(def- (run-allowed agent call tool)
+  (let ((id (call :id)))
+    (tell agent {:type :tool :id id :name (call :name) :arguments (call :arguments) :notes (call :notes)})
+    (try
+      (plugin/around (agent :plugins)
+                     (fn (plugin next) (plugin/run plugin agent call next))
+                     (fn () ((tool :run) call (fn (text) (tell agent {:type :output :id id :text text})))))
+      (catch (error? c) (str "The tool failed: " (condition-message c))))))
 
 ;; Run a call and return the text for the model.
 (def- (run-call agent call)
-  (let ((id (call :id))
-        (arguments (call :arguments))
-        (tool (find (fn (tool) (equal? (tool :name) (call :name))) (agent :tools)))
+  (let ((tool (find (fn (tool) (equal? (tool :name) (call :name))) (tools-of agent)))
         (problem (cond
                    ((not tool) (str "there is no tool called " (call :name)))
                    ((call :problem) (str "the arguments could not be read: " (call :problem)))
-                   (else (problem-with arguments (tool :parameters))))))
-    (cond
-      (problem (str "Nothing was run: " problem "."))
-      ((not (allowed? agent call)) "Nothing was run: the user said no to this.")
-      (else (tell agent {:type :tool :id id :name (call :name) :arguments arguments})
-            (try
-              ((tool :run) arguments (fn (text) (tell agent {:type :output :id id :text text})))
-              (catch (error? c) (str "The tool failed: " (condition-message c))))))))
+                   (else (problem-with (call :arguments) (tool :parameters))))))
+    (put! call :notes [])
+    (if problem
+        (str "Nothing was run: " problem ".")
+        ;; Only :yes runs it.
+        (match (decide agent call)
+          (:yes (run-allowed agent call tool))
+          (:no "Nothing was run: the user said no to this.")
+          (reason (str "Nothing was run: "
+                       (if (string? reason)
+                           reason
+                           "it was not allowed")))))))
 
 (def- (answer-call! agent call text)
   (push! (agent :messages) (llm/tool-result call text))
@@ -138,30 +161,36 @@
 (def- (seconds-since start)
   (quotient (- (current-jiffy) start) (jiffies-per-second)))
 
-(def- (ask-model agent)
-  (let ((request (copy (agent :request))))
+(def (request-of agent)
+  "The request that asks for the next reply, as a new table for llm/stream."
+  (let ((request (copy (agent :request)))
+        (tools (tools-of agent)))
     (put! request :messages (agent :messages))
-    (unless (empty? (agent :tools))
-      (put! request
-            :tools (map (fn (tool) (llm/tool (tool :name) (tool :description) (tool :parameters))) (agent :tools))))
-    (set! (agent :partial) (buffer))
-    (let ((reply (llm/stream (agent :provider)
-                             request
-                             (fn (event)
-                               (when (eq? (event :type) :text) (buffer-push! (agent :partial) (event :text)))
-                               ;; :tool comes when the whole call is here.
-                               (unless (eq? (event :type) :tool-call) (tell agent event))))))
-      (thread/atomically (set! (agent :partial) nil) (push! (agent :messages) (reply :message)))
-      reply)))
+    (unless (empty? tools)
+      (put! request :tools (map (fn (tool) (llm/tool (tool :name) (tool :description) (tool :parameters))) tools)))
+    request))
 
-(def- (status-of agent reply requests start)
-  (let ((usage (or (reply :usage) {})))
-    (add-cost! agent usage)
-    {:type :status
-     :requests requests
-     :context (+ (get usage "prompt_tokens" 0) (get usage "completion_tokens" 0))
-     :cost (agent :cost)
-     :seconds (seconds-since start)}))
+(def- (tokens usage)
+  (+ (get usage "prompt_tokens" 0) (get usage "completion_tokens" 0)))
+
+(def- (stream-reply agent)
+  (set! (agent :partial) (buffer))
+  (let ((reply (llm/stream (agent :provider)
+                           (request-of agent)
+                           (fn (event)
+                             (when (eq? (event :type) :text) (buffer-push! (agent :partial) (event :text)))
+                             ;; :tool comes when the whole call is here.
+                             (unless (eq? (event :type) :tool-call) (tell agent event))))))
+    (thread/atomically (set! (agent :partial) nil) (push! (agent :messages) (reply :message)))
+    (add-cost! agent (reply :usage))
+    (set! (agent :context) (tokens (or (reply :usage) {})))
+    reply))
+
+(def- (ask-model agent)
+  (plugin/around (agent :plugins) (fn (plugin next) (plugin/ask plugin agent next)) (fn () (stream-reply agent))))
+
+(def- (status-of agent requests start)
+  {:type :status :requests requests :context (agent :context) :cost (agent :cost) :seconds (seconds-since start)})
 
 (def (dollars cost)
   "A cost as text, to a hundredth of a cent."
@@ -194,7 +223,7 @@
     (let loop ((requests 1))
       (let ((reply (ask-model agent))
             (calls (llm/tool-calls reply))
-            (status (status-of agent reply requests start))
+            (status (status-of agent requests start))
             (final (- (length calls) 1)))
         (tell agent status)
         (for ((call :in calls) (i :range 0 (length calls)))
@@ -284,7 +313,7 @@
   :system    text that tells the model what it is doing; none
   :tools     the tools it may use; none
   :ask?      whether to ask before running a tool; #t
-  :reviewer  a function that judges a call, so that only some are asked about; none
+  :plugins   an array of plugins, the outermost first; none
   :limit     the most requests to the model in one turn; 200
   :request   more options for llm/stream, such as {:max-tokens 8000}; none"
   (let ((request (copy (get options :request {})))
@@ -293,11 +322,12 @@
                      :request request
                      :tools (get options :tools [])
                      :ask? (get options :ask? #t)
-                     :reviewer (options :reviewer)
+                     :plugins (get options :plugins [])
                      :limit (get options :limit 200))))
     (put! request :model (options :model))
-    (when (options :system) (push! (agent :messages) (llm/system (options :system))))
     (push! (agent :watchers) (self))
+    (let ((system (reduce (fn (text plugin) (plugin/system plugin text)) (or (options :system) "") (agent :plugins))))
+      (unless (equal? system "") (push! (agent :messages) (llm/system system))))
     (set! (agent :thread) (thread/spawn-named 'agent serve agent))
     (thread/daemon! (agent :thread))
     agent))

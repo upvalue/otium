@@ -82,6 +82,7 @@
        (if (and (item :id) (not (item :ending)))
            (put! item :ending ending)
            (add-item! :note ending))))
+    ((:note) (add-item! :note (setup/visible (event :text))))
     ((:status) (put! model :status event))
     ((:done)
      (put! model :busy? #f :asking nil)

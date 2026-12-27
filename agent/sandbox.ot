@@ -11,6 +11,8 @@
 (ns agent.sandbox)
 
 (require agent.command :as command)
+(require agent.plugin :as plugin)
+(require otium.cli :as cli)
 (require otium.process :as process)
 
 ;; In the home directory. Nothing in the sandbox can read or change these.
@@ -49,6 +51,7 @@
    "Library/Mobile Documents"])
 
 (defclass Sandbox
+  :is plugin/Plugin
   ;; :macos or :linux
   system
   home
@@ -206,3 +209,59 @@ uname -s; PATH=/usr/bin:/bin command -v bwrap || echo")
   (if (find (fn (sign) (string-contains? output sign)) SIGNS)
       #t
       #f))
+
+;; --- The plugin -------------------------------------------------------------
+
+(def- LIMITS
+  " Commands run in a sandbox: they can change files only in the project and the temporary directories, can't use the network except to reach this machine, and can't read places such as ~/.ssh and ~/Documents. Git works, but not changes to its hooks or its config.")
+
+(def- OUTSIDE
+  {"type" "boolean"
+   "description" "Run it outside the sandbox, with all of the user's permissions. Only for what the task needs and the sandbox stops, such as installing packages or pushing."})
+
+(def- STOPPED
+  "[The sandbox may have stopped this. If the task needs it, ask for the command again with outside set to true, and say in the description why. Some of it may have run already.]")
+
+(def- (outside? call)
+  (get (call :arguments) "outside" #f))
+
+(defmethod (plugin/tools (box Sandbox) agent tools)
+  (map (fn (tool)
+         (if (equal? (tool :name) "shell")
+             (let ((parameters (tool :parameters)))
+               (put (put tool :description (str (tool :description) LIMITS))
+                    :parameters (put parameters "properties" (put (parameters "properties") "outside" OUTSIDE))))
+             tool))
+       tools))
+
+;; :sandbox is for other plugins to see.
+(defmethod (plugin/allow (box Sandbox) agent call next)
+  (put! call
+        :sandbox (if (outside? call)
+                     :outside
+                     :inside))
+  (when (outside? call) (push! (call :notes) "Outside the sandbox"))
+  (next))
+
+(defmethod (plugin/run (box Sandbox) agent call next)
+  (if (outside? call)
+      (next)
+      (let ((launch (or (call :launch) command/run))
+            (failed? #f))
+        (put! call
+              :launch (fn (path arguments seconds emit)
+                        (let ((program (wrap box path arguments))
+                              (result (launch (program 0) (program 1) seconds emit)))
+                          (set! failed? (not (equal? (get result :exit) 0)))
+                          result)))
+        (let ((text (next)))
+          (if (and failed? (stopped? text))
+              (str text "\n" STOPPED)
+              text)))))
+
+(def plugin
+  {:options '((flag no-sandbox (names "--no-sandbox") (help "Give commands all of your permissions")))
+   :start (fn (arguments _)
+            (unless (cli/ref arguments 'no-sandbox)
+              (or (make-sandbox)
+                  (error "there is no sandbox on this system: install bubblewrap, or use --no-sandbox"))))})

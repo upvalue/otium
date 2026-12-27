@@ -1,0 +1,68 @@
+;; agent/plugin.ot -- what a plugin can change about an agent.
+;;
+;; A plugin is an instance of a class that is a Plugin, with methods for the
+;; functions below that it has something to do with. The others leave things as
+;; they are. An agent has its plugins in order, and the first is the outermost:
+;; it sees a call before the others, and what comes back after them.
+;;
+;;   (defclass Careful :is plugin/Plugin)
+;;   (defmethod (plugin/allow (_ Careful) agent call next)
+;;     (if (string-contains? ((call :arguments) "command") "sudo")
+;;         "sudo is not used here"
+;;         (next)))
+;;
+;; Reloading a file with methods changes agents that are running.
+;;
+;; A call is a table with :id, :name and :arguments, which are what the user
+;; gets to see and shouldn't be changed. Plugins can add to it, for each other
+;; and for these:
+;;   :notes   an array of lines to show with the call, to add to with push!
+;;   :launch  what starts the tool's programs, in place of command/run, with
+;;            the same arguments
+;;
+;; For interfaces to offer it, a plugin's file defines a table called plugin:
+;;   :options  what it adds to the command line, as in otium.cli
+;;   :start    called with the parsed command line and the :provider, :model and
+;;             :request of the agent. Returns the plugin, or nil when it isn't
+;;             wanted. An error keeps the agent from starting
+
+(ns agent.plugin)
+
+(defabstract Plugin)
+
+(defgeneric (system plugin text)
+  "The system message, given what it is so far. Called once, when the agent starts.")
+
+(defgeneric (tools plugin agent tools)
+  "The tools, given what they are so far. Called often, and should not change the ones it gets.")
+
+(defgeneric (ask plugin agent next)
+  "Ask the model for a reply, which next does, with the agent's messages as they are by then.")
+
+(defgeneric (allow plugin agent call next)
+  "Decide whether a call may run: :yes, :no for the user's refusal, or text that tells the model why not. next asks the user, unless they don't want to be asked. After an error the user is asked in any case.")
+
+(defgeneric (run plugin agent call next)
+  "Run a call that was allowed, which next does, and return the text for the model.")
+
+(defmethod (system (_ Plugin) text)
+  text)
+
+(defmethod (tools (_ Plugin) agent tools)
+  tools)
+
+(defmethod (ask (_ Plugin) agent next)
+  (next))
+
+(defmethod (allow (_ Plugin) agent call next)
+  (next))
+
+(defmethod (run (_ Plugin) agent call next)
+  (next))
+
+(def (around plugins operation innermost)
+  "Call (operation plugin next) for the first plugin, whose next does the same for the one after it, and so on to innermost."
+  (let loop ((i 0))
+    (if (= i (length plugins))
+        (innermost)
+        (operation (plugins i) (fn () (loop (+ i 1)))))))

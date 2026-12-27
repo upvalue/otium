@@ -1,0 +1,94 @@
+;; Run by tests/agent/tests.py, whose server plays the model:
+;; it asks for a command for each case, in this order.
+(require agent.core :as agent)
+(require agent.plugin :as plugin)
+(require agent.shell :as shell)
+(require llm.chat :as llm)
+(require otium.process :as process)
+(require otium.test :refer (check report))
+(require otium.thread :as thread :refer (receive))
+
+(def seen [])
+
+;; Notes what passes, on the way in and out.
+(defclass Outer
+  :is plugin/Plugin)
+
+;; Does what a command's text says.
+(defclass Inner
+  :is plugin/Plugin)
+
+(def (says? call word)
+  (string-contains? ((call :arguments) "command") word))
+
+(defmethod (plugin/system (_ Outer) text)
+  (str text " outer"))
+
+(defmethod (plugin/system (_ Inner) text)
+  (str text " inner"))
+
+(defmethod (plugin/run (_ Outer) agent call next)
+  (push! seen :outer)
+  (let ((text (next)))
+    (push! seen :outer-after)
+    text))
+
+(defmethod (plugin/run (_ Inner) agent call next)
+  (push! seen :inner)
+  (when (says? call "break-run") (error "broken run"))
+  (next))
+
+(defmethod (plugin/allow (_ Inner) agent call next)
+  (cond
+    ((says? call "refuse") "not on a Saturday")
+    ((says? call "break-allow") (error "broken allow"))
+    ((says? call "nonsense") nil)
+    (else (next))))
+
+(def mark (process/getenv "MARK"))
+
+;; Say something and return the results of the turn, answering no to what is asked.
+(def approvals [])
+
+(def (turn! agent)
+  (agent/say! agent "go")
+  (let loop ((results []))
+    (receive ({:event event}
+              (case (event :type)
+                ((:approval) (push! approvals event) (agent/answer! agent (event :id) :no) (loop results))
+                ((:result) (push! results (event :text)) (loop results))
+                ((:done) (check "the turn finished" :finished (event :reason)) results)
+                (else (loop results)))))))
+
+(def helper
+  (agent/start {:provider (llm/provider (process/getenv "LLM_URL"))
+                :model "test"
+                :system "start"
+                :tools [shell/tool]
+                :ask? #f
+                :plugins [(make Outer) (make Inner)]}))
+
+(check "each plugin adds to the system message, in order" "start outer inner" (((helper :messages) 0) "content"))
+
+(def (starts name expected text)
+  (check name expected (substring text 0 (min (string-length text) (string-length expected)))))
+
+(let ((results (turn! helper)))
+  (starts "a command runs" "fine\n[exit status 0]" (results 0))
+  (starts "a plugin says no, and why" "Nothing was run: not on a Saturday" (results 1))
+  (starts "after an error the user is asked" "Nothing was run: the user said no" (results 2))
+  (starts "what isn't an answer is a no" "Nothing was run: it was not allowed" (results 3))
+  (starts "an error comes before the command runs" "The tool failed: broken run" (results 4)))
+(check "only the error was asked about" 1 (length approvals))
+(check "with what went wrong" ["Not checked: broken allow"] ((approvals 0) :notes))
+(check "the first plugin is outermost" [:outer :inner :outer-after :outer :inner] seen)
+(check "nothing else ran" #f (file-exists? mark))
+
+;; An agent that is running has the new method.
+(defmethod (plugin/allow (_ Inner) agent call next)
+  "changed")
+
+(starts "a method can be replaced" "Nothing was run: changed" ((turn! helper) 0))
+
+(agent/close! helper)
+(report "agent plugin")

@@ -167,6 +167,7 @@
      ;; refusal or a status.
      (note (setup/result-ending (event :text)))
      nil)
+    ((:note) (note (event :text)) nil)
     ((:status) (note (setup/status-text event)) nil)
     ((:done) (on-done event))
     (else nil)))

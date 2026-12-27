@@ -8,9 +8,13 @@
 
 (ns agent.review)
 
+(require agent.core :as agent)
+(require agent.plugin :as plugin)
 (require agent.review-prompt :as prompt)
 (require llm.chat :as llm)
+(require otium.cli :as cli)
 (require otium.json :as json)
+(require otium.process :as process)
 (require otium.thread :as thread)
 
 ;; --- What the model is shown ------------------------------------------------
@@ -184,3 +188,58 @@ Returns a table with :decision, :allow or :ask. It also has :risk, :authorizatio
                                 (read-reply (llm/text reply)))))
                 (put! result :usage (reply :usage))
                 result)))))
+
+;; --- The plugin -------------------------------------------------------------
+
+;; Runs what the review allows, and leaves the rest to the user.
+(defclass Reviewer
+  :is plugin/Plugin
+  provider
+  request)
+
+(def REVIEWER "openai/gpt-6-luna")
+
+(def- (note review)
+  (if (review :problem)
+      (str "Not reviewed: " (review :problem))
+      (str "Reviewer: " (review :risk) " risk, " (review :authorization) " authorization. " (review :reason))))
+
+(defmethod (plugin/allow (reviewer Reviewer) agent call next)
+  (if (not (agent :ask?))
+      (next)
+      (let ((arguments (call :arguments))
+            (review (review (reviewer :provider)
+                            (reviewer :request)
+                            (agent :messages)
+                            (arguments "command")
+                            {:directory (current-directory)
+                             :description (arguments "description")
+                             :sandbox (get call :sandbox :none)})))
+        (agent/add-cost! agent (review :usage))
+        (if (eq? (review :decision) :allow)
+            :yes (begin
+                   (push! (call :notes) (note review))
+                   (next))))))
+
+;; On another server than OpenRouter, the reviewer is the agent's own model
+;; unless one is named.
+(def- (start arguments settings)
+  (when (cli/ref arguments 'auto)
+    (let ((elsewhere? (process/getenv "LLM_URL"))
+          (request {:model (or (cli/ref arguments 'reviewer)
+                               (process/getenv "AGENT_REVIEWER")
+                               (if elsewhere?
+                                   (settings :model)
+                                   REVIEWER))}))
+      (unless elsewhere? (put! request :reasoning {"effort" "low"}))
+      (make Reviewer :provider (settings :provider) :request request))))
+
+(def plugin
+  {:options '((flag auto
+                    (names "--auto")
+                    (help "Have a model review commands, and ask only about those it doesn't allow"))
+              (option reviewer
+                      (names "--reviewer")
+                      (metavar "NAME")
+                      (help "The model that reviews for --auto; AGENT_REVIEWER if left out")))
+   :start start})

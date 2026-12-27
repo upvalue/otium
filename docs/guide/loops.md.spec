@@ -6,7 +6,8 @@ prompt: |
   reach for first. Shorter sections at the end cover `dotimes` and
   Scheme-style named `let` recursion. Theme every example around a dragon
   tending its hoard: counting coins, sorting gems, weighing treasure, guarding
-  the cave.
+  the cave. Point out that, unlike nested loops or Clojure's `for`, the clauses
+  of one `for` step together.
 ---
 
 ## Theme
@@ -76,7 +77,11 @@ once, near the top.
 - **Named `let`.** `(let loop ((x init) ...) ... (loop next ...))`, the
   Scheme tail-recursive loop. Use it when the work doesn't fit `for`'s
   clauses, such as walking a nested structure. One example.
-- One sentence on `while` for loops driven by mutable state.
+- One sentence on `while` for loops driven by mutable state, with a link to
+  [Control flow](control-flow.md).
+- One sentence saying that `map`, `filter` and `reduce` are often shorter when
+  a loop only transforms one collection, with a link to
+  [Data structures](data-structures.md).
 
 Keep the guide short. Show the expected result in a comment after each
 example, e.g. `; => 67`.

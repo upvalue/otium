@@ -1,6 +1,6 @@
 // Pi extension for tools/generate-docs.
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +22,10 @@ export default function docsPi(pi) {
   pi.registerTool({
     name: 'run_otium',
     label: 'Run Otium',
-    description: 'Run an Otium program with ./otium and return its output and exit status.',
+    description: 'Run an Otium program with ./otium and return its output and exit status. ' +
+      'The program is saved as example.ot in an empty directory. Pass files to put more files ' +
+      'beside it, and args to replace the command line, such as ["lint", "example.ot"] or ' +
+      '["-L", "src", "example.ot"].',
     promptSnippet: 'Run Otium code to check that an example works',
     promptGuidelines: [
       'Use run_otium to check every code example before putting it in the document. ' +
@@ -30,16 +33,33 @@ export default function docsPi(pi) {
     ],
     parameters: {
       type: 'object',
-      properties: { code: { type: 'string', description: 'Otium source to run as a program' } },
+      properties: {
+        code: { type: 'string', description: 'Otium source to run as a program' },
+        files: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          description: 'More files to write first: relative path to contents',
+        },
+        args: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Arguments for ./otium (default: ["example.ot"])',
+        },
+      },
       required: ['code'],
     },
     async execute(_id, params, signal) {
       const dir = await mkdtemp(path.join(tmpdir(), 'otium-docs-'));
       try {
-        const file = path.join(dir, 'example.ot');
-        await writeFile(file, params.code);
+        const files = { ...params.files, 'example.ot': params.code };
+        for (const [name, text] of Object.entries(files)) {
+          const file = path.resolve(dir, name);
+          if (!file.startsWith(dir + path.sep)) throw new Error(`${name} is outside the directory`);
+          await mkdir(path.dirname(file), { recursive: true });
+          await writeFile(file, text);
+        }
         const { code, output } = await new Promise((resolve) => {
-          execFile(path.join(root, 'otium'), [file], { cwd: dir, timeout: 20000, signal },
+          execFile(path.join(root, 'otium'), params.args ?? ['example.ot'], { cwd: dir, timeout: 20000, signal },
             (error, stdout, stderr) => resolve({
               code: error ? (error.killed ? 'timeout' : error.code ?? 1) : 0,
               output: stdout + stderr,

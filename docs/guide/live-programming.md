@@ -1,190 +1,205 @@
 # ✨ Live programming
 
-Restarting a program to try a small change can lose the state you were working
-with. Otium lets you replace code while keeping that state, so you can change a
-function and inspect the result of calling it again in the same process.
+Restarting a program throws away the state it has built up. When you are
+tracking down a bug or tuning how something looks, that state is often what you
+wanted to keep: collected data, an open connection, or a window scrolled to the
+right spot. Otium lets you change code in a running process so you can adjust
+behavior without starting over. This is most useful in interactive programs such
+as a [User interface](ui.md), where getting back to the same screen takes time.
 
-Namespace bindings let existing callers find new definitions, while `defonce`
-keeps state across reloads. The development server lets you evaluate Otium and
-load edited files into a running program.
+## Start a program with the development server
 
-## Redefinition reaches existing callers
-
-A namespace binding is a named place for a value. Code that refers to that
-binding sees its current value, even if the caller was defined earlier.
-
-A saved function value, however, keeps its old code:
+To work against a running program, start it with the development server enabled.
+The examples below use a small weather station in `station.ot` that records a
+reading every second and prints it.
 
 ```otium
-(def (greet name) (str "Hello, " name))
-(def (caller) (greet "Ada"))
+(ns station
+  (:require (otium.thread :as thread)))
 
-(def saved greet)
-(def callback (fn (name) (greet name)))
+(defonce readings [])
 
-(def (greet name) (str "Hi, " name))
+(def (take-reading)
+  (let ((n (count readings)))
+    {:temp (+ 20 (/ (modulo (* n 7) 10) 2.0))
+     :humidity (+ 45 (modulo (* n 3) 20))}))
 
-(list (caller) (saved "Ada") (callback "Ada"))
-; => ("Hi, Ada" "Hello, Ada" "Hi, Ada")
+(def (format-reading r)
+  (str (r :temp) " C"))
+
+(def (step!)
+  (let ((r (take-reading)))
+    (push! readings r)
+    (println (format-reading r))))
+
+(def (run!)
+  (while #t
+    (step!)
+    (thread/sleep 1)))
+
+(defonce worker (thread/spawn run!))
 ```
 
-Both `caller` and `callback` follow the redefinition. Although the wrapper was
-created earlier, it looks up `greet` each time it runs. `saved` holds the
-original function.
-
-The same rule applies to qualified references such as `tools/handler`. When a
-library retains a callback, pass a forwarding function if it should follow
-future redefinitions. Match the handler's arguments, as `callback` does above.
-
-Replacing a definition does not rewrite a call already executing. That call
-continues its existing code; subsequent calls through the binding use the
-replacement.
-
-## Keep state, replace code
-
-Use ordinary `def` for functions and values you want reevaluated on every load,
-and `defonce` for application state you want to preserve.
-
-```otium
-(defonce model {:count 0})
-(put! model :count 7)
-
-; Evaluating this definition again leaves model alone.
-(defonce model {:count 0})
-(get model :count)
-; => 7
-
-(def step 1)
-(def step 2)
-step
-; => 2
-```
-
-Once the binding exists, `defonce` skips its initializer, so editing that
-initializer does not reset existing state. Change the live state explicitly when
-you need to reset or migrate it.
-
-Keep reloadable definitions separate from startup actions. Reloading a file also
-reevaluates its top-level expressions, so opening a window or starting a loop at
-top level may repeat that action.
-
-## Reload a namespace
-
-`require` normally reuses a loaded module. Add `:reload` to evaluate its file
-again:
-
-```otium
-(require otium.extra :as extra :reload)
-```
-
-Reloading follows the same rules as evaluating definitions individually:
-
-- Ordinary `def` bindings are replaced; `defonce` state survives.
-- Existing namespace callers see replacements; saved function values keep their
-  old code.
-- Definitions removed from the file remain in the namespace.
-- Reload is not atomic. If a form fails, earlier forms have already taken
-  effect.
-- Dependencies are not automatically reloaded. Reload changed dependencies
-  explicitly.
-
-Macro expansions are already part of their callers. After changing a macro,
-reload the definitions that use it.
-
-See [Namespaces](namespaces.md) for module names, aliases and load paths.
-
-## Work against a running program
-
-The development server accepts requests over a local socket. Evaluation happens
-in the running program, with access to its namespace bindings and state.
-
-From the repository root, start a headless session using the counter example:
+Start the station and leave it running in one terminal:
 
 ```sh
-./otium serve examples/reload.ot
+./otium serve station.ot
 ```
 
-`serve` loads the file, then keeps the process available for development
-requests. For an application that already has its own running loop, start it
-with `./otium --dev FILE` instead.
+`otium serve` loads `station.ot`, opens a local Unix socket for the development
+server, and keeps the process alive while `worker` prints a temperature once a
+second. The station uses [`spawn`](/reference/otium.thread/#spawn) and
+[`sleep`](/reference/otium.thread/#sleep) from
+[otium.thread](/reference/otium.thread/) so the background loop sleeps without
+blocking the server. For a program that already has its own main loop, such as a
+GUI window, pass `--dev` instead (`./otium --dev app.ot`).
 
-In another terminal, find the process:
+## Inspect and change the running program
+
+In another terminal, use `tools/otium-dev` to talk to the running station. Each
+invocation sends one request and prints the answer. If you have more than one
+server running, `tools/otium-dev ls` lists them and `--pid N` picks one.
+
+Ask the station how many readings it has collected so far and inspect the latest
+one:
 
 ```sh
-tools/otium-dev ls
+tools/otium-dev eval --ns station '(count readings)'
+tools/otium-dev eval --ns station '(last readings)'
+```
+
+Without `--ns`, expressions run in the `user` namespace, where you can still
+reach the station by qualified name, such as `(count station/readings)`.
+
+Now change how readings are printed. Edit `format-reading` in `station.ot` to
+include humidity:
+
+```otium
+(def (format-reading r)
+  (str (r :temp) " C, " (r :humidity) "% humidity"))
+```
+
+Load the edited file into the running process:
+
+```sh
+tools/otium-dev load station.ot
+```
+
+The very next line printed in the first terminal includes humidity, and
+`readings` still holds every reading taken before the reload.
+
+Keep real changes in your `.ot` files and load them. Use `eval` for questions,
+inspections, and small experiments. If you define something only with `eval`, it
+disappears the next time the program starts.
+
+If you are working inside a REPL rather than through `tools/otium-dev`, reload a
+module on your load path with [`require`](/reference/otium.core/#require) and
+`:reload`:
+
+```otium
+(require station :reload)
+```
+
+## What a load updates
+
+When a file is loaded again, every top-level form runs in order:
+
+- [`def`](/reference/otium.core/#def) replaces the existing binding. Reloading
+  `station.ot` gives `format-reading` its new function.
+- [`defonce`](/reference/otium.core/#defonce) keeps the existing binding if it
+  is already defined, skipping its initializer. That is why `readings` keeps its
+  history and `worker` does not spawn a second background thread.
+
+Existing callers see redefined functions automatically because a namespace
+binding is looked up when it is called. `step!` calls `format-reading` by name
+on each tick, so the next tick runs the new version without needing to restart
+`worker` or redefine `step!`.
+
+## What does not follow a reload
+
+Two things keep running their old code after a reload: saved function values and
+loops that are already executing.
+
+If you store a function value directly in a variable, table, or callback slot,
+that value points to the function object that existed at the time you saved it.
+Redefining the name later does not change the saved value:
+
+```otium
+(def (check-heat r)
+  (if (> (r :temp) 23) "warm" "ok"))
+
+(def saved-callback check-heat)
+(def live-callback (fn (r) (check-heat r)))
+
+(def (check-heat r)
+  (if (> (r :temp) 22) "hot" "ok"))
+
+(saved-callback {:temp 23.5 :humidity 50}) ; => "warm"
+(live-callback {:temp 23.5 :humidity 50})  ; => "hot"
+```
+
+When a retained callback should follow redefinitions, wrap it in a
+[`fn`](/reference/otium.core/#fn) that calls the function by name. Each call
+then looks up the current binding.
+
+A loop that is already running behaves the same way. In `station.ot`, `worker`
+is already inside `run!`. If you edit `run!` to sleep for 5 seconds instead of 1
+and reload the file, the active `while` loop keeps sleeping for 1 second. Only
+functions called on each iteration, like `step!` and `format-reading`, pick up
+changes on the next pass.
+
+## What a load leaves behind
+
+Reloading a file evaluates what is currently in the file; it does not reset the
+namespace first.
+
+- **Deleted definitions stay defined.** If you remove a helper function from
+  `station.ot` and load the file, the old binding remains in the `station`
+  namespace until you restart the process. Code that still calls it will appear
+  to work until the next fresh run.
+- **Failed loads are not atomic.** If form 4 in a file raises an error, forms 1
+  through 3 have already taken effect. Fix the error and load the file again.
+- **Macros do not reexpand existing callers.** Redefining a macro updates future
+  expansions, not functions that were already expanded with the old macro.
+  Reload the files or definitions that use the macro after changing it; see
+  [Macros](macros.md).
+
+## Changing classes while instances exist
+
+When you reload a [`defclass`](/reference/otium.core/#defclass) form, existing
+instances migrate to the new slot layout on demand rather than breaking; see
+[Records and classes](classes.md).
+
+## When code is stuck or paused
+
+The development server puts a 2-second watchdog on `eval` and `load` requests
+(configurable with `--dev-watchdog=MS`, or `0` to disable). If a request runs
+past the limit, the runtime pauses it and `tools/otium-dev` exits with status 4.
+
+You can also pause a running program on purpose:
+
+```sh
+tools/otium-dev interrupt
+```
+
+While code is paused, the server still answers requests. You can check its state
+and inspect namespace bindings (though not lexical locals inside the suspended
+frame):
+
+```sh
 tools/otium-dev status
+tools/otium-dev eval --ns station '(count readings)'
 ```
 
-With one server, the tool selects it automatically. With several, use `--pid N`
-on each command to select the intended process.
-
-### Evaluate and inspect
-
-`eval` prints the value of the last expression. Its default namespace is `user`;
-use `--ns` to work in an application namespace:
+Once you see what happened, either let the paused code keep going or unwind it:
 
 ```sh
-tools/otium-dev eval --ns demo.counter '(tick!)'
-tools/otium-dev eval --ns demo.counter 'state'
+tools/otium-dev continue
+tools/otium-dev abort
 ```
 
-The first command changes the running counter. The second reads its state
-without changing it.
+`continue` resumes the suspended frame with the code it was already running.
+`abort` unwinds the paused evaluation with an error and leaves the rest of the
+process alive.
 
-The `dev` alias is available in `user` for finding definitions:
-
-```sh
-tools/otium-dev eval '(dev/namespaces)'
-tools/otium-dev eval '(dev/bindings (quote demo.counter))'
-tools/otium-dev eval '(dev/source (quote demo.counter/tick!))'
-```
-
-`dev/source` gives a file and line to open. It searches the file on disk, rather
-than recovering the source of an old function value.
-
-### Edit and load a file
-
-Open `examples/demo/counter.ot`. Its counter state uses `defonce`, and `tick!`
-uses ordinary `def`. Change the increment in `tick!`, save, then load the file:
-
-```sh
-tools/otium-dev load examples/demo/counter.ot
-tools/otium-dev eval --ns demo.counter '(tick!)'
-```
-
-The next tick uses the new increment and the existing counter state. Loading by
-file evaluates that file's forms; it has the same state-preservation and
-partial-failure rules as namespace reload.
-
-Use `eval` for questions and experiments. Put lasting changes in the source file
-and load it, so restarting later reproduces your code changes. Read the load
-response, since a failed load may have changed part of the program.
-
-For a UI, a successful load does not prove that the next frame succeeds. Check
-`tools/otium-dev events` for `frame-error` after reloading, or inspect a capture
-with `tools/otium-dev capture /tmp/frame.png`.
-
-## Recover from a stuck evaluation
-
-The development watchdog pauses long-running evaluations or frames after two
-seconds by default. You can also request a pause with
-`tools/otium-dev interrupt`.
-
-While paused, `eval` and `load` remain available. You can inspect namespace
-state and replace definitions, but not inspect lexical locals in suspended
-calls.
-
-To leave the pause, choose one of these commands:
-
-- `tools/otium-dev continue` resumes the suspended code.
-- `tools/otium-dev abort` unwinds that evaluation, running its cleanup.
-
-Continuing does not restart the suspended call with its new definition. If you
-replaced a function containing an endless loop, abort the old call so a later
-call can use the replacement.
-
-A client timeout does not cancel the computation. Check `status` before retrying
-a command that changes state. Blocking foreign calls must return before Otium
-can pause them.
-
-<!-- generated from live-programming.md.spec sha256:136a470ca900ed5365e83a1385e9bcbbf1f6f001521d13b2e8fa3b1fcc5a2a04 -->
+<!-- generated from live-programming.md.spec sha256:649e12be288c20d68176927f4d5084cfae3dfd2b7ad9c48087187fb45a0759fc -->

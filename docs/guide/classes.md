@@ -1,280 +1,289 @@
 # ✨ Records and classes
 
-Use a table for loose data, such as room descriptions, game settings, or
-anything whose keys vary from value to value. A record fits values that should
-all have the same fields, with errors for misspelt field names. Choose a class
-when behaviour should depend on the kind of value, such as using a sword
-differently from a potion.
+Otium gives you three ways to represent structured data: tables, records, and
+classes. Tables are the default for loose or open-ended data where keys come and
+go; see [Data structures](data-structures.md) for how they work. Reach for a
+record when a value has a fixed set of fields, a misspelt field name should fail
+immediately, and you want a compact layout without dispatch. Reach for a class
+when behaviour should vary by the kind of value through generic functions, or
+when its fields may need to change while a program is running.
 
-Records hold fields. Class instances hold slots, and generic functions choose
-methods based on their arguments' types. Methods belong to the generic function,
-not to an individual class.
-
-The examples build on each other in one session.
+The examples below build pieces of a small text adventure to show how records,
+classes, abstract types, and generic functions fit together.
 
 ## Records
 
-A room's coordinates have a fixed shape. Declare a `Position` record and
-construct it with values in field order:
+Declare a record type with [`defrecord`](/reference/otium.core/#defrecord),
+giving it a name and a parenthesized list of field names. A `Position` record
+holds a room's coordinates:
 
 ```otium
 (defrecord Position (x y))
-(def entrance (record-new Position 2 3))
 
-(entrance :x)                    ; => 2
+(def hall (make-position :x 0 :y 0))
+
+(position? hall)           ; => #t
+(position-x hall)          ; => 0
+(hall :y)                  ; => 0
+
+(set-position-x! hall 2)   ; => 2
+(set! (hall :y) -1)        ; => -1
+(list (hall :x) (hall :y)) ; => (2 -1)
 ```
 
-`record-new` requires every field; missing or extra values are errors. Access
-fields using keywords. An unknown field is also an error.
+`defrecord` generates a constructor (`make-position`), a predicate
+(`position?`), a reader for each field (`position-x`, `position-y`), and a
+writer (`set-position-x!`, `set-position-y!`). Any field omitted from the
+constructor defaults to `nil`. You can also read a field by calling the record
+with a keyword, as in `(hall :y)`, and write it with `(set! (hall :y) -1)`.
+Passing an unknown field keyword to the constructor, reader, or writer raises an
+error.
 
-Fields are mutable by default. You can read and assign through a call, or use
-the explicit record operations:
-
-```otium
-(set! (entrance :x) 4)
-(record-ref entrance :x)         ; => 4
-
-(record-set! entrance :y 5)
-(entrance :y)                    ; => 5
-```
-
-Use `:immutable #t` when fields should not be reassigned:
+Pass `:immutable #t` when a record's fields should never change after
+construction:
 
 ```otium
 (defrecord Exit (direction destination) :immutable #t)
-(def north-exit (record-new Exit :north "Hall"))
 
-(north-exit :destination)        ; => "Hall"
+(def north-door (make-exit :direction :north :destination "Vault"))
+(exit-destination north-door) ; => "Vault"
 ```
 
-Both assignment forms reject writes to an immutable record. Immutability is
-shallow: a field can still contain a mutable value.
+An immutable record has no generated writer functions, and `set!` on its fields
+raises an error. Immutability is shallow: if a field holds an array or table,
+that collection can still be mutated.
 
-Records have no methods or inheritance. Their field lists and mutability cannot
-change while the program runs. You can re-evaluate an unchanged declaration, but
-changing it requires a new record name or restarting the program.
+Records have no inheritance and do not participate in generic dispatch. A
+record's fields and mutability also cannot change in a running process:
+evaluating the same `defrecord` again reuses the type, while changing its field
+list or `:immutable` setting is an error.
 
-## Classes and slots
+## Classes
 
-A class declares the slots its instances hold. A room can have a required name
-and position, with a default visitation flag:
+Declare a class with [`defclass`](/reference/otium.core/#defclass) and construct
+instances with [`make`](/reference/otium.core/#make). Each slot is either a bare
+name (required at construction) or a list with an `:init` default expression:
 
 ```otium
-(defclass Room
+(defclass Troll
   name
-  position
-  (visited :init #f))
+  (awake :init #t))
 
-(def hall (make Room :name "Hall" :position entrance))
+(def guard (make Troll :name "Bridge Troll"))
 
-(hall :visited)                 ; => #f
+(guard :name)           ; => "Bridge Troll"
+(guard :awake)          ; => #t
+(set! (guard :awake) #f) ; => #f
+(guard :awake)          ; => #f
 ```
 
-`make` takes keyword/value pairs. A slot without `:init` is required, so
-omitting `name` or `position` is an error. For each new instance, each omitted
-slot's default is evaluated separately.
+Calling `(make Troll)` without `:name` raises an error because `name` has no
+`:init` clause. Default expressions run each time an instance is constructed
+without that keyword, so a mutable default like `(items :init [])` gives every
+instance its own array.
 
-Read and write slots with the same call syntax used for record fields:
+Slots are read by calling the instance with a keyword and written with `set!`.
+Reading, writing, or passing an unknown slot keyword raises an error. Like
+tables and records, class instances compare by identity under `equal?`.
 
-```otium
-(set! (hall :visited) #t)
-(hall :name)                    ; => "Hall"
-((hall :position) :x)           ; => 4
-```
+## Abstract types and `:is`
 
-Unknown slot names are errors. An instance is not a table: use slot access
-rather than `get` or `put!`. You cannot add a slot to just one instance, though
-a declared slot can hold a table for open-ended data.
+In Otium, concrete classes are final: a class cannot extend another class. If
+you have used CLOS or Java, this is a deliberate difference. Instead of
+inheriting slots from a parent class, you group classes under abstract types
+declared with [`defabstract`](/reference/otium.core/#defabstract) and connect
+them with `:is`.
 
-## Abstract types group classes
-
-An abstract type names a family of types for method dispatch. It has no slots
-and cannot be instantiated. Use `:is` to place a class in that family:
+Abstract types have no slots and cannot be constructed with `make`. They exist
+to name a category for dispatch and type tests. Shared behaviour lives in
+methods written on the abstract type rather than in inherited fields.
 
 ```otium
 (defabstract Item)
 (defabstract Creature)
 
-(defclass Sword :is Item
+(defclass Sword
+  :is Item
+  name
+  (damage :init 5)
   (cursed :init #f))
 
-(defclass Potion :is Item
+(defclass Potion
+  :is Item
+  name
+  (potency :init 3)
   (cursed :init #f))
 
-(defclass Troll :is Creature
-  (wounds :init 3))
+(defclass Troll
+  :is Creature
+  name
+  (awake :init #t))
 
-(defclass Bat :is Creature)
+(defclass Bat
+  :is Creature
+  name
+  (awake :init #t))
+
+(def blade (make Sword :name "Iron Sword"))
+(def elixir (make Potion :name "Sleep Potion"))
+(def cave-bat (make Bat :name "Cave Bat"))
+
+(is-a? blade Sword)    ; => #t
+(is-a? blade Item)     ; => #t
+(is-a? guard Creature) ; => #t
 ```
 
-Classes are final. Unlike CLOS or Java, Otium does not let one class extend
-another class. A class can extend only an abstract type. Abstract types can
-themselves extend an abstract type, and each type has at most one parent.
+Notice that `guard`, constructed earlier, is now a `Creature` too: redeclaring
+`Troll` with `:is Creature` updated the existing class.
 
-Methods specialized on the abstract type provide shared behaviour. Slots are
-never inherited: `Sword` and `Potion` each declare `cursed`. To share a larger
-piece of state, hold another object in a slot, as `Room` holds a `Position`.
+[`is-a?`](/reference/otium.core/#is-a?) tests whether a value belongs to a class
+or any of its abstract ancestors. An abstract type can itself declare `:is`
+another abstract type, and every type sits below `Object`, which also covers
+built-in types such as `Number` and `String`.
 
-Create the game's items and creatures:
+## Generic functions and methods
 
-```otium
-(def sword (make Sword))
-(def potion (make Potion))
-(def troll (make Troll))
-(def bat (make Bat))
-
-(is-a? sword Item)               ; => #t
-```
-
-## Generic functions choose behaviour
-
-A generic function names an operation and declares its fixed argument list.
-Methods supply implementations. In a method parameter such as `(thing Sword)`,
-`Sword` is the type that parameter must match.
+A generic function picks which method to run from the types of its arguments.
+Declare the generic with [`defgeneric`](/reference/otium.core/#defgeneric), then
+attach methods with [`defmethod`](/reference/otium.core/#defmethod):
 
 ```otium
 (defgeneric (describe-thing thing))
 
-(defmethod (describe-thing (thing Item))
-  "An item lies here.")
+(defmethod (describe-thing (item Item))
+  (str (item :name) " (item)"))
 
-(defmethod (describe-thing (thing Creature))
-  "A creature watches you.")
+(defmethod (describe-thing (creature Creature))
+  (str (creature :name)
+       (if (creature :awake) " (awake)" " (asleep)")))
 
-(defmethod (describe-thing (thing Sword))
-  "A steel sword lies here.")
+(defmethod (describe-thing (sword Sword))
+  (str (sword :name) ", damage " (sword :damage)))
 
-(describe-thing sword)           ; => "A steel sword lies here."
-(describe-thing potion)          ; => "An item lies here."
-(describe-thing troll)           ; => "A creature watches you."
-(describe-thing bat)             ; => "A creature watches you."
+(describe-thing elixir)   ; => "Sleep Potion (item)"
+(describe-thing blade)    ; => "Iron Sword, damage 5"
+(describe-thing cave-bat) ; => "Cave Bat (awake)"
 ```
 
-An abstract-type method applies to every class in its family. The `Sword` method
-wins over the `Item` method because it is more specific. An unspecialized
-parameter, written as just a name, accepts any value. Built-in values also have
-dispatch classes, such as `Number` and `String`.
+When `(describe-thing blade)` runs, both the `Item` method and the `Sword`
+method apply. `Sword` is more specific than `Item`, so Otium runs the `Sword`
+method. For `elixir`, only the `Item` method applies. A bare parameter without a
+type specializes on `Object` and matches any value.
 
-### Dispatch on both arguments
-
-Using an item depends on both the item and its target. Specialize both
-parameters:
+Generic functions dispatch on all of their arguments, not just the first:
 
 ```otium
 (defgeneric (use item target))
 
 (defmethod (use (item Item) (target Creature))
-  "Nothing happens.")
+  (str "Nothing happens to " (target :name) "."))
 
-(defmethod (use (item Sword) (target Troll))
-  "The troll retreats.")
+(defmethod (use (sword Sword) (troll Troll))
+  (str (sword :name) " strikes " (troll :name) " for " (sword :damage) " damage."))
 
-(defmethod (use (item Potion) (target Bat))
-  "The bat falls asleep.")
+(defmethod (use (potion Potion) (bat Bat))
+  (set! (bat :awake) #f)
+  (str (bat :name) " falls asleep."))
 
-(use sword troll)               ; => "The troll retreats."
-(use potion bat)                ; => "The bat falls asleep."
-(use sword bat)                  ; => "Nothing happens."
+(use blade guard)     ; => "Iron Sword strikes Bridge Troll for 5 damage."
+(use elixir cave-bat) ; => "Cave Bat falls asleep."
+(use blade cave-bat)  ; => "Nothing happens to Cave Bat."
 ```
 
-A method wins only if it is at least as specific in every argument position and
-more specific in at least one. If two applicable methods are tied, with neither
-more specific overall, the call raises an ambiguity error.
+One method is more specific than another only if every one of its parameter
+types is at least as specific as the corresponding parameter of the other, and
+at least one is strictly more specific. If you defined both
+`(use (sword Sword) (target Creature))` and `(use (item Item) (troll Troll))`,
+neither would beat the other for `(use blade guard)`. Otium treats that tie as
+an ambiguity error instead of picking left-to-right; defining a method for
+`(Sword Troll)` resolves it.
 
-For example, methods for `(Sword, Creature)` and `(Item, Troll)` would conflict
-on a sword used on a troll. A method for `(Sword, Troll)` resolves that
-conflict. Definition order does not break ties.
+You can add or replace methods at any time in a running program. Defining a
+method with the same signature replaces the previous one without restarting.
 
-## Calling the next method
+## Calling the next method and `:around`
 
-A specialized method can build on a more general one. Put `:next` followed by a
-local name immediately after the method signature. Call that name with all
-arguments explicitly:
+A more specific method often wants to build on a less specific one. Add
+`:next name` right after the method signature to bind a local procedure that
+invokes the remaining applicable methods (or `#f` if none remain). Pass every
+argument explicitly when calling it:
 
 ```otium
-(defmethod (describe-thing (thing Sword)) :next next
-  (string-append (next thing) " Its blade is steel."))
+(defmethod (describe-thing (troll Troll))
+  :next next
+  (str (next troll) ", guarding the bridge"))
 
-(describe-thing sword)
-; => "An item lies here. Its blade is steel."
+(describe-thing guard) ; => "Bridge Troll (asleep), guarding the bridge"
 ```
 
-This replaces the earlier `Sword` method. `next` calls the less-specific `Item`
-method, not the replaced definition. You can choose the local name; its value is
-`#f` when no next method exists.
-
-Redefining a method with the same signature and qualifier replaces it.
-Subsequent generic calls use the new method, so behaviour can change without
-recreating the game's objects.
-
-### Around methods
-
-An `:around` method wraps the primary methods. It can call the next method and
-alter its result, or return without calling it.
-
-Here, cursed items misfire before any primary `use` method runs:
+When a concern cuts across several methods, attach an `:around` method. Around
+methods run outside primary methods: they can inspect arguments, short-circuit
+the call, or delegate to the primary method through `:next`. Here, an `:around`
+method on `use` makes any cursed item misfire without touching the primary
+methods:
 
 ```otium
-(defmethod :around (use (item Item) (target Creature)) :next next
+(defmethod :around (use (item Item) (target Creature))
+  :next next
   (if (item :cursed)
-      "The curse turns the item against you."
+      (str (item :name) " misfires.")
       (next item target)))
 
-(use sword troll)               ; => "The troll retreats."
+(def hexed-blade (make Sword :name "Cursed Blade" :cursed #t))
 
-(set! (sword :cursed) #t)
-(use sword troll)
-; => "The curse turns the item against you."
+(use hexed-blade guard) ; => "Cursed Blade misfires."
+(use blade guard)       ; => "Iron Sword strikes Bridge Troll for 5 damage."
 ```
 
-The primary methods remain unchanged. If several around methods apply, the most
-specific wraps the others. Calling `next` eventually reaches the primary
-methods.
+## Changing a class while the program runs
 
-## Changing classes while the game runs
-
-You can change class declarations without replacing existing instances.
-Re-evaluate the full declaration with a new slot:
+Unlike records, classes can gain, lose, or reorder slots while a program is
+running. Redeclaring `Troll` with a new `health` slot updates the class in
+place. Existing instances keep their identity and existing slot values, and pick
+up the new slot's `:init` default on their next access:
 
 ```otium
-(defclass Bat :is Creature
-  (health :init 10))
+(defclass Troll
+  :is Creature
+  name
+  (awake :init #t)
+  (health :init 30))
 
-(bat :health)                   ; => 10
-(describe-thing bat)             ; => "A creature watches you."
+(guard :health) ; => 30
+(guard :name)   ; => "Bridge Troll"
 ```
 
-The existing `bat` picks up `health` when it is accessed. Existing slots keep
-their values, added slots receive their defaults, and removed slots disappear.
-The class keeps its identity, so methods specialized on it still apply.
-
-### Converting old data
-
-When defaults are not enough, specialize `update-instance`. It receives the
-instance with its new slots and a table of its old slot values, keyed by
-keywords.
-
-The troll currently tracks wounds. Replace that with remaining health, using the
-old wounds to calculate the new value. Install the conversion method before
-accessing instances under the new declaration:
+When a class change renames a slot or adds a required slot with no `:init`
+default, Otium cannot fill it automatically. Define a method on
+[`update-instance`](/reference/otium.core/#update-instance), which receives the
+migrating instance and a table of its previous slot values keyed by slot
+keyword:
 
 ```otium
-(defmethod (update-instance (creature Troll) old-slots)
-  (set! (creature :health)
-        (- 20 (get old-slots :wounds 0))))
+(defmethod (update-instance (troll Troll) old-slots)
+  (set! (troll :state)
+        (if (get old-slots :awake) :awake :asleep)))
 
-(defclass Troll :is Creature
-  (health :init 20))
+(defclass Troll
+  :is Creature
+  name
+  state
+  (health :init 30))
 
-(troll :health)                 ; => 17
-((make Troll) :health)          ; => 20
+(guard :state)  ; => :asleep
+(guard :health) ; => 30
 ```
 
-`update-instance` converts existing instances; ordinary `make` uses the new
-declaration's defaults. If you add a required slot without `:init`, the
-conversion method must fill it for existing instances.
+Migration happens lazily when an existing instance is next touched. If
+`update-instance` fails or leaves a new required slot unset, the old slot data
+stays intact so you can fix the updater and try again. For more on reloading
+definitions in a running program, see [Live programming](live-programming.md).
 
-See [Live programming](live-programming.md) for keeping game state across
-reloads.
+## Which to reach for
 
-<!-- generated from classes.md.spec sha256:9da0c1b249a31036d8c4531eb86969c62f96d68c7850739f48671750fc7bede0 -->
+Use a table for ad-hoc maps and data whose keys are not fixed in advance. Use a
+record for plain data with a fixed shape where a typo should be caught
+immediately, and use a class when values need generic dispatch or slots that can
+evolve while the program runs.
+
+<!-- generated from classes.md.spec sha256:716d460b2ebe1aaddcb5e1048b4852a3500aee8a7c11e6670a545331518cda35 -->

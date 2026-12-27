@@ -1,168 +1,193 @@
 # ✨ Values and types
 
-Otium's type predicates distinguish missing data, empty collections, and
-ordinary values. Its equality tests compare numbers by value, data by contents,
-or references by object identity.
+Otium is dynamically typed: values carry their type at runtime, and bindings can
+hold any value. Most of the types look familiar if you have used Scheme or
+Clojure, though a few details behave differently: `nil` and `'()` are separate
+values, numbers have no rationals or bignums, and `equal?` treats tables,
+records, and class instances by identity.
 
-Much will be familiar from Scheme, but `nil` is separate from the empty list,
-there are fewer numeric types, and arrays compare structurally with `equal?`.
+## Kinds of value
 
-## Recognizing values
+These are the values you use in everyday Otium code:
 
-[`type`](/reference/otium.core/#type) returns a keyword describing a value.
-Predicates return `#t` or `#f`.
+| Kind | Example | Predicate |
+| --- | --- | --- |
+| Nil | `nil` | [`nil?`](/reference/otium.core/#nil?) |
+| Boolean | `#t`, `#f` | [`boolean?`](/reference/otium.core/#boolean?) |
+| Integer | `42` | [`int?`](/reference/otium.core/#int?) |
+| Float | `3.14` | [`float?`](/reference/otium.core/#float?) |
+| Character | `#\a` | [`char?`](/reference/otium.core/#char?) |
+| String | `"hello"` | [`string?`](/reference/otium.core/#string?) |
+| Symbol | `'alpha` | [`symbol?`](/reference/otium.core/#symbol?) |
+| Keyword | `:size` | [`keyword?`](/reference/otium.core/#keyword?) |
+| List and pair | `'(1 2 3)`, `'()` | [`list?`](/reference/otium.core/#list?), [`pair?`](/reference/otium.core/#pair?), [`null?`](/reference/otium.core/#null?) |
+| Array | `[1 2 3]` | [`array?`](/reference/otium.core/#array?) |
+| Table | `{:a 1 :b 2}` | [`table?`](/reference/otium.core/#table?) |
+| Function | `(fn (x) (+ x 1))` | [`procedure?`](/reference/otium.core/#procedure?) |
+| Record | `(make-point :x 1 :y 2)` | [`record?`](/reference/otium.core/#record?) |
+| Class instance | `(make Counter)` | [`instance?`](/reference/otium.core/#instance?) |
 
-```otium
-(type [1 2])                                ; => :array
-(list (number? 3.0) (int? 3.0) (float? 3.0)) ; => (#t #f #t)
-```
+Arrays, tables, records, class instances, and pairs can be changed in place.
+Records can opt out of mutation when defined with `:immutable #t`, and pairs are
+usually treated as immutable even though `set-car!` and `set-cdr!` exist. Every
+other value in the table (including strings, numbers, symbols, and keywords) is
+immutable.
 
-The everyday value types are:
+Several of these types have their own guides:
 
-| Values | Predicate | Meaning |
-|---|---|---|
-| `nil` | `nil?` | Absence or a missing result |
-| `'()` | `null?` | The empty list |
-| `#t`, `#f` | `boolean?` | Booleans |
-| `42`, `-7` | `int?` | Bounded integers |
-| `3.5`, `3.0` | `float?` | Double-precision floating-point numbers |
-| `'name` | `symbol?` | Symbolic names |
-| `:name` | `keyword?` | Self-evaluating tags and keys |
-| `#\a` | `char?` | Unicode characters |
-| `"hello"` | `string?` | Immutable Unicode strings |
-| `'(1 . 2)` | `pair?` | Mutable pairs, also used to build lists |
-| `[1 2]` | `array?` | Mutable, growable arrays |
-| `{:a 1}` | `table?` | Mutable, insertion-ordered maps |
-| `#u8(1 2)` | `bytevector?` | Mutable, fixed-length byte sequences |
+- Lists, arrays, and tables are covered in [Data
+  structures](data-structures.md).
+- Strings, characters, symbols, and keywords are covered in [Strings, symbols
+  and keywords](strings.md).
+- Records and class instances are covered in [Records and classes](classes.md).
 
-`number?` accepts both integers and floats. `list?` recognizes proper lists,
-including the empty list; a nonempty proper list is also a pair.
+## What counts as false
 
-Other built-in values have more specialized roles:
-
-- Buffers are mutable string builders, recognized by `buffer?`.
-- Functions are recognized by `procedure?`, and macros by `macro?`.
-- Dynamic params hold dynamically scoped settings and have type `:param`.
-- Restarts represent recovery points and have type `:restart`.
-- Ports represent input or output streams, recognized by `port?`,
-  `input-port?`, and `output-port?`.
-- The end-of-file value is recognized by `eof-object?`.
-
-See [Data structures](data-structures.md) for collections and [Strings, symbols
-and keywords](strings.md) for text and names.
-
-## False values and the empty list
-
-Only `nil` and `#f` are false in a conditional. Everything else is true,
-including the empty list, zero, empty strings, empty arrays, and empty tables.
-
-`nil` means absence. The empty list `'()` is a separate value with type `:null`.
-Use [`nil?`](/reference/otium.core/#nil?) to test for absence and
-[`null?`](/reference/otium.core/#null?) to test for the end of a list.
+Only two values count as false in conditionals such as `if`, `cond`, `and`,
+`or`, `when`, `unless`, and [`not`](/reference/otium.core/#not): `nil` and `#f`.
+Everything else is true, including zero, the empty string, the empty list, empty
+arrays, and empty tables.
 
 ```otium
-(list (nil? nil) (null? nil) (null? '()) (nil? '()))
-; => (#t #f #t #f)
-
-(list (if nil :yes :no)
-      (if #f :yes :no)
-      (if '() :yes :no)
-      (if 0 :yes :no)
-      (if "" :yes :no))
-; => (:no :no :yes :yes :yes)
+(if nil 'yes 'no)  ; => no
+(if #f 'yes 'no)   ; => no
+(if 0 'yes 'no)    ; => yes
+(if "" 'yes 'no)   ; => yes
+(if '() 'yes 'no)  ; => yes
+(if [] 'yes 'no)   ; => yes
+(if {} 'yes 'no)   ; => yes
 ```
 
-In Scheme, only `#f` is false; Otium also treats `nil` as false. Neither
-equality test treats `nil`, `'()`, and `#f` as interchangeable.
+Unlike Scheme (where only `#f` is false and there is no `nil`) and Common Lisp
+(where `nil` and `'()` are the same value), Otium keeps `nil` and `'()`
+separate. `nil` represents a missing value, such as what `get` returns when a
+key is absent or what `if` returns without an else branch. `'()` is the empty
+list.
 
-`not` tests falsiness. `false?` tests specifically for the boolean `#f`, so it
-does not recognize `nil` as a boolean.
+Use `nil?` to test for a missing value and `null?` to test for an empty list:
 
-A missing table lookup returns `nil`. Storing `nil` in a table removes the key;
-use `#f` to store a false boolean value.
+```otium
+(nil? nil)   ; => #t
+(nil? '())   ; => #f
+(null? '())  ; => #t
+(null? nil)  ; => #f
+```
 
 ## Numbers
 
-Otium has integers and floats, with no rationals or bignums.
+Otium has two numeric types: integers and 64-bit IEEE floating-point numbers.
+Both satisfy [`number?`](/reference/otium.core/#number?). Unlike Scheme, Otium
+has no exact rational type and no arbitrary-precision bignums.
 
-Integers range from −2⁶² through 2⁶²−1. Floats use IEEE 754 double precision, so
-fractional arithmetic can involve rounding. `int?` and `float?` test the
-representation: `3.0` is a float even though its value is a whole number.
-
-Division returns an integer when dividing integers exactly. A fractional result
-becomes a float, rather than a Scheme rational. A float operand produces a float
-result.
-
-```otium
-(/ 6 2)   ; => 3
-(/ 7 2)   ; => 3.5
-(/ 6 2.0) ; => 3.0
-```
-
-Use `quotient` for integer division truncated toward zero.
-
-## Choosing an equality test
-
-### Numeric equality with `=`
-
-Use `=` to compare numbers. It compares integers and floats numerically and
-rejects nonnumeric arguments.
-
-Both `equal?` and `eq?` distinguish integers from floats:
+Division with [`/`](/reference/otium.core/#/) returns an integer when two
+integers divide evenly, and a float when there is a remainder. To discard the
+remainder and stay with integers, use
+[`quotient`](/reference/otium.core/#quotient):
 
 ```otium
-(list (= 1 1.0) (equal? 1 1.0) (eq? 1 1.0))
-; => (#t #f #f)
+(/ 6 3)         ; => 2
+(/ 3 2)         ; => 1.5
+(quotient 7 2)  ; => 3
 ```
 
-### Comparing contents with `equal?`
+To convert between integers and floats:
 
-Use [`equal?`](/reference/otium.core/#equal?) for string contents and recursive
-comparisons of pairs, lists, and arrays. Corresponding values must have the same
-type, including numbers inside collections.
+- [`inexact`](/reference/otium.core/#inexact) converts an integer to a float.
+- [`exact`](/reference/otium.core/#exact) converts an integer-valued float (such
+  as `3.0`) to an integer, and raises an error on a fractional float.
+- [`floor`](/reference/otium.core/#floor),
+  [`ceiling`](/reference/otium.core/#ceiling),
+  [`round`](/reference/otium.core/#round), and
+  [`truncate`](/reference/otium.core/#truncate) convert any float directly to an
+  integer.
 
 ```otium
-(equal? "hello" (string-append "hel" "lo")) ; => #t
-(equal? '(1 (2 3)) '(1 (2 3)))             ; => #t
-(equal? [1 [2]] [1 [2]])                  ; => #t
-(equal? {:a 1} {:a 1})                    ; => #f
+(inexact 3)      ; => 3.0
+(exact 3.0)      ; => 3
+(floor 3.7)      ; => 3
+(ceiling 3.2)    ; => 4
+(round 3.5)      ; => 4
+(truncate -3.7)  ; => -3
 ```
 
-Tables, bytevectors, buffers, and functions compare by identity even under
-`equal?`. Separately created tables do not compare equal just because they
-contain the same entries.
-
-### Comparing identity with `eq?`
-
-Use [`eq?`](/reference/otium.core/#eq?) to check whether two references name the
-same object. This is especially useful for mutable values: changing the object
-through one reference also changes what an alias sees.
+Note the difference between `int?` and
+[`integer?`](/reference/otium.core/#integer?): `int?` checks whether a value is
+stored as an integer, while `integer?` follows Scheme and also returns `#t` for
+whole-numbered floats.
 
 ```otium
-(let ((a [1 2])
-      (alias a)
-      (b [1 2]))
-  (list (eq? a alias)
-        (eq? a b)
-        (equal? a b)))
-; => (#t #f #t)
+(int? 3.0)      ; => #f
+(integer? 3.0)  ; => #t
 ```
 
-Symbols and keywords are interned, so matching names compare equal with `eq?`:
+Integers have a fixed signed 63-bit range, from `-4611686018427387904` (`-2^62`)
+to `4611686018427387903` (`2^62 - 1`). Arithmetic with `+`, `-`, and `*` wraps
+silently past those bounds without raising an error:
 
 ```otium
-(eq? 'ready 'ready) ; => #t
-(eq? :ready :ready) ; => #t
+(+ 4611686018427387903 1)  ; => -4611686018427387904
 ```
 
-Use `equal?` for strings, even when comparing literals. String identity does not
-tell you whether their text matches.
+## Equality
 
-### Table keys
+Otium provides three equality predicates, each for a different comparison:
 
-Table key comparison is type-sensitive: `1` and `1.0` are different keys.
-Strings and pairs compare by contents, but mutable keys such as arrays compare
-by identity. Two arrays that satisfy `equal?` can therefore still be distinct
-table keys.
+- [`=`](/reference/otium.core/#=) compares numbers by numeric value, including
+  across integers and floats. It raises an error on non-numbers.
+- [`equal?`](/reference/otium.core/#equal?) compares strings, lists, and arrays
+  by their contents, and numbers of the same type by value. An integer and a
+  float are never `equal?`, even when they are numerically `=`.
+- [`eq?`](/reference/otium.core/#eq?) tests whether two expressions refer to the
+  exact same object. Symbols, keywords, booleans, `nil`, `'()`, characters, and
+  integers with the same value are `eq?`, while two separately allocated
+  strings, lists, or arrays with the same contents are not.
 
-<!-- generated from values.md.spec sha256:7eedb914f0ef02ffb5c4f6c05e01164497dcb26dc39d9f4acbed1dcc75e403e5 -->
+```otium
+(= 1 1.0)                         ; => #t
+(equal? 1 1.0)                    ; => #f
+(equal? "abc" (str "a" "bc"))     ; => #t
+(equal? [1 2] [1 2])              ; => #t
+(equal? '(1 2) (list 1 2))        ; => #t
+
+(eq? :ok :ok)                     ; => #t
+(eq? [1 2] [1 2])                 ; => #f
+(def nums [1 2])
+(eq? nums nums)                   ; => #t
+```
+
+Tables, records, and class instances are `equal?` only to themselves, even when
+two of them hold the exact same keys or field values.
+
+```otium
+(equal? {:a 1} {:a 1})  ; => #f
+
+(defrecord Point (x y))
+(def p1 (make-point :x 1 :y 2))
+(def p2 (make-point :x 1 :y 2))
+(equal? p1 p2)          ; => #f
+(equal? p1 p1)          ; => #t
+```
+
+To compare two records or class instances by content, compare their fields
+directly or write a small predicate:
+
+```otium
+(def (point=? a b)
+  (and (= (a :x) (b :x))
+       (= (a :y) (b :y))))
+
+(point=? p1 p2)  ; => #t
+```
+
+For tables, compare the keys and values you care about. In tests, when insertion
+order matches, comparing their [`str`](/reference/otium.core/#str) output is a
+quick alternative:
+
+```otium
+(def t1 {:a 1 :b 2})
+(def t2 {:a 1 :b 2})
+(and (equal? (t1 :a) (t2 :a)) (equal? (t1 :b) (t2 :b)))  ; => #t
+(equal? (str t1) (str t2))                               ; => #t
+```
+
+<!-- generated from values.md.spec sha256:34f2b2b13a37272f7e9e49d6b3d98acf219b27d361fd40b86c6923e43dc477ea -->

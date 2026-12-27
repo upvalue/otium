@@ -1,256 +1,458 @@
 # ✨ User interface
 
-`otium.ui` lets you build graphical windows from buttons, text fields, labels
-and containers. You describe what the window should show; the library handles
-input, layout and drawing. Application state is ordinary Otium data, so you can
-inspect it and change code while the window runs.
+Building a graphical interface by mutating individual controls by hand gets
+tangled quickly as a screen grows. In [otium.ui](/reference/otium.ui/), your
+program keeps its data in ordinary Otium values (tables, arrays, strings,
+booleans), and a function describes what the window should show for that data.
+Each time the screen needs to update, `otium.ui` compares the new description
+with the widgets already on screen and changes only what differs.
 
-The library uses hardware-accelerated rendering. To run a window, you need a
-UI-enabled build, SDL3, SDL3_ttf and a working GPU backend. See [How to
-run](../how-to-run.md) for setup. Requiring `otium.ui` alone does not open a
-window or load the native graphics libraries.
+This guide builds one program across its sections: a packing list for a trip,
+with a text field to add items, a row for each item with a button to mark it
+packed, and a count of what is left.
 
-## How a UI fits together
+## The smallest window
 
-A widget is a part of the interface: a label, an editable field, or a container
-holding other widgets. Constructors such as `ui/button` return descriptions, not
-the persistent objects on screen.
+A UI program has three parts:
 
-Your `view` function reads application state and returns a tree of descriptions.
-The library matches that tree against its mounted widgets, the persistent
-instances that receive events and retain interaction state.
+- A widget is a piece of the interface, such as a text label, a button, or a
+  container that holds other widgets. Functions like
+  [`ui/label`](/reference/otium.ui/#label) return a description of a widget, not
+  a live control on screen.
+- A view is a zero-argument function that returns a tree of widget descriptions
+  for the current state of your program.
+- A window holds the operating-system window and the live widget tree built from
+  your view.
 
-An update follows this path:
-
-1. An input handler changes application data or widget state.
-2. The library calls `view` and reconciles its descriptions with the mounted
-   tree.
-3. Layout assigns bounds, and painting draws the result.
-
-Use `view` to describe the interface and handlers to change application data.
-
-State lives in two places:
-
-- Application data belongs in ordinary bindings, tables or class instances. Use
-  `defonce` to preserve it across reloads.
-- State belonging to one widget lives in its mounted instance. Text fields
-  retain cursor and selection state; scroll containers retain scroll position.
-  Custom widgets can declare their own state slots.
-
-## Build an interactive window
-
-This program greets the name entered in a text field. Start with its model and
-view:
+Save this as `packing.ot`:
 
 ```otium
-(ns guide.ui)
 (require otium.ui :as ui)
 
-(defonce model {:name "" :greeting "Hello!"})
+(def (view)
+  (ui/label {} "Packing list"))
 
-(def (greet! text)
-  (put! model :greeting (str "Hello, " text "!")))
+(let ((window (ui/open {:title "Packing list"
+                        :width 480
+                        :height 540
+                        :render-on-demand? #t})))
+  (ui/set-view! window (fn () (view)))
+  (defer (ui/run) (ui/close! window)))
+```
 
-(def (act! action)
-  (when (eq? action :greet)
-    (greet! (model :name))
+[`ui/open`](/reference/otium.ui/#open) creates the window,
+[`ui/set-view!`](/reference/otium.ui/#set-view!) attaches the view function, and
+[`ui/run`](/reference/otium.ui/#run) processes events until the user closes the
+last window. Wrapping `ui/run` in `defer` ensures
+[`ui/close!`](/reference/otium.ui/#close!) releases the window even if an error
+escapes. Passing `(fn () (view))` instead of `view` looks up `view` by name on
+each frame, which lets live reloading replace it later.
+
+Build Otium first (see [How to run](../how-to-run.md)), then run the file:
+
+```sh
+./otium packing.ot
+```
+
+## Data and a view of it
+
+Store the packing list in a top-level table created with
+[`defonce`](/reference/otium.core/#defonce). Ordinary `def` reevaluates on
+reload, while `defonce` keeps the existing value so your items survive code
+changes.
+
+```otium
+(defonce state
+  {:next-id 3
+   :draft ""
+   :items [{:id 1 :name "Passport" :packed? #f}
+           {:id 2 :name "Rain jacket" :packed? #f}]})
+
+(def (remaining-count)
+  (for ((item :in (state :items))
+        (n :sum (if (item :packed?) 0 1)))
+    => n))
+```
+
+Now `view` reads `state` and returns a
+[`ui/column`](/reference/otium.ui/#column) containing the title and the count of
+unpacked items:
+
+```otium
+(def (view)
+  (ui/column {}
+             (ui/label {} "Packing list")
+             (ui/label {} (str (remaining-count) " left to pack"))))
+```
+
+`view` only reads data and returns descriptions. It does not touch any existing
+widgets directly.
+
+## Input and redrawing
+
+To add items, we need a [`ui/text-field`](/reference/otium.ui/#text-field) for
+the new name and a [`ui/button`](/reference/otium.ui/#button) to append it to
+`state`.
+
+```otium
+(def (add-item!)
+  (let ((name (string-trim (state :draft))))
+    (unless (equal? name "")
+      (let ((id (state :next-id)))
+        (push! (state :items) {:id id :name name :packed? #f})
+        (put! state :next-id (+ id 1))
+        (put! state :draft "")))))
+```
+
+Wire the field and button into `view` inside a
+[`ui/row`](/reference/otium.ui/#row):
+
+```otium
+(ui/row {}
+        (ui/text-field {:key :draft
+                        :value (state :draft)
+                        :placeholder "Add an item"
+                        :on-change (fn (text) (put! state :draft text))
+                        :on-submit (fn (_) (add-item!))})
+        (ui/button {:key :add
+                    :on-press add-item!}
+                   "Add"))
+```
+
+A `TextField` takes the displayed text in `:value`. Each edit calls `:on-change`
+with the updated string, and pressing Return calls `:on-submit`. A `Button`
+calls `:on-press` when clicked or activated from the keyboard. Passing a string
+as a button's child turns it into a centered label.
+
+Because `ui/open` was given `:render-on-demand? #t`, the window stays idle until
+something marks it dirty. (Without `:render-on-demand? #t`, a window redraws
+continuously on every tick of the loop.) When a widget handles a pointer or
+keyboard event, `otium.ui` marks the window dirty automatically, calls `view`
+again, and reconciles the result with the live tree.
+
+When something other than user input changes `state`, such as a timer or a
+background thread from `otium.thread`, the window cannot tell on its own. Call
+[`ui/invalidate!`](/reference/otium.ui/#invalidate!) on the window handle to
+request a new frame. If the update happens in a green thread, call
+[`ui/wake!`](/reference/otium.ui/#wake!) as well so the event loop stops waiting
+for the next OS event.
+
+## A row for each item and `:key`
+
+Each item in `(state :items)` becomes a row with its name and a button to toggle
+`:packed?`:
+
+```otium
+(def (toggle-packed! item)
+  (put! item :packed? (not (item :packed?))))
+
+(def (item-row item)
+  (ui/row {:key (item :id)}
+          (ui/label {} (item :name))
+          (ui/button {:on-press (fn () (toggle-packed! item))}
+                     (if (item :packed?) "Packed" "Pack"))))
+```
+
+Containers accept lists, arrays, and `nil` as children and flatten them
+automatically, so `(map item-row (state :items))` drops straight into `view`.
+
+Notice `:key (item :id)` on the row. During reconciliation, `otium.ui` matches
+new descriptions against the live widgets from the previous frame. Without a
+`:key`, siblings match by position: the first description reuses the first live
+widget, the second reuses the second, and so on. If you remove the first item
+from the list, positional matching shifts every remaining item onto the wrong
+live widget, carrying along any focus, press state, or internal widget state
+that belonged to its neighbor.
+
+A `:key` (an integer, string, keyword, or symbol, unique among siblings) ties
+each live widget to its item's identity. Removing item 1 retires item 1's row
+and keeps item 2's live row intact. Duplicate keys among siblings raise an
+error.
+
+## Layout, scrolling, and text style
+
+`ui/column` stacks children vertically and `ui/row` places them side by side.
+Both accept layout options:
+
+- `:padding` adds space inside the container's edges (`:padding-x` and
+  `:padding-y` set horizontal and vertical padding separately).
+- `:gap` sets the space between adjacent children.
+- `:grow` gives a child a share of leftover space along its parent's main axis.
+  Setting `:grow 1` on the outer column fills the window; setting `:grow 1` on
+  the text field or item label lets it stretch while the button beside it keeps
+  its natural width.
+- `:align-items` aligns children across the other axis (`:stretch`, `:start`,
+  `:center`, or `:end`).
+- `:background` and `:radius` draw a rounded panel behind a row or column.
+
+Wrap the item rows in [`ui/scroll`](/reference/otium.ui/#scroll) with `:grow 1`
+so a long packing list scrolls instead of running past the bottom of the window.
+Scroll position is kept on the live `Scroll` widget, so adding or toggling items
+does not jump back to the top.
+
+Labels accept `:size` (in logical pixels) and `:color`. Colors can be packed
+RGBA hex integers such as `0x67d9c0ff`, or keywords from
+[`ui/palette`](/reference/otium.ui/#palette) such as `:text`, `:muted`,
+`:surface`, and `:accent`. Buttons also accept `:style` (`:plain` or `:accent`).
+
+```otium
+(def (item-row item)
+  (ui/row {:key (item :id)
+           :gap 12
+           :align-items :center
+           :padding 10
+           :background :surface
+           :radius 8}
+          (ui/label {:grow 1
+                     :color (if (item :packed?) :muted :text)}
+                    (item :name))
+          (ui/button {:style (if (item :packed?) :plain :accent)
+                      :on-press (fn () (toggle-packed! item))}
+                     (if (item :packed?) "Packed" "Pack"))))
+```
+
+## Keyboard focus and shortcuts
+
+`TextField` and `Button` are focusable by default. `Tab` moves focus forward
+through focusable widgets, `Shift+Tab` moves backward, and `:disabled #t` skips
+a widget. Pressing `Space` or `Return` activates a focused button. Adding
+`:autofocus #t` to the text field gives it focus as soon as the window opens, so
+you can start typing immediately.
+
+To add a keyboard shortcut that removes all packed items, attach `:keymap` and
+`:on-action` to the outer column:
+
+```otium
+(def (clear-packed!)
+  (put! state :items (filter (fn (item) (not (item :packed?))) (state :items))))
+
+(def (handle-action action)
+  (when (eq? action :clear-packed)
+    (clear-packed!)
+    :handled))
+```
+
+In `view`, pass `:keymap {"Ctrl+K" :clear-packed "Meta+K" :clear-packed}` and
+`:on-action handle-action` on the top `ui/column`. Key events start at the
+focused widget and walk up through its ancestors. The first matching `:keymap`
+entry whose `:on-action` returns `:handled` wins, and `otium.ui` drops any text
+character that key would have typed into a text field.
+
+## The complete packing list
+
+Here is the finished `packing.ot`, ready to save and run. The startup block is
+guarded by `(defonce started? #f)` so reloading the file later does not open a
+second window.
+
+```otium
+(require otium.ui :as ui)
+
+(defonce state
+  {:next-id 3
+   :draft ""
+   :items [{:id 1 :name "Passport" :packed? #f}
+           {:id 2 :name "Rain jacket" :packed? #f}]})
+
+(def (remaining-count)
+  (for ((item :in (state :items))
+        (n :sum (if (item :packed?) 0 1)))
+    => n))
+
+(def (add-item!)
+  (let ((name (string-trim (state :draft))))
+    (unless (equal? name "")
+      (let ((id (state :next-id)))
+        (push! (state :items) {:id id :name name :packed? #f})
+        (put! state :next-id (+ id 1))
+        (put! state :draft "")))))
+
+(def (toggle-packed! item)
+  (put! item :packed? (not (item :packed?))))
+
+(def (clear-packed!)
+  (put! state :items (filter (fn (item) (not (item :packed?))) (state :items))))
+
+(def (handle-action action)
+  (when (eq? action :clear-packed)
+    (clear-packed!)
     :handled))
 
+(def (item-row item)
+  (ui/row {:key (item :id)
+           :gap 12
+           :align-items :center
+           :padding 10
+           :background :surface
+           :radius 8}
+          (ui/label {:grow 1
+                     :color (if (item :packed?) :muted :text)}
+                    (item :name))
+          (ui/button {:style (if (item :packed?) :plain :accent)
+                      :on-press (fn () (toggle-packed! item))}
+                     (if (item :packed?) "Packed" "Pack"))))
+
 (def (view)
-  (ui/column {:grow 1 :padding 20 :gap 12
-              :keymap {"Ctrl+Return" :greet} :on-action act!}
-    (ui/label {:key :greeting :size 24} (model :greeting))
-    (ui/row {:gap 8}
-      (ui/text-field {:key :name :grow 1 :autofocus #t
-                      :placeholder "Your name" :value (model :name)
-                      :on-change (fn (text) (put! model :name text))
-                      :on-submit (fn (text) (greet! text))})
-      (ui/button {:key :greet :style :accent
-                  :on-press (fn () (act! :greet))}
-        "Greet"))))
+  (ui/column {:grow 1
+              :padding 20
+              :gap 12
+              :keymap {"Ctrl+K" :clear-packed "Meta+K" :clear-packed}
+              :on-action handle-action}
+             (ui/label {:size 24 :color :text} "Packing list")
+             (ui/label {:size 14 :color :muted}
+                       (str (remaining-count) " left to pack"))
+             (ui/row {:gap 8}
+                     (ui/text-field {:key :draft
+                                     :autofocus #t
+                                     :grow 1
+                                     :value (state :draft)
+                                     :placeholder "Add an item"
+                                     :on-change (fn (text) (put! state :draft text))
+                                     :on-submit (fn (_) (add-item!))})
+                     (ui/button {:key :add
+                                 :style :accent
+                                 :on-press add-item!}
+                                "Add"))
+             (ui/scroll {:grow 1 :gap 8}
+                        (map item-row (state :items)))))
+
+(defonce started? #f)
+
+(unless started?
+  (set! started? #t)
+  (let ((window (ui/open {:title "Packing list"
+                          :width 480
+                          :height 540
+                          :render-on-demand? #t})))
+    (ui/set-view! window (fn () (view)))
+    (defer (ui/run) (ui/close! window))))
 ```
 
-The field's `:value` comes from the model. Its `:on-change` callback saves each
-edit there, so the next view supplies the updated text. When you press Return,
-`:on-submit` receives the text. A button's `:on-press` callback takes no
-arguments.
+## Changing it while it runs
 
-Append the window lifecycle:
+Start the program with the development server enabled:
 
-```otium
-(defonce window
-  (ui/open {:title "Greetings" :width 440 :height 180
-            :render-on-demand? #t}))
-
-(ui/set-view! window (fn () (view)))
-(ui/run)
+```sh
+./otium --dev packing.ot
 ```
 
-Save both blocks together in an `.ot` file and run it with `./otium` followed by
-the filename. Type a name, then press Return or click Greet.
+Add an item or mark one packed in the window. Then edit `view` in `packing.ot`
+(for example, change `"Packing list"` to `"Trip packing list"`, or change the
+title `:size` to `28`), save the file, and load it into the running process from
+another terminal:
 
-[`open`](/reference/otium.ui/#open) creates the window.
-[`set-view!`](/reference/otium.ui/#set-view!) installs its view callback, and
-[`run`](/reference/otium.ui/#run) services input and development requests until
-the last window closes.
+```sh
+tools/otium-dev load packing.ot
+```
 
-With `:render-on-demand? #t`, handled input and reloads request updates instead
-of continuously rebuilding the view. If other code changes the model outside
-those paths, call [`invalidate!`](/reference/otium.ui/#invalidate!) with the
-window to request an update.
+The window redraws immediately with the updated view, and your items are still
+there: `defonce` preserved `state` and `started?`, `def` replaced `view`, and
+the `(fn () (view))` wrapper called the new definition.
 
-## Children, identity and state
+A successful `load` only means the file evaluated without error; a bug inside
+`view` will not fail until the next frame runs. `otium.ui` catches frame errors
+so the window stays open while you fix the code. Check for them after reloading:
 
-Constructors take an options table first, followed by children for containers. A
-child can be a description, a string, a list or array of children, or `nil`.
-Strings become labels; sequences are flattened; `nil` is skipped. You can use
-`map` for repeated controls and `when` for conditional content.
+```sh
+tools/otium-dev events
+```
 
-Treat descriptions and their options as fixed after construction. Return fresh
-descriptions when values change.
+Look for `frame-error` entries in the output. You can also save the current
+frame to an image with `tools/otium-dev capture /tmp/packing.png`. See [Live
+programming](live-programming.md) for the full set of live-reloading tools.
 
-Matching determines which state survives:
+## A widget of your own with state
 
-- A keyed child matches by widget class and `:key` among the same parent's
-  children.
-- An unkeyed child matches by class and sibling position.
-- Removing a widget discards its state.
+Application data belongs in your own structures like `state`, but small
+interaction details (such as whether a confirmation prompt is open) fit cleanly
+inside a widget. Define a class with `:is`
+[`ui/Widget`](/reference/otium.ui/#Widget), mark retained state slots with
+`:state #t` (every state slot needs an `:init` value), and specialize
+[`ui/build`](/reference/otium.ui/#build) to return its child descriptions.
 
-Give repeated or reorderable stateful children stable keys, unique among their
-siblings. On a match, new properties replace old ones while widget state
-survives.
-
-For reusable groups without their own state, write an ordinary function
-returning descriptions. For a group with persistent local state, define a widget
-class:
+This `ConfirmButton` requires a second click before running `:on-confirm`:
 
 ```otium
-(defclass Disclosure
+(defclass ConfirmButton
   :is ui/Widget
-  (open? :init #f :state #t))
+  caption
+  confirm-caption
+  on-confirm
+  (armed? :init #f :state #t))
 
-(defmethod (ui/build (d Disclosure))
-  (ui/column {:gap 8}
-    (ui/button {:key :toggle
-                :on-press (fn ()
-                            (set! (d :open?) (not (d :open?))))}
-      "Details")
-    (when (d :open?) "This state belongs to the widget.")))
+(defmethod (ui/build (b ConfirmButton))
+  (if (b :armed?)
+      (ui/row {:gap 8}
+              (ui/button {:key :confirm
+                          :style :accent
+                          :on-press (fn ()
+                                      (set! (b :armed?) #f)
+                                      ((b :on-confirm)))}
+                         (b :confirm-caption))
+              (ui/button {:key :cancel
+                          :on-press (fn () (set! (b :armed?) #f))}
+                         "Cancel"))
+      (ui/button {:key :arm
+                  :on-press (fn () (set! (b :armed?) #t))}
+                 (b :caption))))
 ```
 
-Add it to a view with `ui/new`, supplying `Disclosure` and an options table such
-as `{:key :details}`. The `build` method receives the mounted instance, so its
-callback changes that instance's `open?` slot. The initializer runs when the
-instance mounts, not on each view update.
-
-Ordinary slots are caller-supplied properties. Slots marked `:state #t` belong
-to the widget and cannot be supplied as constructor options. See [Records and
-classes](classes.md) for class syntax.
-
-## Input, actions and focus
-
-Buttons and text fields are focusable by default. Tab moves forward through
-focusable controls; Shift+Tab moves backward. Return or Space activates a
-focused button. `:autofocus #t` asks a newly mounted widget to take focus if
-nothing has it. `:disabled #t` prevents interaction.
-
-Named actions let buttons and shortcuts share application logic. In the greeting
-program, `"Ctrl+Return"` maps to `:greet`, and `act!` handles that action.
-Keymap lookup starts at the focused widget and walks through its ancestors.
-Return `:handled` when an action is consumed; otherwise lookup can continue.
-
-Text input is separate from keyboard shortcuts. Use a text field's `:on-change`
-callback for entered text rather than trying to assemble it from key presses.
-
-For custom event handling, specialize
-[`handle-event`](/reference/otium.ui/#handle-event). It receives an event table
-with a `:kind`, such as `:press` or `:key-down`. Return `:handled` when
-consumed, or `nil` to leave it unhandled.
-
-## Layout and text
-
-Rows arrange children horizontally; columns arrange them vertically. Dimensions
-and spacing use logical pixels.
-
-In the greeting view, `:padding 20` leaves space inside the outer column, and
-`:gap 12` separates its children. The field's `:grow 1` gives it spare
-horizontal space beside the button.
-
-Use `:width` and `:height` for fixed dimensions. Otherwise widgets size from
-their content and layout constraints. Containers stretch children across their
-cross-axis by default; `:align-items :center` centers them instead.
-
-A [`scroll`](/reference/otium.ui/#scroll) container makes overflowing content
-scrollable. Give it a bounded height, or let it grow inside a bounded column.
-For a log, `:stick-to-bottom #t` follows new content until the user scrolls
-away.
-
-Labels wrap by default when width is constrained. Use `:wrap #f` for a single
-unwrapped line, `:size` for text size, and `:align` for text alignment. The
-bundled font choices include `:ui` and `:mono`. Colors accept palette keywords
-such as `:text` and `:muted`, or packed `0xRRGGBBAA` integers.
-
-## Change the running window
-
-Launch your saved program with `./otium --dev` followed by its filename. In
-another terminal, use `tools/otium-dev ls` to find the server. With one server
-running, the client selects it automatically.
-
-Edit the greeting text, spacing or handler, then run `tools/otium-dev load`
-followed by the filename. The loop services the request and refreshes the UI.
-
-On reload:
-
-- `defonce model` preserves entered data.
-- `defonce window` avoids opening another window.
-- Ordinary `def` replaces functions.
-- The view callback calls the live `view` binding.
-- `set-view!` runs again; calling `ui/run` while the loop is already running
-  does not start another loop.
-
-Matching widgets keep their state through reloads. Keep their class, parent and
-keys stable when you want to preserve it.
-
-You can inspect `model` with `tools/otium-dev eval --ns guide.ui 'model'`. Use
-`tools/otium-dev events` to check for frame errors after loading changes. Fix
-the source and load it again; a successful load alone does not guarantee that
-rendering succeeded. See [Live programming](live-programming.md) for the full
-workflow.
-
-## Test without opening a window
-
-A headless widget tree lets you test handlers, matching and state without
-graphics dependencies. Load the greeting model and view definitions, but omit
-the window lifecycle block. Then run:
+Create a description of it with [`ui/new`](/reference/otium.ui/#new), giving it
+a `:key` so its `armed?` state survives updates:
 
 ```otium
-(require otium.ui.input :as input)
+(ui/new ConfirmButton
+        {:key :clear
+         :caption "Clear packed"
+         :confirm-caption "Confirm clear"
+         :on-confirm clear-packed!})
+```
+
+On each reconciliation, `otium.ui` updates the regular property slots
+(`caption`, `confirm-caption`, `on-confirm`) from the new description while
+leaving `:state #t` slots (`armed?`) untouched. See [Records and
+classes](classes.md) for `defclass`, `defmethod`, and generic functions.
+
+## Testing without a window
+
+Requiring `otium.ui` does not open a window or load graphics libraries. You can
+mount a view into a headless tree with [`ui/root`](/reference/otium.ui/#root),
+update it with [`ui/reconcile!`](/reference/otium.ui/#reconcile!), look up
+mounted nodes with [`ui/find-key`](/reference/otium.ui/#find-key), and deliver
+synthetic events with [`ui/send!`](/reference/otium.ui/#send!).
+
+If you put the packing list's data and `view` in one module and the `ui/open`
+startup block in a separate launcher file, a test file can `require` the view
+module directly. With `state`, `view`, and `remaining-count` in scope, a test
+using [otium.test](/reference/otium.test/) looks like this:
+
+```otium
+(require otium.ui :as ui)
+(require otium.test :refer (check report))
 
 (def tree (ui/root))
 (ui/reconcile! tree (view))
 
-(input/keyboard! tree {:kind :text-input :text "Ada"})
+;; Type a new item and press the Add button.
+(ui/send! (ui/find-key tree :draft) {:kind :text-input :text "Charger"})
+(ui/reconcile! tree (view))
+(ui/send! (ui/find-key tree :add) {:kind :press})
 (ui/reconcile! tree (view))
 
-(ui/send! (ui/find-key tree :greet) {:kind :press})
+(check "item added" 3 (length (state :items)))
+(check "draft cleared" "" (state :draft))
+
+;; Press the Pack button on item 1.
+(def row-1 (ui/find-key tree 1))
+(ui/send! (get (ui/children row-1) 1) {:kind :press})
 (ui/reconcile! tree (view))
 
-(println ((ui/instance (ui/find-key tree :greeting)) :text))
-;; Hello, Ada!
-
-(ui/dispose! tree)
+(check "remaining count drops" 2 (remaining-count))
+(report "packing list")
 ```
 
-Autofocus routes text to the field. [`send!`](/reference/otium.ui/#send!)
-delivers a synthetic press directly to the keyed button. Unlike the window loop,
-this test explicitly reconciles after input. Turn the final value into an
-assertion using the tools in [Testing](testing.md).
+[`ui/children`](/reference/otium.ui/#children) returns the array of mounted
+child nodes inside a container. See [Testing](testing.md) for writing and
+running test suites, and the [otium.ui](/reference/otium.ui/) reference for the
+full widget and lifecycle API.
 
-Headless tree tests do not check layout or pixels. For rendering checks,
-`examples/ui.ot` can run scenes from `examples/ui/` with `--headless`,
-`--frames` and `--capture` options passed after `--`. That mode hides the window
-but still requires a GPU backend. In your own running window,
-[`capture!`](/reference/otium.ui/#capture!) saves the next successfully rendered
-frame as PNG or BMP.
-
-<!-- generated from ui.md.spec sha256:ad08d92c292f5d697b142a2e8a1c262aa6820944a8710cd9a84423825b6e48fd -->
+<!-- generated from ui.md.spec sha256:f0edc06a445585c88126ba80a554120b015ce27097268cc767270bf604d61471 -->

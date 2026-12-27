@@ -1,316 +1,206 @@
 # ✨ Strings, symbols and keywords
 
-Programs handle two different kinds of text: user-facing text that you slice,
-search and format, and short names that identify bindings, table keys or
-tags in your code.
+Otium has three kinds of text-like values, each for a different job. Strings
+hold text that people read or that arrives from files, users and the network.
+Keywords are self-evaluating tags and table keys, like `:city` or `:airmail`.
+Symbols are names in code, like the names of functions, namespaces and condition
+types.
 
-Otium separates those jobs across four types:
+A string is a sequence of Unicode characters. Character literals start with
+`#\`, such as `#\M`, `#\space` and `#\newline`. Unlike in Scheme, strings in
+Otium are immutable: you cannot change a character in place, and every string
+operation returns a new string. Compare strings by their contents with
+[`equal?`](/reference/otium.core/#equal?).
 
-- A string (`"hello"`) is an immutable sequence of Unicode characters for
-  arbitrary text.
-- A character (`#\a`) is a single Unicode code point, returned when you index
-  into a string or iterate through its characters.
-- A symbol (`'status`) is an interned name for program identifiers and quoted
-  code.
-- A keyword (`:status`) is an interned, self-evaluating name for table keys,
-  options and tags.
-
-Unlike Scheme strings, Otium strings cannot be mutated in place; when you
-assemble text in stages, you append to a mutable buffer and freeze it into a
-string at the end.
-
-## Strings and characters
-
-Strings are enclosed in double quotes and support `\n`, `\t`, `\r`, `\0`, `\e`,
-`\"`, `\\` and `\xHEX;` escapes (see [Syntax](syntax.md)). Every string length
-and position in Otium counts Unicode code points rather than UTF-8 bytes.
-
-[`string-length`](/reference/otium.core/#string-length) returns the number of
-characters in a string. [`get`](/reference/otium.core/#get) and
-[`string-ref`](/reference/otium.core/#string-ref) return the character at a
-zero-based index; `get` returns `nil` when the index is out of range, while
-`string-ref` raises an error. The sequence helpers
-[`first`](/reference/otium.core/#first), [`last`](/reference/otium.core/#last)
-and [`rest`](/reference/otium.core/#rest) also accept strings:
+Here is a table describing one postcard, using keywords for keys and tags and
+strings for the text on the card:
 
 ```otium
-(string-length "aé🙂")                  ; => 3
-(get "aé🙂" 1)                          ; => #\é
-(get "aé🙂" 9)                          ; => nil
-(string-ref "aé🙂" 2)                   ; => #\🙂
-(list (first "abc") (last "abc") (rest "abc"))
-; => (#\a #\c "bc")
-```
-
-Character literals begin with `#\`, such as `#\a`, `#\λ`, `#\space` or
-`#\newline`. [`char->integer`](/reference/otium.core/#char->integer) and
-[`integer->char`](/reference/otium.core/#integer->char) convert between a
-character and its Unicode code point. You can compare characters by code point
-with [`char=?`](/reference/otium.core/#char=?) and
-[`char<?`](/reference/otium.core/#char<?), test ASCII character classes with
-[`char-alphabetic?`](/reference/otium.core/#char-alphabetic?),
-[`char-numeric?`](/reference/otium.core/#char-numeric?) and
-[`char-whitespace?`](/reference/otium.core/#char-whitespace?), convert an ASCII
-digit with [`digit-value`](/reference/otium.core/#digit-value), or change case
-with [`char-upcase`](/reference/otium.core/#char-upcase) and
-[`char-downcase`](/reference/otium.core/#char-downcase):
-
-```otium
-(list (char->integer #\λ)
-      (integer->char 955)
-      (char<? #\a #\b #\c)
-      (char-alphabetic? #\z)
-      (char-whitespace? #\tab)
-      (digit-value #\7)
-      (digit-value #\x)
-      (char-upcase #\a))
-; => (955 #\λ #t #t #t 7 nil #\A)
-```
-
-Use [`string`](/reference/otium.core/#string) to build a string directly from
-character arguments, and [`string->list`](/reference/otium.core/#string->list)
-or [`list->string`](/reference/otium.core/#list->string) to convert between a
-string and a list of characters when you want to process characters with list
-functions:
-
-```otium
-(list (string #\o #\k)
-      (string->list "ok")
-      (list->string '(#\o #\k)))
-; => ("ok" (#\o #\k) "ok")
-```
-
-## Taking strings apart and searching
-
-[`substring`](/reference/otium.core/#substring) extracts a slice from a start
-index up to an optional end index. Out-of-range indices are clamped to the
-string's bounds. [`string-split`](/reference/otium.core/#string-split) splits a
-string into an array of substrings on a literal separator, or on runs of
-whitespace when called with one argument.
-[`string-trim`](/reference/otium.core/#string-trim) strips leading and trailing
-whitespace:
-
-```otium
-(list (substring "otium/core.ot" 6 10)
-      (substring "otium/core.ot" 6))
-; => ("core" "core.ot")
-
-(list (string-split "a,b,c" ",")
-      (string-split "  one   two  three ")
-      (string-trim "  hello\n"))
-; => (["a" "b" "c"] ["one" "two" "three"] "hello")
-```
-
-To inspect a string's contents, use
-[`string-starts-with?`](/reference/otium.core/#string-starts-with?),
-[`string-ends-with?`](/reference/otium.core/#string-ends-with?) and
-[`string-contains?`](/reference/otium.core/#string-contains?). All three match
-literal substrings, not regular expressions.
-[`string-index`](/reference/otium.core/#string-index) returns the character
-offset of the first match at or after an optional start index, or `nil` when
-the substring is absent:
-
-```otium
-(list (string-starts-with? "core.ot" "core")
-      (string-ends-with? "core.ot" ".ot")
-      (string-contains? "core.ot" "re.")
-      (string-index "banana" "na")
-      (string-index "banana" "na" 3))
-; => (#t #t #t 2 4)
-```
-
-[`string-replace`](/reference/otium.core/#string-replace) replaces every
-occurrence of a literal substring,
-[`string-upcase`](/reference/otium.core/#string-upcase) and
-[`string-downcase`](/reference/otium.core/#string-downcase) return case-folded
-copies, and [`string<?`](/reference/otium.core/#string<?) compares strings
-lexicographically:
-
-```otium
-(list (string-replace "a-b-c" "-" "_")
-      (string-upcase "Otium")
-      (string-downcase "Otium")
-      (string<? "alpha" "beta"))
-; => ("a_b_c" "OTIUM" "otium" #t)
-```
-
-Use [`equal?`](/reference/otium.core/#equal?) or
-[`string=?`](/reference/otium.core/#string=?) to test whether two strings have
-the same characters (see [Values and types](values.md)).
-
-[`string->number`](/reference/otium.core/#string->number) parses an integer or
-floating-point number, ignoring surrounding whitespace, and returns `nil` if
-the text is not a valid number.
-[`number->string`](/reference/otium.core/#number->string) formats a number as a
-string:
-
-```otium
-(list (string->number "42")
-      (string->number " 3.5 ")
-      (string->number "42px")
-      (number->string 42))
-; => (42 3.5 nil "42")
+(def card {:to "Maya Lin"
+           :city "Kyoto"
+           :stamp 85
+           :kind :airmail})
 ```
 
 ## Building strings
 
-Otium has several ways to put strings together, depending on what values you
-have and how many pieces you are combining:
-
-- [`string-append`](/reference/otium.core/#string-append) concatenates strings
-  and raises an error if any argument is not a string.
-- [`str`](/reference/otium.core/#str) converts any values to their display form
-  and concatenates them without spaces. Top-level strings and characters appear
-  unquoted, while strings inside collections keep their quotes and escapes.
-- [`string-join`](/reference/otium.core/#string-join) joins the display forms
-  of a list or array with a separator string.
-- [`string-repeat`](/reference/otium.core/#string-repeat) repeats a string a
-  given number of times.
+Use [`str`](/reference/otium.core/#str) to join values of any kind into one
+string, with no separator between them. Numbers, characters, keywords and other
+values are converted using their display form:
 
 ```otium
-(string-append "otium" "." "core")      ; => "otium.core"
-(str "port " 8080 " is " :open)         ; => "port 8080 is :open"
-(str ["a" 'b :c])                       ; => "[\"a\" b :c]"
-(string-join ", " ["red" "green" "blue"])
-; => "red, green, blue"
-(string-repeat "=-" 3)                  ; => "=-=-=-"
+(str "Greetings from " (card :city) ", " (card :to) "! Postage: " (card :stamp) " yen.")
+;; => "Greetings from Kyoto, Maya Lin! Postage: 85 yen."
 ```
 
-When you assemble a string in a loop, repeated `string-append` or `str` calls
-allocate a new string on every step. A buffer is a mutable string builder that
-collects pieces in place. Create one with
-[`buffer`](/reference/otium.core/#buffer)
-(optionally seeded with an initial value), append values in display form with
-[`buffer-push!`](/reference/otium.core/#buffer-push!), and call
-[`buffer->string`](/reference/otium.core/#buffer->string) to produce the final
-string:
+When you already have a list or array of strings and want a separator between
+them, use [`string-join`](/reference/otium.core/#string-join). The separator
+comes first:
 
 ```otium
-(let ((out (buffer "items:")))
-  (for-each (fn (x) (buffer-push! out " " x)) '(1 2 3))
-  (buffer->string out))
-; => "items: 1 2 3"
+(def lines ["Maya Lin" "14 Cedar Lane" "Kyoto 604-8006"])
+
+(string-join ", " lines)
+;; => "Maya Lin, 14 Cedar Lane, Kyoto 604-8006"
+
+(string-join "\n" lines)
+;; => "Maya Lin\n14 Cedar Lane\nKyoto 604-8006"
 ```
 
-Calling `buffer->string` leaves the buffer usable if you want to keep pushing
-to it. When a function writes to a port rather than a buffer, you can also
-capture its output as a string with
-[`open-output-string`](/reference/otium.core/#open-output-string) or
-[`with-output-to-string`](/reference/otium.core/#with-output-to-string); see
-[Files and I/O](io.md).
+## Searching and taking apart strings
 
-## Formatting output with `otium.format`
+String indexes are zero-based character positions, counting Unicode code points
+rather than bytes. Most text work uses a handful of functions from
+[otium.core](/reference/otium.core/):
 
-When a tool generates or rewrites Otium code as text, the
-[otium.format](/reference/otium.format/) namespace formats that source text
-using the same layout rules as `./otium fmt`. It keeps forms on one line when
-they fit within [`width`](/reference/otium.format/#width) (120 columns) and
-breaks multi-form bodies, definitions and wide calls across indented lines
-while preserving comments.
+- [`string-trim`](/reference/otium.core/#string-trim) removes leading and
+  trailing ASCII whitespace.
+- [`string-length`](/reference/otium.core/#string-length) (or
+  [`length`](/reference/otium.core/#length)) counts characters.
+- [`string-ref`](/reference/otium.core/#string-ref) and
+  [`get`](/reference/otium.core/#get) return the character at an index.
+  Out-of-range indexes raise an error in `string-ref`, while `get` returns
+  `nil`.
+- [`substring`](/reference/otium.core/#substring) takes a start index
+  (inclusive) and an optional end index (exclusive).
+- [`string-split`](/reference/otium.core/#string-split) splits on a literal
+  separator into an array, or on runs of whitespace if you omit the separator.
+- [`string-replace`](/reference/otium.core/#string-replace) replaces every
+  literal occurrence of one string with another.
+- [`string-starts-with?`](/reference/otium.core/#string-starts-with?) and
+  [`string-contains?`](/reference/otium.core/#string-contains?) test for a
+  prefix or a substring.
 
-Pass a string of source forms and a rule table such as
-[`builtin-rules`](/reference/otium.format/#builtin-rules) to
-[`format-text`](/reference/otium.format/#format-text):
+Working on one raw postcard address:
 
 ```otium
-(require otium.format :as format)
+(def address "  Maya Lin, 14 Cedar Ln, Kyoto 604-8006  ")
+(def clean (string-trim address))
+;; => "Maya Lin, 14 Cedar Ln, Kyoto 604-8006"
 
-(format/format-text "(def (add x y) (+ x y))" format/builtin-rules)
-; => "(def (add x y)\n  (+ x y))\n"
+(string-length clean)              ;; => 37
+(string-ref clean 0)               ;; => #\M
+(get clean 99)                     ;; => nil
+(substring clean 0 8)              ;; => "Maya Lin"
+(string-split clean ", ")          ;; => ["Maya Lin" "14 Cedar Ln" "Kyoto 604-8006"]
+(string-replace clean "Ln" "Lane") ;; => "Maya Lin, 14 Cedar Lane, Kyoto 604-8006"
+(string-starts-with? clean "Maya") ;; => #t
+(string-contains? clean "Kyoto")   ;; => #t
 ```
 
-If your project defines macros whose bodies should indent like a built-in form
-such as `when` or `let`,
-[`project-rules`](/reference/otium.format/#project-rules)
-reads `(format (like known custom ...))` forms from `project.ot` source text
-and returns an extended rule table:
+See [otium.core](/reference/otium.core/) for the remaining string and character
+functions, including case conversion, ordering comparisons and
+`string-ends-with?`.
+
+## Walking characters
+
+Functions like `map` and `filter` work on lists and arrays, not strings. To walk
+the characters of a string, use [`for`](/reference/otium.core/#for) with an
+`:in` driver. Each pass binds the next character:
 
 ```otium
-(let ((rules (format/project-rules "(format (like when with-lock))")))
-  (format/format-text "(with-lock mtx (step-one) (step-two))" rules))
-; => "(with-lock mtx\n  (step-one)\n  (step-two))\n"
+(for ((c :in clean)
+      (digits :sum 1 :when (char-numeric? c)))
+  => digits)
+;; => 9
 ```
 
-## Choosing between symbols, keywords and strings
+Here [`char-numeric?`](/reference/otium.core/#char-numeric?) tests each
+character for an ASCII digit, and the loop counts how many appear in `clean`.
+See [Loops](loops.md) for the rest of `for`.
 
-Although symbols, keywords and strings are all written with characters, they
-play different roles in an Otium program:
+## Building long strings with a buffer
 
-- Use a symbol when naming a binding or working with code as data, such as in
-  macros (see [Macros](macros.md)), [`eval`](/reference/otium.core/#eval) or
-  [`describe`](/reference/otium.core/#describe). Evaluating an unquoted symbol
-  looks up its binding; quote it as `'status` to obtain the symbol itself.
-- Use a keyword when you want a lightweight label, option name, state tag or
-  table key. Keywords start with `:`, evaluate to themselves without quoting,
-  and can be called as functions to look themselves up in a table.
-- Use a string for external or arbitrary text: file contents, paths, user input,
-  messages and JSON keys.
+Because strings are immutable, joining pieces with `str` inside a loop copies
+everything built so far on each step. When you assemble a longer string a piece
+at a time, use a mutable [`buffer`](/reference/otium.core/#buffer). Append
+values with [`buffer-push!`](/reference/otium.core/#buffer-push!), which accepts
+any number of arguments in display form, and turn the result into a string with
+[`buffer->string`](/reference/otium.core/#buffer->string):
 
 ```otium
-(def status :ready)
-(list status 'status)
-; => (:ready status)
+(def (format-label lines)
+  (let ((out (buffer)))
+    (for ((line :in lines))
+      (buffer-push! out "  " line "\n"))
+    (buffer->string out)))
 
-(def packet {:kind :ping :id 7})
-(list (get packet :kind)
-      (packet :id)
-      (:kind packet))
-; => (:ping 7 :ping)
+(format-label lines)
+;; => "  Maya Lin\n  14 Cedar Lane\n  Kyoto 604-8006\n"
 ```
 
-Symbols and keywords are interned: every occurrence of `'ready` is the same
-symbol object, and every occurrence of `:ready` is the same keyword object. You
-can compare them in constant time with [`eq?`](/reference/otium.core/#eq?), and
-match them directly in [`case`](/reference/otium.core/#case) or
-[`match`](/reference/otium.core/#match) patterns. A symbol and a keyword are
-never equal to each other, and strings should always be compared by contents
-with `equal?`:
+## Numbers and printing
+
+[`string->number`](/reference/otium.core/#string->number) parses an integer or
+float from a string, ignoring surrounding whitespace. When the text is not a
+valid number, it returns `nil` (unlike Scheme, which returns `#f`).
+[`number->string`](/reference/otium.core/#number->string) converts a number back
+to text:
 
 ```otium
-(list (eq? 'ready 'ready)
-      (eq? :ready :ready)
-      (eq? 'ready :ready)
-      (equal? "ready" "ready"))
-; => (#t #t #f #t)
+(string->number "85")       ;; => 85
+(string->number " 12.50 ")  ;; => 12.5
+(string->number "604-8006") ;; => nil
+(number->string (card :stamp)) ;; => "85"
 ```
 
-## Converting between strings, symbols and keywords
-
-When data crosses a boundary, such as parsing command-line flags or generating
-symbols in a macro, you often need to convert between text and names.
-
-[`name`](/reference/otium.core/#name) returns the underlying string of a
-string, symbol or keyword (without a keyword's leading colon):
+When printing values, [`write`](/reference/otium.core/#write) outputs readable
+Otium syntax (strings keep their quotes and escapes), while
+[`display`](/reference/otium.core/#display) outputs text for people to read:
 
 ```otium
-(list (name "host")
-      (name 'host)
-      (name :host))
-; => ("host" "host" "host")
+(write "Wish you were here" :airmail)
+(newline)
+;; prints: "Wish you were here" :airmail
+
+(display "Wish you were here" :airmail)
+(newline)
+;; prints: Wish you were here :airmail
 ```
 
-[`symbol`](/reference/otium.core/#symbol) and
-[`keyword`](/reference/otium.core/#keyword) coerce a string, symbol or keyword
-to the target type:
+Both separate multiple arguments with spaces and do not add a trailing newline;
+call [`newline`](/reference/otium.core/#newline) or use `println` when you want
+one. For writing to files and string ports, see [Files and I/O](io.md).
+
+## Keywords and symbols
+
+A keyword starts with a colon, like `:airmail`, and evaluates to itself. A
+symbol has no colon and names a binding when evaluated, so you quote it as
+`'airmail` when you want the symbol itself as data.
+
+Keywords fit table keys and option tags well for three reasons. They need no
+quoting, they are interned so [`eq?`](/reference/otium.core/#eq?) compares them
+by identity, and a keyword can be called as a function to look itself up in a
+table:
 
 ```otium
-(list (symbol "host")
-      (symbol :host)
-      (keyword "host")
-      (keyword 'host))
-; => (host host :host :host)
+(:city card)                   ;; => "Kyoto"
+(eq? :airmail (card :kind))    ;; => #t
 ```
 
-When you want functions that require a specific input type, use
-[`symbol->string`](/reference/otium.core/#symbol->string),
-[`string->symbol`](/reference/otium.core/#string->symbol) and
-[`keyword->string`](/reference/otium.core/#keyword->string):
+Symbols turn up wherever code is represented as data: variable and function
+names, namespace names, macro inputs and outputs, and condition `:type` values
+such as `'io-error`. Like keywords, symbols are interned, so two symbols with
+the same name are `eq?`.
+
+To convert between strings, symbols and keywords,
+[`name`](/reference/otium.core/#name) returns the text without any leading
+colon, [`keyword`](/reference/otium.core/#keyword) interns a keyword from any of
+the three, and [`symbol`](/reference/otium.core/#symbol) interns a symbol from
+any of the three:
 
 ```otium
-(list (symbol->string 'otium.core/map)
-      (string->symbol "otium.core/map")
-      (keyword->string :port))
-; => ("otium.core/map" otium.core/map "port")
+(name :airmail)      ;; => "airmail"
+(name 'airmail)      ;; => "airmail"
+(keyword "airmail")  ;; => :airmail
+(keyword 'airmail)   ;; => :airmail
+(symbol :airmail)    ;; => airmail
 ```
 
-<!-- generated from strings.md.spec sha256:54f0afa9bf72dcabfdaa1590c1175b59d1e3c794e5553d39517a9881fea56c20 -->
+When you want to require one specific input type,
+[`keyword->string`](/reference/otium.core/#keyword->string),
+[`symbol->string`](/reference/otium.core/#symbol->string) and
+[`string->symbol`](/reference/otium.core/#string->symbol) check their argument
+and raise an error on anything else.
+
+<!-- generated from strings.md.spec sha256:1ddb22b3a8b45bcd821042408f6471f90db4d6bdfab9293478f6fbe34aa897e4 -->

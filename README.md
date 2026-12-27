@@ -53,6 +53,11 @@ the wayland compositor Niri) as its terminal management paradigm.
 OtOS is a unikernel operating system for embedded devices in the multi-MB
 memory range. Its userspace is written in the Otium language.
 
+## Agent
+
+Barebones agent harness and related functionality, inspired by FreeHand/Pi
+Durable.
+
 # The older operating system
 
 Otium (the name and domain) previously referred to a C++ + TCL operating system

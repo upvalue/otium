@@ -52,5 +52,8 @@ Then, in order:
    and pick up new slots, and `update-instance` converts old data. Link to
    [Live programming](live-programming.md).
 
+Link to [Data structures](data-structures.md) for tables. End by saying in a
+sentence or two which to reach for.
+
 Leave out built-in classes beyond a sentence, `:state` slots, `:accessor`, and
 performance.

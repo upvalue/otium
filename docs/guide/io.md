@@ -1,240 +1,306 @@
 # ✨ Files and I/O
 
-A program reads and writes text in many places: files on disk, the terminal,
-and strings built in memory. Without a shared interface, code written for a
-file has to be rewritten to print to the terminal or to run against a string
- in a test.
+A program reads and writes text in several places: files on disk, the terminal,
+and strings in memory. If each of those had its own set of functions, you would
+have to write separate versions of the same formatting or parsing code for each
+one.
 
-Ports give all of these sources and destinations one interface. A port is an
-input stream or an output stream, backed by a file, standard input or output, a
-string, or a bytevector. A function that takes a port works the same way on all
-of them, and reading through an input port lets a program process a large file
-a piece at a time instead of loading the whole file into memory.
+Otium solves this with ports. A port is a stream you can read from or write to
+through one shared interface. A function that takes an input or output port
+works on a file, the terminal, or a string without knowing which it received.
+That makes it easy to pass a port around, process a large file one piece at a
+time instead of loading it all into memory, and test I/O code against a string
+instead of creating temporary files.
 
-Most I/O functions take a port as an optional last argument. When you leave it
-out, they use [`current-input-port`](/reference/otium.core/#current-input-port)
-or [`current-output-port`](/reference/otium.core/#current-output-port). Both
-are dynamic params (see [Dynamic params](params.md)), so a caller can redirect a
-function's input or output to another port without changing the function.
+The examples below build up a small log for a boat, with one line for each day
+at sea. They run in order, so each file read by an example is written by an
+earlier one.
 
-## Read and write a whole file
+## Reading and writing a whole file
 
-When a file is small enough to hold in memory at once,
-[`write-file`](/reference/otium.core/#write-file) writes a string to a path and
+When a file is small, you do not need to manage a port yourself.
+[`write-file`](/reference/otium.core/#write-file) writes a string to a path,
+replacing whatever was there, and
 [`read-file`](/reference/otium.core/#read-file) reads the whole file back as a
-string:
+UTF-8 string.
 
 ```otium
-(write-file "tasks.txt" "buy milk\nfix build\nwrite docs\n")
+(def log-path "voyage.log")
 
-(read-file "tasks.txt")
-;; => "buy milk\nfix build\nwrite docs\n"
+(write-file log-path
+            "Day 1: Left harbor under a light west wind.\nDay 2: Crossed the sound, 24 miles.\n")
+
+(read-file log-path)
+;; => "Day 1: Left harbor under a light west wind.\nDay 2: Crossed the sound, 24 miles.\n"
 ```
 
-Both functions open a file port, do their work, and close the port before
-returning.
+## Reading a file line by line
 
-## Read a file line by line
+For larger files, or when you want to process input as it arrives, open a port
+with [`open-input-file`](/reference/otium.core/#open-input-file) inside
+[`with`](/reference/otium.core/#with). `with` closes the port when its body
+finishes, even if an error is raised partway through.
 
-To work through a file without loading all of it at once, open an input port
-with [`open-input-file`](/reference/otium.core/#open-input-file). Wrap it in
-[`with`](/reference/otium.core/#with) so Otium closes the port when the block
-exits, whether the body returns normally or unwinds on an error.
-
-[`read-line`](/reference/otium.core/#read-line) reads one line at a time,
-stripping the line ending. When the port reaches the end of the file, read
-functions return the end-of-file value. Test for it with
-[`eof-object?`](/reference/otium.core/#eof-object?):
+[`read-line`](/reference/otium.core/#read-line) reads one line at a time without
+its trailing newline. When no input remains, it returns a distinct end-of-file
+object. Test for it with [`eof-object?`](/reference/otium.core/#eof-object?).
+The end-of-file object is not `nil` and is truthy in Otium, so a plain
+truthiness check will not stop the loop.
 
 ```otium
-(with ((in (open-input-file "tasks.txt")))
-  (let loop ((line (read-line in))
-             (found '()))
-    (if (eof-object? line)
-        (reverse found)
-        (loop (read-line in)
-              (if (string-contains? line "build")
-                  (cons line found)
-                  found)))))
-;; => ("fix build")
+(def (read-entries port)
+  (let ((entries []))
+    (let loop ()
+      (let ((line (read-line port)))
+        (unless (eof-object? line)
+          (push! entries line)
+          (loop))))
+    entries))
+
+(with ((port (open-input-file log-path)))
+  (read-entries port))
+;; => ["Day 1: Left harbor under a light west wind." "Day 2: Crossed the sound, 24 miles."]
 ```
 
-In Otium, only `nil` and `#f` are false. The EOF object is truthy, so always
-check it with `eof-object?` rather than `if` or `when` alone.
+Because `read-entries` takes a port rather than a file path, the same function
+will work on string ports later in this guide.
 
-## Write to a file port
+## Writing and appending through a port
 
-[`open-output-file`](/reference/otium.core/#open-output-file) opens a port for
-writing. Use [`write-string`](/reference/otium.core/#write-string) to write
-text and [`newline`](/reference/otium.core/#newline) to end a line:
+[`open-output-file`](/reference/otium.core/#open-output-file) opens a file for
+writing. By default it replaces the file if it already exists, discarding its
+previous contents. To add to the end of an existing file instead, pass
+`{:if-exists :append}` as the second argument.
+
+[`write-string`](/reference/otium.core/#write-string) writes raw text to a port.
 
 ```otium
-(def (write-entry line port)
-  (write-string "- " port)
-  (write-string line port)
-  (newline port))
+(with ((port (open-output-file log-path {:if-exists :append})))
+  (write-string "Day 3: Anchored in Seal Cove before rain.\n" port))
 
-(with ((out (open-output-file "tasks.txt")))
-  (write-entry "fix build" out))
+(with ((port (open-input-file log-path)))
+  (length (read-entries port)))
+;; => 3
 ```
 
-Opening an output file creates it if it does not exist and replaces its
-contents if it does. To add to the end of an existing file instead, pass
-`{:if-exists :append}`:
+## Printing for people and for code
+
+Otium provides three main printing functions:
+
+- [`display`](/reference/otium.core/#display) prints values in a form meant for
+  people: strings appear without quotes, and multiple arguments are separated by
+  spaces.
+- [`println`](/reference/otium.core/#println) works like `display` and adds a
+  newline at the end.
+- [`write`](/reference/otium.core/#write) prints values in a form that
+  [`read`](/reference/otium.core/#read) can parse back as Otium data, keeping
+  quotes and escapes on strings.
+
+Unlike Scheme, `display` and `write` do not take a port argument. They always
+write to [`current-output-port`](/reference/otium.core/#current-output-port),
+because every argument you pass is a value to print.
 
 ```otium
-(with ((out (open-output-file "tasks.txt" {:if-exists :append})))
-  (write-entry "ship release" out))
-
-(read-file "tasks.txt")
-;; => "- fix build\n- ship release\n"
+(display "Day 4:" "Calm morning") ; prints: Day 4: Calm morning
+(println "Day 4:" "Calm morning") ; prints: Day 4: Calm morning (followed by a newline)
+(write "Day 4: Calm morning")     ; prints: "Day 4: Calm morning"
 ```
 
-## Build and read strings with ports
-
-String ports read from and write to text in memory. Because `write-entry` takes
-a port, you can test it with
-[`open-output-string`](/reference/otium.core/#open-output-string)
-and [`get-output-string`](/reference/otium.core/#get-output-string) without
-touching the filesystem:
+When you want to print to a specific port, use
+[`display-to`](/reference/otium.core/#display-to) or
+[`write-to`](/reference/otium.core/#write-to), which take the port first.
 
 ```otium
-(with ((out (open-output-string)))
-  (write-entry "test in memory" out)
-  (get-output-string out))
-;; => "- test in memory\n"
+(def (write-entry port day note)
+  (display-to port (str "Day " day ": " note "\n")))
+
+(with ((port (open-output-file log-path {:if-exists :append})))
+  (write-entry port 4 "Calm morning; dried the sails."))
+
+(last (with ((port (open-input-file log-path)))
+        (read-entries port)))
+;; => "Day 4: Calm morning; dried the sails."
 ```
 
+Here is `write-to` paired with `read` to save a structured entry and read it
+back as a list:
+
+```otium
+(def datum-path "entry.ot")
+
+(with ((port (open-output-file datum-path)))
+  (write-to port '("Day 4" "Calm morning; dried the sails.")))
+
+(with ((port (open-input-file datum-path)))
+  (read port))
+;; => ("Day 4" "Calm morning; dried the sails.")
+```
+
+## String ports and redirecting output
+
+A string port behaves like a file port in memory.
 [`open-input-string`](/reference/otium.core/#open-input-string) turns a string
-into an input port that works with the same reading functions as a file:
+into an input port, so you can pass it straight to `read-entries`:
 
 ```otium
-(with ((in (open-input-string "alpha\nbeta")))
-  (list (read-line in) (read-line in)))
-;; => ("alpha" "beta")
+(with ((port (open-input-string "Day 1: Clear skies.\nDay 2: Fog off the point.\n")))
+  (read-entries port))
+;; => ["Day 1: Clear skies." "Day 2: Fog off the point."]
 ```
 
-When a function writes to the current output port instead of taking a port
-argument,
-[`with-output-to-string`](/reference/otium.core/#with-output-to-string)
-runs a zero-argument function with `current-output-port` bound to a fresh
-string port and returns the collected string:
+[`open-output-string`](/reference/otium.core/#open-output-string) creates an
+output port that collects written text, and
+[`get-output-string`](/reference/otium.core/#get-output-string) returns the
+string built so far:
 
 ```otium
+(with ((port (open-output-string)))
+  (write-entry port 1 "Clear skies.")
+  (get-output-string port))
+;; => "Day 1: Clear skies.\n"
+```
+
+Functions that call `println` or `display` write to `current-output-port`.
+Because `current-output-port` is a dynamic param, a caller can redirect that
+output with [`with-params`](/reference/otium.core/#with-params) without changing
+the function itself.
+[`with-output-to-string`](/reference/otium.core/#with-output-to-string) wraps
+that pattern to capture everything a zero-argument function prints:
+
+```otium
+(def (print-summary entries)
+  (println "Logged" (length entries) "days."))
+
 (with-output-to-string
-  (fn ()
-    (write-string "captured")
-    (newline)))
-;; => "captured\n"
+  (fn () (print-summary ["Day 1: Clear skies." "Day 2: Fog off the point."])))
+;; => "Logged 2 days.\n"
 ```
 
-You can do the same redirection yourself with
-[`with-params`](/reference/otium.core/#with-params) when you want to send
-output to a file port or an existing string port:
+See [Dynamic params](params.md) for how params scope across calls, and
+[Testing](testing.md) for writing checks against functions that read or print.
+
+## Paths and directories
+
+Joining path segments by hand with `"/"` is fragile when a segment already ends
+in a separator or when code runs on Windows.
+[otium.path](/reference/otium.path/) works on path strings without touching the
+disk, and [otium.file](/reference/otium.file/) adds directory and file helpers
+on top of what `otium.core` provides.
+
+Use [`path/join`](/reference/otium.path/#join) to assemble paths,
+[`file/make-directories`](/reference/otium.file/#make-directories) to create a
+directory along with any missing parent directories,
+[`file-exists?`](/reference/otium.core/#file-exists?) to check whether a path
+exists, and [`list-directory`](/reference/otium.core/#list-directory) to get the
+entry names inside a directory.
 
 ```otium
-(with ((out (open-output-string)))
-  (with-params ((current-output-port out))
-    (write-string "redirected"))
-  (get-output-string out))
-;; => "redirected"
+(require otium.path :as path)
+(require otium.file :as file)
+
+(def log-dir (path/join "logs" "2026"))
+(file/make-directories log-dir)
+
+(def may-log (path/join log-dir "may.log"))
+(def june-log (path/join log-dir "june.log"))
+(write-file may-log "Day 1: Left harbor.\nDay 2: Crossed the sound.\n")
+(write-file june-log "Day 1: Sailed to Pine Island.\n")
+
+(file-exists? may-log)
+;; => #t
+
+(sort (list-directory log-dir))
+;; => ["june.log" "may.log"]
 ```
 
-## Print values
-
-[`display`](/reference/otium.core/#display),
-[`write`](/reference/otium.core/#write), and
-[`println`](/reference/otium.core/#println) format values to
-`current-output-port`. `display` prints strings and characters without quotes
-or escapes, `write` prints a readable representation with quotes and character
-prefixes, and `println` acts like `display` followed by a newline. When given
-several arguments, they separate them with spaces:
+`list-directory` returns names relative to the directory, so join each name back
+onto `directory` before opening it:
 
 ```otium
-(with-output-to-string
-  (fn ()
-    (display "path:" "/tmp")
-    (newline)
-    (write "path:" "/tmp")
-    (newline)
-    (println "done" 2)))
-;; => "path: /tmp\n\"path:\" \"/tmp\"\ndone 2\n"
+(def (count-all-entries directory)
+  (for ((name :in (sort (list-directory directory)))
+        (total :sum (with ((port (open-input-file (path/join directory name))))
+                      (length (read-entries port)))))
+    => total))
+
+(count-all-entries log-dir)
+;; => 3
 ```
 
-Unlike Scheme, `display` and `write` are variadic and never take a port
-argument; passing a port to `display` prints the port value itself. To print to
-a specific port, use [`display-to`](/reference/otium.core/#display-to) or
-[`write-to`](/reference/otium.core/#write-to), which take the port first:
+## Handling missing or unreadable files
 
-```otium
-(with ((out (open-output-string)))
-  (display-to out "status" :ok)
-  (newline out)
-  (write-to out "status" :ok)
-  (get-output-string out))
-;; => "status :ok\n\"status\" :ok"
-```
-
-## Handle file errors
-
-When a file cannot be opened, Otium signals a `file-error` condition table with
-the failing path under `:path` and a keyword such as `:not-found` or
-`:permission` under `:reason`. Catch it with `try` and
+When a file cannot be opened, Otium raises a `file-error` condition table. Its
+`:path` entry holds the path that failed, along with `:message` and `:reason`.
+Catch it with [`try`](/reference/otium.core/#try) and
 [`type-pred`](/reference/otium.core/#type-pred):
 
 ```otium
-(try
-  (read-file "missing.txt")
-  (catch ((type-pred 'file-error) err)
-    (list (err :reason) (err :path))))
-;; => (:not-found "missing.txt")
+(def (read-log-or-empty file)
+  (try
+    (with ((port (open-input-file file)))
+      (read-entries port))
+    (catch ((type-pred 'file-error) problem)
+      (str "Missing log: " (problem :path)))))
+
+(read-log-or-empty (path/join log-dir "july.log"))
+;; => "Missing log: logs/2026/july.log"
 ```
 
-See [Errors and recovery](errors.md) for more on condition tables, handlers,
-and restarts.
-
-## Binary data
-
-Otium represents fixed-length byte sequences as bytevectors, written
-`#u8(79 116 105 117 109)`. Every port can read and write individual bytes or
-bytevectors alongside text, and in-memory byte ports work like string ports.
-See [`bytevector`](/reference/otium.core/#bytevector),
-[`open-input-bytevector`](/reference/otium.core/#open-input-bytevector),
-[`open-output-bytevector`](/reference/otium.core/#open-output-bytevector),
-[`read-u8`](/reference/otium.core/#read-u8),
-[`read-bytevector`](/reference/otium.core/#read-bytevector),
-[`write-u8`](/reference/otium.core/#write-u8), and
-[`write-bytevector`](/reference/otium.core/#write-bytevector) in the
-[otium.core](/reference/otium.core/) reference.
+See [Errors and recovery](errors.md) for more on conditions, catching specific
+types, and cleanup.
 
 ## JSON
 
-The [otium.json](/reference/otium.json/) module converts between Otium values
-and JSON text. JSON objects become tables with string keys, JSON arrays become
-arrays, and JSON `null` is represented by
-[`json/null`](/reference/otium.json/#null)
-so a key holding `null` can live in a table without being deleted as `nil`.
-
-Use [`json/encode`](/reference/otium.json/#encode) to turn a value into a JSON
-string for writing to a file, and [`json/parse`](/reference/otium.json/#parse)
-to parse JSON text back into Otium values:
+[otium.json](/reference/otium.json/) converts between Otium values and JSON text
+with [`json/encode`](/reference/otium.json/#encode) and
+[`json/parse`](/reference/otium.json/#parse). Table keys must be strings, and
+JSON `null` parses as [`json/null`](/reference/otium.json/#null), not `nil`
+(putting `nil` into an Otium table deletes the key, so a separate sentinel keeps
+`null` fields intact).
 
 ```otium
 (require otium.json :as json)
 
-(write-file "config.json"
-            (json/encode {"host" "localhost"
-                          "port" 8080
-                          "tls" json/null}))
+(def boat {"name" "Kestrel" "length-ft" 26 "next-port" json/null})
+(def boat-path "kestrel.json")
+(write-file boat-path (json/encode boat))
 
-(read-file "config.json")
-;; => "{\"host\":\"localhost\",\"port\":8080,\"tls\":null}"
+(def loaded (json/parse (read-file boat-path)))
+(loaded "name")
+;; => "Kestrel"
 
-(let ((config (json/parse (read-file "config.json"))))
-  (list (config "host")
-        (config "port")
-        (eq? (config "tls") json/null)))
-;; => ("localhost" 8080 #t)
+(eq? (loaded "next-port") json/null)
+;; => #t
+
+(nil? (loaded "next-port"))
+;; => #f
 ```
 
-<!-- generated from io.md.spec sha256:d46f3750684481cfbf0d73ce02b06ccd4c4cb03afcb70f200ee71ca12ba79d7c -->
+## Running another program
+
+[otium.command](/reference/otium.command/) runs external programs directly from
+an array of arguments without passing through a shell.
+[`command/output`](/reference/otium.command/#output) runs a command, returns its
+standard output with trailing line breaks removed, and raises an error if the
+command exits with a non-zero status.
+
+```otium
+(require otium.command :as command)
+
+(command/output ["head" "-n" "1" log-path])
+;; => "Day 1: Left harbor under a light west wind."
+```
+
+## Binary data
+
+Ports also support raw bytes through
+[`open-binary-input-file`](/reference/otium.core/#open-binary-input-file),
+[`open-binary-output-file`](/reference/otium.core/#open-binary-output-file),
+[`open-input-bytevector`](/reference/otium.core/#open-input-bytevector),
+[`open-output-bytevector`](/reference/otium.core/#open-output-bytevector),
+[`read-bytevector`](/reference/otium.core/#read-bytevector), and
+[`write-bytevector`](/reference/otium.core/#write-bytevector). See the
+[otium.core](/reference/otium.core/) reference for the full set of port and
+bytevector functions.
+
+<!-- generated from io.md.spec sha256:7ef66e863cfb9b67054ec50b0e6f4dd46b3a18f784bd018d6f8d22ce2dbfd7f5 -->

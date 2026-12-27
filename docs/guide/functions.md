@@ -1,199 +1,208 @@
 # ✨ Functions
 
-Functions let you name reusable work and pass behavior to operations such as
-`map`. They are values, so you can bind them to names, pass them as arguments,
-and return them from other functions.
+Functions in Otium are ordinary values: you can bind them to names, pass them as
+arguments, and return them from other functions. If you know Scheme, calls,
+lexical closures, and proper tail calls work the same way. The main differences
+are the form names (`def` and `fn` instead of `define` and `lambda`), built-in
+`&optional` parameter defaults, and callable tables, arrays, and keywords.
 
-## Define and call functions
+## Defining functions
 
-Use `def`, rather than Scheme's `define`, to define a named function. Use `fn`
-to make an anonymous function.
+Define a named function with [`def`](/reference/otium.core/#def) by putting the
+name and its parameters in a list, followed by the body expressions. An optional
+docstring can sit right after the parameter list. The last expression in the
+body is the return value.
 
 ```otium
-(def (square x)
-  (* x x))
+(def (scale amount guests)
+  "Scale a per-person amount for the given number of guests."
+  (* amount guests))
 
-(square 6) ; => 36
-
-(map (fn (x) (* x x)) [1 2 3]) ; => [1 4 9]
+(scale 150 6) ; => 900
 ```
 
-A call puts the function before its arguments. Arguments are evaluated before
-the function runs. The body evaluates its expressions in order and returns the
-last expression's value.
+Create an unnamed function with [`fn`](/reference/otium.core/#fn). This is handy
+when passing a short function directly to a higher-order function like
+[`map`](/reference/otium.core/#map):
+
+```otium
+(map (fn (amount) (scale amount 6)) [150 50 30])
+; => [900 300 180]
+```
 
 ## Optional arguments
 
-Put required parameters first, followed by `&optional` and the optional
-parameters. Each optional parameter must be a `(name default)` pair.
+Unlike Scheme, Otium supports optional positional parameters directly in `def`
+and `fn`. Place `&optional` in the parameter list, followed by `(name default)`
+pairs.
+
+A default expression runs only when the caller omits that argument. Defaults are
+evaluated left to right, so a later default can use any earlier parameter:
 
 ```otium
-(def (span start &optional (width 10) (end (+ start width)))
-  (list start end))
+(def (dinner-budget per-guest &optional (guests 4) (tip (/ (* per-guest guests) 10)))
+  (+ (* per-guest guests) tip))
 
-(span 5)      ; => (5 15)
-(span 5 3)    ; => (5 8)
-(span 5 3 20) ; => (5 20)
+(dinner-budget 20)      ; => 88
+(dinner-budget 20 6)    ; => 132
+(dinner-budget 20 6 0)  ; => 120
 ```
 
-These arguments are positional. Defaults run from left to right, only for
-omitted arguments. They can use preceding parameters and enclosing bindings.
-
-Passing `nil` or `#f` supplies a value; it does not request the default.
+Passing `nil` counts as passing an argument, so the default is not used. Only
+omitting the argument triggers its default:
 
 ```otium
-((fn (&optional (value 7)) value) nil) ; => nil
+(def (label-dish name &optional (note "tonight"))
+  (if note
+      (str name " (" note ")")
+      name))
+
+(label-dish "Roast chicken")          ; => "Roast chicken (tonight)"
+(label-dish "Apple tart" "dessert")   ; => "Apple tart (dessert)"
+(label-dish "Green salad" nil)        ; => "Green salad"
 ```
 
-Passing too few required arguments or too many arguments is an error.
+Optional and rest parameters cannot be combined in the same function.
 
-## Rest arguments
+## Variable arguments and apply
 
-A rest parameter gathers any remaining arguments into a list. Scheme's dotted
-syntax works:
+To accept any number of trailing arguments, put `&` or `.` before the final
+parameter name, as in `(def (total-cost & costs) ...)` or
+`(def (total-cost . costs) ...)`. Inside the function, the extra arguments
+arrive as a proper list. (In `fn`, a single bare symbol like `(fn costs ...)`
+collects all arguments into a list.)
 
 ```otium
-(def (gather first . more)
-  (cons first more))
+(def (total-cost & costs)
+  (reduce + 0 costs))
 
-(gather 1)     ; => (1)
-(gather 1 2 3) ; => (1 2 3)
+(total-cost 18 7 12) ; => 37
 ```
 
-You can also write the parameter list as `(first & more)`. A bare symbol after
-`fn` gathers all arguments:
+When the arguments are already in a list or array, call the function with
+[`apply`](/reference/otium.core/#apply). Any leading arguments are passed first,
+and the elements of the final sequence fill in the rest:
 
 ```otium
-((fn args args) 1 2 3) ; => (1 2 3)
+(def course-costs '(18 7 12))
+
+(apply total-cost course-costs)    ; => 37
+(apply total-cost 5 course-costs)  ; => 42
 ```
 
-Optional and rest parameters cannot be combined in one parameter list.
-
-The linter warns about runtime rest parameters. For an intentionally variadic
-API, see [Lint and diagnostics](lint.md) for how to suppress the warning with a
-reason.
+In most code, a function that takes a single list or array is a better choice
+than rest parameters. Callers often already have a collection, so they can pass
+it directly without `apply`, and the call avoids allocating a new list for the
+arguments every time.
 
 ## Closures
 
-A function keeps access to the lexical bindings surrounding its definition. You
-can use this to return a function configured with values from an earlier call.
+A function remembers the lexical bindings that were in scope where it was
+created, even after the enclosing function has returned. You can use this to
+build specialized functions on the fly:
 
 ```otium
-(def (make-adder amount)
-  (fn (x) (+ x amount)))
+(def (make-scaler guests)
+  (fn (amount)
+    (* amount guests)))
 
-(def add-ten (make-adder 10))
+(def for-six (make-scaler 6))
 
-(add-ten 5) ; => 15
+(for-six 150)              ; => 900
+(map for-six [150 50 30])  ; => [900 300 180]
 ```
 
-Here `add-ten` retains access to `amount` after `make-adder` returns.
+Each call to `make-scaler` creates a new function with its own `guests` value.
 
-## Tail calls
+## Recursion and tail calls
 
-A call is in tail position when its result is returned directly, with no work
-left afterward. Otium guarantees that tail calls do not grow the stack,
-including calls between different functions.
+A function can call itself. When a call is in tail position, meaning it is the
+last thing the function does before returning with no remaining work around it,
+Otium reuses the current stack frame instead of growing the stack.
 
 ```otium
-(def (sum-to n &optional (total 0))
-  (if (= n 0)
-      total
-      (sum-to (- n 1) (+ total n))))
+(def (sum-costs costs &optional (acc 0))
+  (if (null? costs)
+      acc
+      (sum-costs (cdr costs) (+ acc (car costs)))))
 
-(sum-to 100000) ; => 5000050000
+(sum-costs '(18 7 12)) ; => 37
 ```
 
-The recursive call supplies the result of the `if` branch, and that `if` is the
-function's last expression. The addition happens before the call. Wrapping the
-recursive call in an addition would leave work afterward, so it would no longer
-be tail-recursive.
+Because the recursive call to `sum-costs` is the final expression of its branch,
+it runs in constant stack space regardless of how long `costs` is. For everyday
+repetition, Otium provides `for` and named `let`; see [Loops](loops.md).
 
-## Call with collected arguments
+## Tables, arrays, and keywords as functions
 
-Use [`apply`](/reference/otium.core/#apply) when arguments are already in a list
-or array. Its final argument supplies the collected arguments; any arguments
-before it are passed first.
+Tables, arrays, and keywords can be called directly in function position.
+Calling a table looks up a key, calling an array looks up an index, and calling
+a keyword looks that keyword up in a table. All three return `nil` when the
+entry is missing, or a default value if you pass a second argument.
 
 ```otium
-(apply + '(1 2 3))   ; => 6
-(apply + 10 [1 2 3]) ; => 16
+(def prices {:chicken 14 :greens 4 :apples 5})
+
+(prices :chicken)    ; => 14
+(prices :saffron 0)  ; => 0
+
+(def dishes
+  [{:name "Roast chicken" :cost 18 :course :main}
+   {:name "Green salad"   :cost 7  :course :side}
+   {:name "Apple tart"    :cost 12 :course :dessert}])
+
+(dishes 0)          ; => {:name "Roast chicken" :cost 18 :course :main}
+(:name (dishes 0))  ; => "Roast chicken"
 ```
 
-## Call collections and keywords
-
-Tables, arrays, and keywords can also appear in the function position. A table
-call looks up a key, and an array call looks up a zero-based index. A keyword
-call looks up that keyword in the supplied collection.
-
-These calls follow [`get`](/reference/otium.core/#get): a missing entry returns
-`nil` unless you supply a default.
+This reads especially well with higher-order functions like `map` and
+[`reduce`](/reference/otium.core/#reduce), where a keyword or table takes the
+place of a small anonymous function:
 
 ```otium
-(def person {:name "Ada"})
-(def names ["Ada" "Grace"])
-
-(person :name)    ; => "Ada"
-(:name person)   ; => "Ada"
-(names 1)        ; => "Grace"
-(person :age)    ; => nil
-(:age person 0) ; => 0
+(map :name dishes)                        ; => ["Roast chicken" "Green salad" "Apple tart"]
+(reduce + 0 (map :cost dishes))           ; => 37
+(map prices [:chicken :greens :apples])   ; => [14 4 5]
 ```
 
-Callable keywords are useful as lookup callbacks:
+## Helpers from otium.extra
 
-```otium
-(map :name [{:name "Ada"} {:name "Grace"}])
-; => ["Ada" "Grace"]
-```
-
-## Build calls with helpers
-
-[otium.extra](/reference/otium.extra/) provides helpers for arranging calls and
-building functions. Load it explicitly.
-
-### Thread values through calls
-
-The [`->`](/reference/otium.extra/#->) macro inserts a value as the first
-argument of each successive call. [`->>`](/reference/otium.extra/#->>) inserts
-it as the last argument.
+The [otium.extra](/reference/otium.extra/) namespace provides three small
+helpers for structuring calls and combining functions:
 
 ```otium
 (require otium.extra :as extra)
-
-(extra/-> {:score 4}
-  (get :score)
-  (+ 1))
-; => 5
-
-(extra/->> [1 2 3]
-  (map square)
-  (reduce + 0))
-; => 14
 ```
 
-Choose the direction based on where each operation expects the value being
-passed along.
-
-### Fix arguments and compose functions
-
-[`partial`](/reference/otium.extra/#partial) returns a function with leading
-arguments already supplied.
+[`->`](/reference/otium.extra/#->) threads a value through a sequence of calls
+as the first argument of each form, so nested calls read in order from top to
+bottom. A bare callable name is called with the value alone:
 
 ```otium
-(def add-five (extra/partial + 5))
-
-(add-five 3) ; => 8
+(extra/-> (dishes 0)
+          :name
+          (label-dish "serves 6"))
+; => "Roast chicken (serves 6)"
 ```
 
-[`comp`](/reference/otium.extra/#comp) combines functions from right to left.
-The rightmost function receives the call's arguments; each remaining function
-receives the preceding result.
+[`partial`](/reference/otium.extra/#partial) fixes the leading arguments of a
+function and returns a new function that accepts the rest:
 
 ```otium
-(def square-after-add (extra/comp square +))
+(def chicken-for (extra/partial scale 150))
 
-(square-after-add 2 3) ; => 25
+(chicken-for 4) ; => 600
+(chicken-for 6) ; => 900
 ```
 
-<!-- generated from functions.md.spec sha256:5077a4c1e6491cd5e700a2ac4207a6ecbbe30375e6b6b97f3e716dd27e4fd25e -->
+[`comp`](/reference/otium.extra/#comp) composes functions from right to left,
+passing the result of each into the next:
+
+```otium
+(def dish-label (extra/comp label-dish :name))
+
+(map dish-label dishes)
+; => ["Roast chicken (tonight)" "Green salad (tonight)" "Apple tart (tonight)"]
+```
+
+<!-- generated from functions.md.spec sha256:c22424275cbc12c4e719fb212d80493b6ef6cd49bee923719d90a6b0406b07cf -->

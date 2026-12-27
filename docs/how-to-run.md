@@ -9,7 +9,7 @@ You'll need the following dependencies to run Otium:
   on Linux.
 - A c compiler. Only clang has been tested so far.
 - Meson for building the C code.
-- SDL3, SDL3_ttf. 
+- SDL3, HarfBuzz and FreeType.
 
 There are a few other C libraries Otium uses, which are vendored in and should
 be built along side it. In theory most of the C libraries are optional but the

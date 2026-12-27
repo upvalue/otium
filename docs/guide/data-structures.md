@@ -1,187 +1,254 @@
 # ✨ Data structures
 
-Otium has three everyday collections for grouping values:
+Otium has three everyday collections: arrays, tables and lists.
 
-- Use a list for head-and-tail processing and building by prepending. Lists are
-  chains of pairs, so accessing a distant element means walking through the
-  list.
-- Use an array for indexed access or a sequence that grows at the end. Reading
-  and replacing an indexed element take constant time.
-- Use a table for key-based lookup, such as settings or counts. Tables remember
-  insertion order.
+Reach for an array when you have items in order that you want to index by
+position or add to at the end. Reach for a table when you look values up by key.
+Reach for a list when you are writing code as data or working through items from
+the front.
 
-Unlike Clojure's vectors and maps, Otium arrays and tables are mutable. `put!`
-changes an existing collection; `put` returns an updated copy. Lists also
-support pair mutation, as in Scheme.
+If you come from Clojure, the main surprise is that arrays and tables in Otium
+are mutable. Operations ending in `!`, such as
+[`put!`](/reference/otium.core/#put!) and
+[`push!`](/reference/otium.core/#push!), change a collection in place.
+Non-mutating counterparts like [`put`](/reference/otium.core/#put) return a
+changed shallow copy instead. Lists are built from pairs, as in Scheme.
 
-## Lists
-
-Quote a literal list with `'(1 2 3)`, or use `list` to evaluate its elements.
-`cons` adds a head to an existing tail without changing that tail. `car` reads
-the head; `cdr` reads the tail.
-
-```otium
-(def xs (list 2 3))
-
-(cons 1 xs)             ; => (1 2 3)
-(car xs)                ; => 2
-(cdr xs)                ; => (3)
-(list-ref xs 1)         ; => 3
-(append '(1) xs)        ; => (1 2 3)
-(reverse xs)            ; => (3 2)
-```
-
-Indexes start at zero. `list-tail` returns the tail starting at an index; `cadr`
-is shorthand for `car` of `cdr`. `member` searches for a value and returns the
-matching tail, or `nil`.
-
-`append` requires proper lists for every argument, including the last. Unlike
-Scheme's `append`, it does not accept a non-list final tail. Otium's empty list,
-`'()`, is distinct from `nil` and is truthy.
-
-To change a pair directly, use `set-car!` or `set-cdr!`. Any other reference to
-that pair sees the change.
-
-```otium
-(set-car! xs 20)
-xs                     ; => (20 3)
-```
-
-For ordinary transformations, prefer the sequence functions below. The helpers
-`first`, `rest`, `second`, `last`, and `nth` work with both lists and arrays.
-`first` returns `nil` for an empty sequence, whereas `car` requires a pair.
+If your data has a fixed set of named fields rather than arbitrary keys, see
+[Records and classes](classes.md).
 
 ## Arrays
 
-Square brackets construct an array and evaluate its elements. Use `get` with a
-zero-based index, or call the array itself.
+An array holds an ordered sequence of values, indexed from zero. Square brackets
+construct one and evaluate each element inside them. Unlike Clojure or some
+Scheme dialects, square brackets in Otium are always array syntax, never
+interchangeable with parentheses.
 
-`put!` replaces an existing element; it does not grow the array. `push!`
-appends, and `pop!` removes and returns the last element.
+Suppose you are keeping records for a small apiary. Start with an array of hive
+names:
 
 ```otium
-(def scores [3 1 2])
+(def hives ["North" "Orchard" "Meadow"])
 
-(get scores 0)         ; => 3
-(scores 1)             ; => 1
-
-(put! scores 0 4)
-(push! scores 5)
-(pop! scores)          ; => 5
-scores                 ; => [4 1 2]
+(get hives 0)        ;; => "North"
+(hives 1)            ;; => "Orchard"
+(get hives 9)        ;; => nil
+(length hives)       ;; => 3
 ```
 
-Use `list-to-array` and `array-to-list` to convert between the two kinds.
+[`get`](/reference/otium.core/#get) reads by zero-based index and returns `nil`
+when the index is out of range. Arrays are also callable, so `(hives 1)` is
+shorthand for `(get hives 1)`. [`length`](/reference/otium.core/#length) counts
+the elements.
+
+Use `put!` to replace an existing slot, `push!` to append to the end, and
+[`pop!`](/reference/otium.core/#pop!) to remove and return the last element:
+
+```otium
+(put! hives 1 "South")   ;; => ["North" "South" "Meadow"]
+(push! hives "Clover")   ;; => ["North" "South" "Meadow" "Clover"]
+(pop! hives)             ;; => "Clover"
+hives                    ;; => ["North" "South" "Meadow"]
+```
+
+`put!` on an array requires an index that already exists; use `push!` to grow
+the array. Calling `pop!` on an empty array returns `nil`.
 
 ## Tables
 
-Braces construct a table from alternating keys and values. Both are evaluated;
-keywords such as `:red` are convenient self-evaluating keys.
+A table maps keys to values and remembers the order in which keys were added.
+Curly braces construct one from alternating key and value expressions. Keywords
+like `:north` are the usual keys, though other values work too.
 
-[`get`](/reference/otium.core/#get) returns `nil` for a missing key unless you
-supply a default.
-
-```otium
-(def counts {:red 2 :blue 1})
-
-(get counts :red)      ; => 2
-(get counts :green 0)  ; => 0
-```
-
-[`put`](/reference/otium.core/#put) copies before updating, while
-[`put!`](/reference/otium.core/#put!) changes the original. Both work this way
-on arrays too.
-
-Putting `nil` in a table deletes the key with either operation. A table cannot
-hold a "present with nil" entry; use `#f` when you need a stored false value.
+Track each hive's honey harvest in kilos:
 
 ```otium
-(def revised (put counts :red 3))
-(get counts :red)      ; => 2
-(get revised :red)     ; => 3
+(def honey {:north 12 :orchard 8 :meadow 15})
 
-(put! counts :green 4)
-(put! counts :blue nil)
-
-(keys counts)                  ; => [:red :green]
-(values counts)                ; => [2 4]
-(get counts :blue :missing)     ; => :missing
+(get honey :north)       ;; => 12
+(honey :orchard)         ;; => 8
+(:meadow honey)          ;; => 15
+(get honey :clover)      ;; => nil
+(get honey :clover 0)    ;; => 0
 ```
 
-`keys` and `values` return arrays in insertion order. Replacing an existing
-value keeps its position. Deleting and reinserting a key moves it to the end.
+Tables and keywords are both callable, so `(honey :orchard)` and
+`(:meadow honey)` both look up a key. A missing key reads as `nil`. Pass a third
+argument to `get` to supply a default when a key is absent.
 
-`update` computes a replacement value from the old one, while `merge` combines
-tables. Both return new tables. When keys overlap in a merge, the value comes
-from the later table.
+Use `put!` to add a new key, change an existing one, or remove one. Putting
+`nil` under a key deletes that key from the table:
 
 ```otium
-(update counts :red inc)
-; => {:red 3 :green 4}
+(put! honey :clover 6)    ;; => {:north 12 :orchard 8 :meadow 15 :clover 6}
+(put! honey :orchard 11)  ;; => {:north 12 :orchard 11 :meadow 15 :clover 6}
+(keys honey)              ;; => [:north :orchard :meadow :clover]
 
-(merge counts {:red 10 :yellow 1})
-; => {:red 10 :green 4 :yellow 1}
+(put! honey :meadow nil)  ;; => {:north 12 :orchard 11 :clover 6}
+(keys honey)              ;; => [:north :orchard :clover]
 ```
 
-Use `update!` to change the original with the computed replacement. Unlike
-Clojure's `assoc`, Otium's `assoc` looks up a key in an association list; use
-`put` to update a copy of a table.
+[`keys`](/reference/otium.core/#keys) returns an array of keys in insertion
+order. Updating `:orchard` keeps its place; deleting `:meadow` drops it from the
+order.
 
-## Transforming lists and arrays
+Because `nil` means "remove this key", a table cannot store `nil` as a value.
+When you need to record "no" or "false" in a table, store `#f`.
 
-The shared sequence functions work on lists and arrays, not tables. `map`,
-`filter`, `take`, `drop`, `reverse`, and sorting return the same kind of
-sequence as the input: a list for a list, an array for an array. They do not
-mutate the input.
-
-`map` takes one sequence. `reduce` takes the initial accumulator before the
-sequence and calls its function with the accumulator and the next element.
+Tables often hold other tables. [`get-in`](/reference/otium.core/#get-in) walks
+a path of keys to read a nested value, and `put!` on the inner table changes it
+in place:
 
 ```otium
-(map inc '(3 1 2))         ; => (4 2 3)
-(map inc [3 1 2])          ; => [4 2 3]
-(filter odd? [3 1 2])      ; => [3 1]
-(reduce + 0 [3 1 2])       ; => 6
+(def yard {:north {:kilos 12 :active #t}
+           :orchard {:kilos 11 :active #f}})
 
-(take 2 '(3 1 2))          ; => (3 1)
-(drop 1 [3 1 2])           ; => [1 2]
+(get-in yard [:orchard :active])  ;; => #f
+(get-in yard [:north :kilos])     ;; => 12
+
+(put! (yard :orchard) :kilos 14)  ;; => {:kilos 14 :active #f}
+(get-in yard [:orchard :kilos])   ;; => 14
 ```
 
-`reduce` returns the accumulator, so it has no kind-preservation rule. Use
-`for-each` for effects rather than to build a result.
+## Changing in place with `put!` vs copying with `put`
 
-`sort` returns a copy sorted in ascending order. `sort-by` derives a sorting key
-from each element. Sorting is stable: elements with equal keys retain their
-relative order.
+In Scheme, table updates usually mutate in place; in Clojure, updates return a
+new persistent map. Otium gives you both, with the `!` suffix marking mutation.
+
+Here are `put` and `put!` side by side on `honey`:
 
 ```otium
-(sort '(3 1 2))            ; => (1 2 3)
-(sort [3 1 2])             ; => [1 2 3]
+(def forecast (put honey :meadow 15))
+forecast  ;; => {:north 12 :orchard 11 :clover 6 :meadow 15}
+honey     ;; => {:north 12 :orchard 11 :clover 6}
 
-(sort-by first [[2 :b] [1 :a] [2 :c]])
-; => [[1 :a] [2 :b] [2 :c]]
+(put! honey :meadow 15)  ;; => {:north 12 :orchard 11 :clover 6 :meadow 15}
+honey                    ;; => {:north 12 :orchard 11 :clover 6 :meadow 15}
 ```
 
-Sorting keys must belong to one orderable category, such as numbers or strings;
-integer and floating-point numbers can be mixed.
+`put` copies the table and puts `:meadow` in the copy, leaving `honey` alone.
+`put!` changes `honey` directly and returns it. Both also work on arrays.
 
-## Shallow copies
+## Lists
 
-[`copy`](/reference/otium.core/#copy) makes a new outer array or table. Nested
-mutable values stay shared. Copying updates such as `put` are shallow too.
+A list is a chain of pairs ending in the empty list `'()`. Lists are cheap to
+extend and take apart from the front, and they are how Otium represents code.
+
+Keep the day's jobs for the apiary in a list:
 
 ```otium
-(def original {:items [1 2]})
-(def duplicate (copy original))
+(def jobs (list "smoke hives" "check brood" "extract honey"))
 
-(put! duplicate :label :draft)
-(push! (get duplicate :items) 3)
+(car jobs)  ;; => "smoke hives"
+(cdr jobs)  ;; => ("check brood" "extract honey")
 
-(get original :label)      ; => nil
-(get original :items)      ; => [1 2 3]
-(get duplicate :items)     ; => [1 2 3]
+(def urgent (cons "repair lid" jobs))
+urgent      ;; => ("repair lid" "smoke hives" "check brood" "extract honey")
 ```
 
-Copy a nested collection too if you need to change it independently.
+[`list`](/reference/otium.core/#list) evaluates its arguments and builds a list.
+[`car`](/reference/otium.core/#car) returns the first element,
+[`cdr`](/reference/otium.core/#cdr) returns the rest, and
+[`cons`](/reference/otium.core/#cons) puts a new element on the front without
+changing `jobs`.
 
-<!-- generated from data-structures.md.spec sha256:fb30165e0e66a76b17d921ae8eed02fae003402f3f2e8882373c377efcbabb0f -->
+In Otium, `'()` is distinct from `nil`, and `'()` is truthy. Test for an empty
+list with [`null?`](/reference/otium.core/#null?) rather than `not` or
+[`nil?`](/reference/otium.core/#nil?):
+
+```otium
+(null? jobs)  ;; => #f
+(null? '())   ;; => #t
+(null? nil)   ;; => #f
+```
+
+## Transforming collections
+
+[`map`](/reference/otium.core/#map), [`filter`](/reference/otium.core/#filter),
+[`reduce`](/reference/otium.core/#reduce) and
+[`sort`](/reference/otium.core/#sort) work on both arrays and lists. `map`,
+`filter` and `sort` return the same kind of collection they were given: an array
+produces an array, and a list produces a list.
+
+Extract the honey weights as an array with
+[`values`](/reference/otium.core/#values) and transform them:
+
+```otium
+(def kilos (values honey))  ;; => [12 11 6 15]
+
+(map (fn (kg) (* kg 1000)) kilos)    ;; => [12000 11000 6000 15000]
+(filter (fn (kg) (>= kg 12)) kilos)  ;; => [12 15]
+(reduce + 0 kilos)                   ;; => 44
+(sort kilos)                         ;; => [6 11 12 15]
+```
+
+The same functions on the `jobs` list return lists:
+
+```otium
+(map string-upcase jobs)
+;; => ("SMOKE HIVES" "CHECK BROOD" "EXTRACT HONEY")
+
+(filter (fn (job) (string-contains? job "hive")) jobs)
+;; => ("smoke hives")
+
+(sort jobs)
+;; => ("check brood" "extract honey" "smoke hives")
+```
+
+None of `map`, `filter`, `reduce` or `sort` accept a table directly. To
+transform or summarize a table, extract its `keys` or `values` (both return
+arrays), or walk its key/value pairs with [`for`](/reference/otium.core/#for):
+
+```otium
+(reduce + 0 (values honey))  ;; => 44
+
+(for ((hive kg :in honey)
+      (full :collect-array hive :when (>= kg 12)))
+  => full)
+;; => [:north :meadow]
+```
+
+See [Loops](loops.md) for more on `for`, and the
+[otium.core](/reference/otium.core/) reference for helpers like `take`, `drop`,
+`concat`, `merge` and `sort-by`.
+
+## Sharing and copying
+
+Binding a mutable collection to another name does not copy it. Both names refer
+to the same array or table, so a mutation through one is visible through the
+other:
+
+```otium
+(def ledger honey)
+(put! ledger :north 20)
+(honey :north)  ;; => 20
+```
+
+[`copy`](/reference/otium.core/#copy) makes a shallow copy of an array or table.
+It copies only the outer level, so nested collections are still shared between
+the original and the copy:
+
+```otium
+(def snapshot (copy yard))
+
+(put! snapshot :clover {:kilos 6 :active #t})
+(get yard :clover)               ;; => nil
+
+(put! (snapshot :north) :kilos 20)
+(get-in yard [:north :kilos])    ;; => 20
+```
+
+Adding `:clover` to `snapshot` leaves `yard` unchanged because the outer table
+is a separate copy. Changing `:kilos` inside `(snapshot :north)` also changes
+`yard` because both tables hold the same inner `:north` table.
+
+## Going further
+
+- Unpack lists, arrays and tables by shape in [Pattern matching](matching.md).
+- See how lists, arrays and tables compare with `equal?` and `eq?` in [Values
+  and types](values.md).
+- Use [Records and classes](classes.md) when a value has a fixed set of fields
+  rather than arbitrary keys.
+- Browse every collection operation in [otium.core](/reference/otium.core/).
+
+<!-- generated from data-structures.md.spec sha256:444de0a680b0635c188cb846d995c459254cf2a86212087cdb354ac020f82944 -->

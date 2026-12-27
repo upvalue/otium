@@ -1,194 +1,160 @@
 # ✨ Syntax
 
-Otium keeps Lisp's parenthesized calls and quoted data, but its collection
-delimiters have distinct meanings: square brackets construct arrays, and braces
-construct tables. `nil` is a separate value, not another name for the empty
-list.
+Otium code is written as parenthesized expressions, much like Scheme. Three
+differences show up on the first page of any real program: square brackets
+`[...]` build arrays, braces `{...}` build tables, and `nil` is its own value
+rather than the empty list `'()`.
 
-The reader turns source text into values called *forms*. A program evaluates
-those forms in order. Knowing what the reader produces helps you distinguish
-calls from literal data.
-
-## Whitespace, comments and delimiters
-
-Source is UTF-8. Whitespace separates tokens; indentation and line breaks do not
-group expressions. A semicolon starts a comment that continues to the end of the
-line. There are no block comments or Scheme-style `#;` datum comments.
+Here is a short program that uses most of the syntax on this page:
 
 ```otium
-(+ 1 ; a comment ends at the newline
-   2)
-; => 3
+;; Describe a book entry.
+(def book
+  {:title "The Little Schemer"
+   :year 1996
+   :tags ["lisp" "recursion"]})
+
+(def (label entry)
+  (str (get entry :title) " (" (get entry :year) ")"))
+
+(label book)           ; => "The Little Schemer (1996)"
 ```
 
-Parentheses, square brackets and braces must close with their matching
-delimiter. They are not interchangeable.
+The rest of this guide takes that program apart piece by piece.
 
-The characters `(`, `)`, `[`, `]`, `{`, `}`, `;`, `"`, `'`, backquote and comma
-end ordinary atom tokens. Commas are quotation syntax, not optional separators
-between collection elements.
+## Calls and lists
 
-## Atoms
+Everything wrapped in parentheses is a list. When Otium evaluates a list, the
+first item says what to do:
 
-Atoms include numbers, strings, characters, symbols, keywords, booleans and
-`nil`. Except for symbols, these values evaluate to themselves.
+- It can name a special form, such as [`def`](/reference/otium.core/#def) in
+  `(def book ...)` and `(def (label entry) ...)`.
+- It can name a macro, which transforms the unevaluated forms inside the list
+  before they run.
+- Otherwise, it is a function call. Otium evaluates the arguments and passes
+  them to the function.
 
-### Numbers
+In `(str (get entry :title) " (" (get entry :year) ")")`, the two
+[`get`](/reference/otium.core/#get) calls run first, and their results are
+passed with the literal strings to [`str`](/reference/otium.core/#str).
 
-Numbers include signed decimal integers, hexadecimal integers beginning with
-`0x`, and floating-point numbers with decimal points or exponents.
+Whitespace (spaces, tabs, and newlines) separates items. Unlike Clojure, commas
+are not whitespace; `,` is part of quoting syntax.
+
+Comments start with `;` and run to the end of the line. Otium has no block
+comment syntax. By convention, `;;` starts a full-line comment and `;` starts a
+comment at the end of a line of code.
+
+## Direct values
+
+Some forms evaluate to themselves without looking anything up:
+
+- Numbers include integers like `1996` or `-42` and floating-point numbers like
+  `3.14`.
+- Strings are enclosed in double quotes, like `"The Little Schemer"`. They can
+  span multiple lines and support common escapes such as `\n` (newline), `\t`
+  (tab), `\"` (double quote), and `\\` (backslash).
+- Characters start with `#\`, followed by a character or a short name, such as
+  `#\a`, `#\space`, and `#\newline`.
+- Booleans are `#t` (true) and `#f` (false).
+- `nil` represents a missing or absent value. It is distinct from `#f` and from
+  the empty list `'()`. Only `nil` and `#f` are falsy; `'()`, `0`, and `""` are
+  all truthy.
 
 ```otium
-[42 -7 0xff 3.5 -.5 1e3]
-; => [42 -7 255 3.5 -0.5 1000.0]
+(eq? nil '())             ; => #f
+(if '() "truthy" "falsy") ; => "truthy"
+(if nil "truthy" "falsy") ; => "falsy"
 ```
 
-Use `0xff`, not Scheme's `#xff`. Rational and complex literals such as `1/2` and
-`1+2i` are not supported. A token that begins like a number must be a valid
-number: `12abc` is an error, not a symbol.
+Two other atomic forms look similar to each other:
 
-### Strings and characters
+- Symbols are names such as `book`, `label`, or `string-length`. They can
+  contain letters, digits, hyphens, `?`, `!`, and `/` (for namespace-qualified
+  names like `tools/work`). Evaluating a symbol looks up its binding.
+- Keywords start with a colon, like `:title`, `:year`, and `:tags`. They
+  evaluate to themselves and are commonly used as table keys and tags.
 
-Double quotes enclose strings, which may contain Unicode text and span lines.
-The supported escapes are:
+See [Strings, symbols and keywords](strings.md) for working with these values,
+and [Values and types](values.md) for the full type model.
 
-- `\n`, `\t`, `\r`: newline, tab and carriage return.
-- `\0`, `\e`: NUL and escape.
-- `\"`, `\\`: a double quote and a backslash.
-- `\xHEX;`: a Unicode code point in hexadecimal, with a required terminating
-  semicolon.
+## Arrays and tables
 
-Unknown escapes are errors.
+Square brackets `[...]` build a mutable array, and braces `{...}` build a
+mutable, insertion-ordered table of key-value pairs. In the opening program,
+`["lisp" "recursion"]` is an array of two strings, and
+`{:title ... :year ... :tags ...}` is a table with three entries. A table
+literal must have an even number of forms inside the braces.
+
+The reader turns `[a b]` into `(array a b)` and `{k v}` into `(table k v)` (see
+[`array`](/reference/otium.core/#array) and
+[`table`](/reference/otium.core/#table)). Because they are calls, everything
+inside them is evaluated, unlike a quoted list:
 
 ```otium
-"say \"hi\"\\\n\x3bb;"
-; => "say \"hi\"\\\nλ"
+(def year 1996)
+
+[year (+ year 1)]             ; => [1996 1997]
+{:year year :next (+ year 1)} ; => {:year 1996 :next 1997}
+'(year (+ year 1))            ; => (year (+ year 1))
 ```
 
-Characters begin with `#\`. The following character can be a delimiter. Named
-characters are `#\space`, `#\newline`, `#\tab`, `#\return` and `#\nul`. Names
-are case-sensitive. A hexadecimal character uses `#\x` followed by digits,
-without a semicolon.
+Each time `[...]` or `{...}` runs, it allocates a fresh collection. Two array
+literals with the same elements are not identical under
+[`eq?`](/reference/otium.core/#eq?), though they match under
+[`equal?`](/reference/otium.core/#equal?):
 
 ```otium
-[#\a #\( #\space #\x41]
-; => [#\a #\( #\space #\A]
+(eq? [1 2] [1 2])      ; => #f
+(equal? [1 2] [1 2])   ; => #t
 ```
 
-### Symbols and keywords
-
-Symbols name bindings when evaluated. Names commonly contain punctuation:
-`foo-bar!`, `empty?`, `+` and `->` are symbols. A name such as `term/write`
-refers to a binding through a namespace or alias; see
-[Namespaces](namespaces.md).
-
-Quote a symbol to use it as data rather than look up its binding.
-
-Keywords begin with `:`, as in `:name`. They evaluate to themselves and are
-commonly used as table keys or tags. A bare `:` is invalid.
-
-### Nil and booleans
-
-`nil` means absence. `#t` and `#f` are the boolean values; the longer spellings
-`#true` and `#false` also work.
+Square brackets are always array constructors, not interchangeable with
+parentheses as they are in some Schemes. Forms such as
+[`let`](/reference/otium.core/#let) take parentheses for their bindings:
 
 ```otium
-(list nil #t #f '())
-; => (nil #t #f ())
+(let ((title (get book :title))
+      (year (get book :year)))
+  (str title ", " year))     ; => "The Little Schemer, 1996"
 ```
 
-`nil`, `#f` and the empty list `()` are three distinct values. Only `nil` and
-`#f` are falsy. The empty list, zero and empty strings are truthy.
+Writing `[title (get book :title)]` there would try to build an array instead of
+a binding pair. See [Data structures](data-structures.md) for working with
+lists, arrays, and tables.
 
-## Lists, arrays and tables
+## Quoting
 
-Parentheses read as lists. In evaluated code, a nonempty list normally
-represents a call: its first element identifies the operation, and its remaining
-elements are arguments. Ordinary function calls evaluate their arguments;
-special forms and macros control how their arguments are evaluated.
-
-Square brackets construct mutable arrays. Braces construct mutable tables from
-alternating keys and values. Array elements and table keys and values are
-evaluated.
+A leading single quote `'` is shorthand for
+[`quote`](/reference/otium.core/#quote). It stops evaluation and returns the
+following datum as data:
 
 ```otium
-(let ((n 3))
-  (list (+ n 1)
-        [n (+ n 1)]
-        {:count n :next (+ n 1)}))
-; => (4 [3 4] {:count 3 :next 4})
+'book                  ; => book
+'(1 2 3)               ; => (1 2 3)
+'()                    ; => ()
+'[1 2]                 ; => (array 1 2)
 ```
 
-Use `(list ...)` to build a list from evaluated elements, and quotation for
-literal list data.
+Notice the last line: because the reader turns `[1 2]` into `(array 1 2)`,
+quoting it produces that list rather than an array.
 
-`#u8(...)` constructs a bytevector and evaluates its elements:
+A leading backquote `` ` `` is shorthand for
+[`quasiquote`](/reference/otium.core/#quasiquote). It builds data like `'`,
+except that `,expr` evaluates `expr` and inserts its result, and `,@expr`
+evaluates a list expression and splices its elements into the surrounding list:
 
 ```otium
-#u8(1 (+ 1 2))
-; => #u8(1 3)
+(def extra '("macros" "closures"))
+
+`(topics :year ,(+ 1995 1) ,@extra)
+; => (topics :year 1996 "macros" "closures")
 ```
 
-See [Data structures](data-structures.md) for working with these collections.
+Use plain backquote `` ` `` for building data. For writing macros, Otium has a
+second template form, `` #` `` (shorthand for
+[`syntax-quote`](/reference/otium.core/#syntax-quote)), which resolves symbol
+names in the namespace where the template is written. See [Macros](macros.md)
+for how it works.
 
-## Quotation
-
-A leading apostrophe is shorthand for `quote`. It returns the following form as
-data without evaluating it.
-
-```otium
-'size
-; => size
-
-'(+ 1 2)
-; => (+ 1 2)
-```
-
-Within a list, a standalone dot marks its final tail rather than another
-element. This is Lisp's dotted-pair notation:
-
-```otium
-'(a b . c)
-; => (a b . c)
-```
-
-The reader expands brackets into an `array` call and braces into a `table` call.
-Quoting them therefore produces constructor lists, not constructed collections.
-
-```otium
-'[1 2]
-; => (array 1 2)
-
-'{:count 3}
-; => (table :count 3)
-```
-
-Backquote introduces a *quasiquote*: a data template where comma evaluates and
-inserts one value, and comma-at evaluates and splices a list's elements.
-
-```otium
-(let ((n 3)
-      (tail '(4 5)))
-  `(items ,n ,@tail))
-; => (items 3 4 5)
-```
-
-Backquote reads as `quasiquote`, comma as `unquote`, and comma-at as
-`unquote-splicing`.
-
-The prefix ``#` `` reads as `syntax-quote` and is used for macro templates. See
-[Macros](macros.md) for its name-resolution rules.
-
-## Reading printed values
-
-The result comments above use the representation shown by the REPL and
-[`write`](/reference/otium.core/#write): strings have quotes and escapes, and
-characters retain their `#\` notation. Floats retain a decimal point or
-exponent.
-
-[`println`](/reference/otium.core/#println) displays top-level strings and
-characters as their raw text instead. Inside collections, they still use their
-quoted representations. Printed opaque values such as `#<fn name>` describe
-runtime objects; they are not source literals you can paste back into a program.
-
-<!-- generated from syntax.md.spec sha256:d6a1f7be88c95d29a6c0e577c5b874a67a5fcd0b21e4656e88c0d1b84722df3d -->
+<!-- generated from syntax.md.spec sha256:612c3769b84f1cb65f30905ac8db8db9b54b7f5654c6b12cd9780e5db90a2969 -->

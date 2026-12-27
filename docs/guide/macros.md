@@ -1,177 +1,254 @@
 # ✨ Macros
 
-Macros let you add forms that control evaluation or introduce bindings. Prefer a
-function when you only need to compute with argument values: functions evaluate
-their arguments once and can be passed to `map` or stored as callbacks. Use a
-macro when some arguments must remain unevaluated, or when the caller needs new
-local names.
+When you call a function, Otium evaluates every argument before the function
+runs. That means a function cannot decide whether an argument expression runs at
+all, and it cannot introduce a new binding in the caller's scope. A macro works
+one step earlier: it receives the unevaluated argument code as data (lists,
+symbols, strings, numbers) and returns new code that replaces the call before
+compilation.
 
-An Otium macro receives unevaluated forms as ordinary data and returns a form
-that replaces its call. Its body runs during expansion; the returned code runs
-later. Define a macro before the code that uses it.
+Write a function unless you need to control whether arguments evaluate or to
+introduce new syntax or bindings. Functions are ordinary values you can pass to
+`map` or `apply`, and redefining a function updates existing callers right away.
 
-## Write a code template
+## A first macro
 
-`defmacro` takes a name, parameters, and a body. Use a syntax-quote template,
-written ``#` ``, to construct the returned code:
-
-- `,expression` inserts one value into the template.
-- `,@expression` splices a list of forms into it.
-- `name#` introduces a fresh name.
-
-This macro evaluates an expression once, then runs its body only if the result
-is positive:
+Suppose you are keeping a workshop log and want a form that runs its body only
+when logging is turned on. A function cannot do this because its arguments would
+run before the function checked the flag. A macro defined with
+[`defmacro`](/reference/otium.core/#defmacro) can wrap the body in a `when` form
+instead:
 
 ```otium
-(ns app.macros)
+(def logging? #f)
+(def entries [])
 
-(def- (positive? value)
-  (> value 0))
-
-(defmacro when-positive (expression . body)
-  #`(let ((value# ,expression))
-      (if (positive? value#)
-          (begin ,@body)
-          nil)))
-```
-
-`expression` holds the caller's form, not its result. `body` holds a list of the
-remaining forms. Comma inserts the expression into the generated `let`; comma-at
-inserts the body forms into `begin`.
-
-Every `value#` in this template denotes the same fresh symbol. Each evaluation
-of the template creates a new one, preventing the generated binding from
-capturing a caller's variable.
-
-## Keep expansions safe across namespaces
-
-Syntax quote resolves free names where the template is written. Here,
-`positive?` becomes `app.macros/positive?`. That qualified reference reaches the
-private helper and cannot be captured by a caller's local binding.
-
-```otium
-(ns app.client)
-
-(let ((value 10)
-      (positive? (fn (x) #f)))
-  (app.macros/when-positive value
-    (+ value 2)))
-;; => 12
-```
-
-Core and referred bindings are qualified with their defining namespaces;
-namespace aliases become full namespace names. Unresolved bare names are
-qualified with the template's namespace, so they can refer to helpers defined
-later. Special forms such as `let` and `if` stay bare.
-
-The template does not qualify inserted caller forms. The `value` in the example
-still refers to the caller's local variable.
-
-Use `name#` for bindings your macro owns. A bare binding name in a syntax-quote
-template gets qualified, and binding a qualified name is an error. If the caller
-supplies a binding name, insert it with comma instead.
-
-Fresh names prevent capture, but you must also control how often arguments run.
-Bind an expression once if you need its result more than once:
-
-```otium
-(let ((calls 0))
-  (list (app.macros/when-positive
-          (begin (set! calls (+ calls 1)) -1)
-          (error "not reached"))
-        calls))
-;; => (nil 1)
-```
-
-The test runs once and the body is skipped. An ordinary function accepting those
-expressions directly could not skip its body argument, because arguments are
-evaluated before a function is called.
-
-## Capture a name deliberately
-
-Sometimes a macro intentionally makes a name available to its body. `,'name`
-inserts a bare symbol, bypassing template qualification:
-
-```otium
-(defmacro with-it (expression . body)
-  #`(let ((,'it ,expression))
+(defmacro when-logging (& body)
+  #`(when logging?
       ,@body))
 
-(with-it (+ 2 3)
-  (* it it))
-;; => 25
+(when-logging
+  (push! entries "cut mortise"))
+entries
+;; => []
+
+(set! logging? #t)
+(when-logging
+  (push! entries "cut mortise"))
+entries
+;; => ["cut mortise"]
 ```
 
-This deliberately binds the body's `it`. Document such names, since they can
-shadow names the caller already uses. Prefer caller-supplied binding names when
-a fixed name is unnecessary.
+When `logging?` is `#f`, the `push!` expression never runs. The `& body` rest
+parameter collects every form after `when-logging` into a list of unevaluated
+expressions.
 
-## Backquote and Lisp expectations
-
-Plain backquote constructs data without namespace qualification or automatic
-fresh names:
+Use [`macroexpand-1`](/reference/otium.core/#macroexpand-1) to see what a macro
+call turns into after one expansion step:
 
 ```otium
-(let ((tail '(b c)))
-  `(a ,@tail))
-;; => (a b c)
+(macroexpand-1 '(when-logging (push! entries "cut mortise")))
+;; => (otium.core/when user/logging? (push! entries "cut mortise"))
 ```
 
-Use plain backquote for data and ``#` `` for code templates. Ordinary quoted
-symbols inside a syntax-quote template also remain data rather than becoming
-namespace references.
+Notice that `when` became `otium.core/when` and `logging?` became
+`user/logging?`, while the caller's `(push! entries "cut mortise")` stayed
+untouched. `macroexpand-1` stops after expanding the outer call once; use
+[`macroexpand`](/reference/otium.core/#macroexpand) to keep expanding the head
+until it is no longer a macro.
 
-For a Common Lisp programmer, comma and comma-at play familiar roles. Otium's
-``#` `` adds definition-site namespace qualification and `name#` fresh names.
-Common Lisp-style backquote alone does not provide those protections.
+## Templates and namespaces
 
-For a Scheme programmer, this is not `syntax-rules`. A macro is ordinary Otium
-code manipulating forms, with no pattern rules or ellipsis-driven repetitions.
-Namespace qualification and explicit fresh names protect generated code; they do
-not provide `syntax-rules`' automatic lexical hygiene.
+Macro templates are written with ``#` ``
+([`syntax-quote`](/reference/otium.core/#syntax-quote)). Inside a ``#` ``
+template:
 
-## Local symbol macros
+- `,expr` evaluates `expr` at expansion time and inserts the resulting piece of
+  code.
+- `,@expr` evaluates `expr`, which must return a list, and splices its elements
+  into the enclosing list.
+- Any other non-core symbol is qualified with the namespace where the template
+  is written. Core special forms (`if`, `let`, `fn`, `begin`) and their markers
+  (`else`, `catch`, `&`) stay bare, and quoted data stays bare.
 
-`symbol-macrolet` replaces references to a local name with an expression. This
-is useful when a macro wants to expose a table field as if it were a variable.
-Unlike `let`, it substitutes the expression at each reference rather than
-storing its result.
+This differs from two other Lisp traditions. Unlike Common Lisp's backquote,
+``#` `` qualifies template names to the defining namespace instead of leaving
+them bare, so callers cannot accidentally shadow them. Unlike Scheme's
+`syntax-rules`, a macro body is ordinary Otium code rather than a pattern
+language, so you can compute or inspect arguments with regular functions before
+returning a template.
 
-An optional writer gives the name an assignment operation:
+Qualifying names to the defining namespace means a macro works from any
+namespace and can call private `def-` helpers. Put the workshop log in its own
+namespace, `workshop.log`:
 
 ```otium
-(let ((point {:x 2}))
-  (symbol-macrolet ((x (get point :x)
-                       (value (put! point :x value))))
-    (set! x (+ x 3))
-    (list x (get point :x))))
-;; => (5 5)
+(ns workshop.log)
+
+(def- logging? #t)
+(def- entries [])
+
+(def- (logging-on?)
+  logging?)
+
+(def- (record! label value)
+  (push! entries [label value]))
+
+(def (all-entries)
+  entries)
+
+(defmacro when-logging (& body)
+  #`(when (logging-on?)
+      ,@body))
 ```
 
-Reading `x` reads the field. Assigning to `x` evaluates the new value once,
-binds it to the writer's `value` parameter, and runs the writer form. Without a
-writer, assignment is an error.
-
-Inner lexical bindings shadow symbol macros, and quoted names remain data.
-Symbol macros are local; there are no global symbol macros.
-
-## Inspect and reload
-
-Use [`macroexpand-1`](/reference/otium.core/#macroexpand-1) to inspect one
-expansion of a quoted call:
+Another namespace can require `workshop.log` and use `wlog/when-logging`, even
+though `logging-on?` is private and even if the caller has local variables with
+the same names:
 
 ```otium
-(car (macroexpand-1
-       '(app.macros/when-positive 3 42)))
-;; => let
+(require workshop.log :as wlog)
+
+(macroexpand-1 '(wlog/when-logging (println "planing oak")))
+;; => (otium.core/when (workshop.log/logging-on?) (println "planing oak"))
+
+(let ((logging-on? (fn () #f))
+      (when (fn (test body) :wrong)))
+  (wlog/when-logging :logged))
+;; => :logged
 ```
 
-[`macroexpand`](/reference/otium.core/#macroexpand) continues expanding the
-outermost macro call, but does not recursively expand every nested form.
+The caller's local `logging-on?` and `when` have no effect on the expansion
+because the template already resolved those names to `workshop.log/logging-on?`
+and `otium.core/when`.
 
-Function bodies are expanded when their definitions are evaluated, not on each
-call. Redefining a macro therefore leaves existing callers unchanged.
-Re-evaluate or reload those callers' definitions to use the new expansion. See
-[Live programming](live-programming.md).
+## Evaluating an argument once
 
-<!-- generated from macros.md.spec sha256:b2846fc81e2a8dc785cfcdb1f70b406c2487f77013238f4d68a94c7561d5d247 -->
+Now add a macro `log-step` to `workshop.log` that records a step's label and
+result, then returns that result. Putting `,expr` in the template twice causes a
+classic macro bug:
+
+```otium
+;; Buggy: expr runs twice
+(defmacro log-step (label expr)
+  #`(begin
+      (record! ,label ,expr)
+      ,expr))
+```
+
+If `expr` has a side effect, it happens twice and the logged value can differ
+from the returned value:
+
+```otium
+(def cuts 0)
+(def (next-cut!)
+  (set! cuts (+ cuts 1))
+  cuts)
+
+(wlog/log-step "rip board" (next-cut!))
+;; => 2
+cuts
+;; => 2
+(wlog/all-entries)
+;; => [["rip board" 1]]
+```
+
+To evaluate `expr` once, bind it in a `let` using a name ending in `#`:
+
+```otium
+(defmacro log-step (label expr)
+  #`(let ((result# ,expr))
+      (record! ,label result#)
+      result#))
+```
+
+Inside a ``#` `` template, every occurrence of `result#` is replaced by the same
+fresh symbol generated by [`gensym`](/reference/otium.core/#gensym) each time
+the template is evaluated:
+
+```otium
+(macroexpand-1 '(wlog/log-step "rip board" (next-cut!)))
+;; => (let ((result#5 (next-cut!))) (workshop.log/record! "rip board" result#5) result#5)
+```
+
+With the fixed macro, `(next-cut!)` runs once, `cuts` advances by 1, and the
+logged value matches the return value. Because each expansion gets a fresh
+symbol that cannot match any name typed by the caller, a local variable named
+`result` at the call site is safe:
+
+```otium
+(let ((result 10))
+  (+ result (wlog/log-step "chamfer" (+ result 1))))
+;; => 21
+```
+
+Writing a bare `result` instead of `result#` in a `let` binding inside ``#` ``
+raises error [`E0113`](/reference/diagnostics/#E0113). Syntax-quote qualifies
+`result` to `workshop.log/result`, and `let` rejects qualified binding names.
+Where Scheme's `syntax-rules` hides local bindings automatically and Common Lisp
+expects manual `gensym` calls, Otium uses `name#` for bindings inside one
+template and leaves `gensym` for the rarer case where a fresh name must span
+separate templates.
+
+## Using the caller's name on purpose
+
+Occasionally a macro is meant to refer to a binding in the caller's scope rather
+than its own namespace. Because quoted symbols stay bare inside ``#` ``,
+unquoting a quoted symbol with `,'name` inserts the bare symbol `name` into the
+expansion.
+
+For example, `note-here` appends to whatever `entries` binding is in scope at
+the call site:
+
+```otium
+(defmacro note-here (entry)
+  #`(push! ,'entries ,entry))
+```
+
+Expanding `note-here` qualifies `push!` as usual, while leaving `entries` bare
+so it refers to the caller's local `entries`:
+
+```otium
+(macroexpand-1 '(wlog/note-here "cut mortise"))
+;; => (otium.core/push! entries "cut mortise")
+
+(let ((entries []))
+  (wlog/note-here "cut mortise")
+  (wlog/note-here "test fit")
+  entries)
+;; => ["cut mortise" "test fit"]
+```
+
+Use `,'name` sparingly and document the expected variable name, since the call
+site now depends on it.
+
+## Plain backquote is for data
+
+Otium also has plain backquote `` ` ``
+([`quasiquote`](/reference/otium.core/#quasiquote)). It supports `,` and `,@`,
+but it leaves every symbol bare instead of qualifying names and does not treat
+`name#` specially.
+
+Use plain backquote when constructing data, such as a tagged entry for the log:
+
+```otium
+(def (make-entry step status)
+  `(step ,step ,status))
+
+(make-entry 'mortise :ok)
+;; => (step mortise :ok)
+```
+
+Do not use plain backquote for macro templates. Bare names in a macro expansion
+resolve in the caller's namespace, so private helpers fail to resolve and local
+variables can shadow core functions.
+
+## Reloading after changing a macro
+
+Macros expand before compilation, so compiled functions contain the expanded
+code rather than a call to the macro. If you edit and reload a macro in a
+running program, existing callers keep their old expansion until you reload the
+code that uses the macro too. See [Live programming](live-programming.md) for
+how reloading works with namespaces and state.
+
+<!-- generated from macros.md.spec sha256:70dc854e5899dcf8978819eaae5220ef6bf4200b93912c5d5153b7f488c34715 -->

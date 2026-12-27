@@ -1,270 +1,298 @@
 # ✨ Loops
 
-Use `for` to walk the dragon's hoard, build collections, or keep running totals.
-Drivers supply values for each pass; accumulators gather results. `for` and
-`dotimes` are available everywhere without a `require`.
+Reach for [`for`](/reference/otium.core/#for) first when you need a loop in
+Otium. It walks collections, counts ranges, tracks changing state and builds
+results in one form. Both `for` and [`dotimes`](/reference/otium.core/#dotimes)
+are part of `otium.core`, so you can use them anywhere without a `require`.
+
+Unlike nested loops or Clojure's `for`, the clauses of a single `for` step
+together in lockstep. Each pass advances every clause once, and the loop ends as
+soon as any driver runs out.
 
 ## The shape of `for`
 
-`(for [name] (clause ...) [=> final] body ...)` uses brackets to mark optional
-parts. Clauses step together, and the loop stops when any driver runs out. An
-unnamed loop advances automatically after its body.
+A `for` loop has an optional name, a list of clauses, an optional `=> final`
+result expression and zero or more body expressions:
 
-To inspect each coin:
+```otium
+(for [name] (clause ...) [=> final] body ...)
+```
+
+Each pass binds the driver variables, runs the body, and steps every clause.
+When a driver runs out, `for` evaluates `final` and returns its value. Without
+`=>`, `for` returns `nil`.
+
+Suppose a dragon keeps its hoard as a list of coin values and wants to count the
+gold:
 
 ```otium
 (def hoard '(5 12 3 40 7))
 
-(for ((coin :in hoard))
-  (println coin))
-; prints 5, 12, 3, 40, 7 on separate lines
-; => nil
+(for ((coin :in hoard)
+      (gold :sum coin))
+  => gold)
+; => 67
 ```
 
-Without `=>`, normal completion returns `nil`. With `=>`, the expression after
-it supplies the result. `:collect` gathers values into a list.
+Here `(coin :in hoard)` drives the loop and `(gold :sum coin)` adds each coin to
+`gold`. No body is needed when the clauses do all the work.
 
 ## Drivers
 
-### Sequences
+Drivers supply values to each pass and decide when the loop stops.
 
-`(x :in seq)` walks a list, an array, or a string. Strings supply characters.
+### Sequences: `(x :in seq)`
+
+`:in` walks lists, arrays and strings. Over a string, it binds each character in
+turn. Checking the runes carved above the cave:
 
 ```otium
-(for ((coin :in hoard)
-      (coins :collect coin))
-  => coins)
-; => (5 12 3 40 7)
+(for ((ch :in "GOLD")
+      (runes :collect ch))
+  => runes)
+; => (#\G #\O #\L #\D)
 ```
 
-### Tables
+### Tables: `(k v :in table)`
 
-`(k v :in table)` visits keys and values in insertion order. The dragon keeps
-gem counts in a table:
+With two names before `:in`, `for` walks a table in insertion order, binding
+each key and value. Taking stock of the dragon's gems:
 
 ```otium
 (def gems {:ruby 3 :emerald 5 :opal 1})
 
 (for ((gem count :in gems)
-      (inventory :collect (list gem count)))
-  => inventory)
-; => ((:ruby 3) (:emerald 5) (:opal 1))
+      (tally :collect [gem count]))
+  => tally)
+; => ([:ruby 3] [:emerald 5] [:opal 1])
 ```
 
-### Ranges
+### Ranges: `(i :range [start] end [step])`
 
-`(i :range [start] end [step])` defaults to start `0` and step `1`. The end is
-exclusive: counting from 1 through 10 requires `(i :range 1 11)`.
+`:range` counts from `start` (default `0`) up to `end`, stepping by `step`
+(default `1`). The end is exclusive, so counting from 1 to 10 is
+`(day :range 1 11)`.
 
-A negative step counts down through the days left to sleep:
+Counting days spent sleeping on the hoard, and counting down with a negative
+step:
 
 ```otium
-(for ((day :range 3 0 -1)
-      (sleep :collect day))
-  => sleep)
-; => (3 2 1)
+(for ((day :range 1 6)
+      (days :collect day))
+  => days)
+; => (1 2 3 4 5)
+
+(for ((day :range 5 0 -1)
+      (countdown :collect day))
+  => countdown)
+; => (5 4 3 2 1)
 ```
 
-### Stepped variables
+### Stepped variables: `(x := init next)`
 
-`(x := init next)` starts at `init` and computes a new value after each pass. It
-does not stop the loop itself, so pair it with a finite driver or stop the loop
-explicitly.
-
-The dragon plans to double its gold each day:
+`:=` binds a variable to `init` on the first pass and updates it to `next` after
+each pass. It does not stop the loop on its own, so pair it with a driver.
+Tracking a dragon's gold as each day's raid adds 25 coins:
 
 ```otium
-(for ((day :range 4)
-      (gold := 1 (* gold 2))
-      (counts :collect gold))
-  => counts)
-; => (1 2 4 8)
+(for ((day :range 1 5)
+      (gold := 100 (+ gold 25))
+      (log :collect [day gold]))
+  => log)
+; => ([1 100] [2 125] [3 150] [4 175])
 ```
 
-## Together, not nested
+## Clauses step together
 
-Two drivers in one clause list advance side by side. This assigns one coin to
-each day and stops after three days:
+Multiple drivers in one `for` advance side by side. The loop stops as soon as
+the shortest driver finishes. Matching days to the villages the dragon raids:
 
 ```otium
-(for ((coin :in hoard)
-      (day :range 1 4)
-      (counts :collect (list day coin)))
-  => counts)
-; => ((1 5) (2 12) (3 3))
+(def villages ["Oakhaven" "Millford" "Redwall"])
+
+(for ((day :range 1 10)
+      (village :in villages)
+      (raids :collect [day village]))
+  => raids)
+; => ([1 "Oakhaven"] [2 "Millford"] [3 "Redwall"])
 ```
 
-For every combination, put one `for` inside another. The dragon checks both gems
-each day:
+The range could count to 9, but `villages` has three entries, so the loop stops
+after three passes.
+
+To visit every pair from two collections, nest one `for` inside another. An
+inner `for` cannot add directly to an outer loop's accumulator, so there are two
+ways to build a single flat result.
+
+The first way collects a list from each inner loop and joins them with
+[`append`](/reference/otium.core/#append) in `=>`:
 
 ```otium
-(for ((day :range 1 3)
-      (rows :collect
-        (for ((gem :in [:ruby :opal])
-              (pairs :collect (list day gem)))
-          => pairs)))
-  => rows)
-; => (((1 :ruby) (1 :opal)) ((2 :ruby) (2 :opal)))
-```
+(def chambers [:north :south])
+(def shifts [:dawn :dusk])
 
-An inner loop cannot add to the outer loop's accumulator. To get one flat list,
-collect the inner lists and join them in `=>`:
-
-```otium
-(for ((day :range 1 3)
-      (rows :collect
-        (for ((gem :in [:ruby :opal])
-              (pairs :collect (list day gem)))
-          => pairs)))
+(for ((chamber :in chambers)
+      (rows :collect (for ((shift :in shifts)
+                           (pairs :collect [chamber shift]))
+                       => pairs)))
   => (apply append rows))
-; => ((1 :ruby) (1 :opal) (2 :ruby) (2 :opal))
+; => ([:north :dawn] [:north :dusk] [:south :dawn] [:south :dusk])
 ```
 
-You can also push into one shared array from the inner body:
+The second way allocates one array outside the loops and calls
+[`push!`](/reference/otium.core/#push!) from the inner body:
 
 ```otium
-(let ((pairs []))
-  (for ((day :range 1 3))
-    (for ((gem :in [:ruby :opal]))
-      (push! pairs (list day gem))))
-  pairs)
-; => [(1 :ruby) (1 :opal) (2 :ruby) (2 :opal)]
+(let ((patrols []))
+  (for ((chamber :in chambers))
+    (for ((shift :in shifts))
+      (push! patrols [chamber shift])))
+  patrols)
+; => [[:north :dawn] [:north :dusk] [:south :dawn] [:south :dusk]]
 ```
 
-## Accumulators and results
+## Accumulators and `=>`
 
-`:collect` builds a list, `:collect-array` builds an array, and `:sum` adds
-numbers. Each accepts an optional `:when test` to include only matching values.
-Use their names in `=>` to return the results.
+`for` has three accumulators:
 
-The dragon sorts out gold treasures while weighing everything, returning several
-results in an array from one pass:
+- `(name :collect expr [:when test])` builds a list.
+- `(name :collect-array expr [:when test])` builds an array.
+- `(name :sum expr [:when test])` adds numbers, starting from `0`.
+
+Each accumulator takes an optional `:when test` guard that skips the update when
+`test` is `nil` or `#f`. Read accumulator names in the `=>` expression. You can
+gather several results in one pass and return them together in an array:
 
 ```otium
 (def treasures
-  [{:name :crown :kind :gold :weight 12}
-   {:name :cup :kind :silver :weight 3}
-   {:name :ring :kind :gold :weight 2}])
+  [{:name "Sun Crown" :kind :gold :weight 12}
+   {:name "Star Ruby" :kind :gem :weight 2}
+   {:name "Iron Shield" :kind :armor :weight 18}
+   {:name "Moon Goblet" :kind :gold :weight 5}])
 
-(for ((treasure :in treasures)
-      (names :collect (:name treasure)
-             :when (eq? (:kind treasure) :gold))
-      (weights :collect-array (:weight treasure))
-      (gold :sum (:weight treasure)
-            :when (eq? (:kind treasure) :gold)))
-  => [names weights gold])
-; => [(:crown :ring) [12 3 2] 14]
+(for ((item :in treasures)
+      (gold-names :collect (item :name) :when (eq? (item :kind) :gold))
+      (heavy :collect-array (item :name) :when (>= (item :weight) 10))
+      (total-weight :sum (item :weight)))
+  => [gold-names heavy total-weight])
+; => [("Sun Crown" "Moon Goblet") ["Sun Crown" "Iron Shield"] 37]
 ```
 
-For another kind of fold, use a `:=` variable and read its final value in `=>`.
-The dragon uses this to find its most valuable coin:
+Any other fold is a `:=` variable read in `=>`. Finding the largest coin in the
+hoard:
 
 ```otium
 (for ((coin :in hoard)
-      (largest := 0 (max largest coin)))
-  => largest)
+      (biggest := 0 (if (> coin biggest) coin biggest)))
+  => biggest)
 ; => 40
 ```
 
-## Named loops: skip or stop
+## Named loops
 
-In `(for next (clauses) => final body ...)`, the body controls whether another
-pass happens. Call `(next)` in tail position: its result must be the result of
-that branch, with no work afterward. Lint warns when `next` is not in tail
-position.
-
-### Skip the rest of a pass
-
-Small coins need no extra guarding. Their branch calls `next` early; the other
-branch records the coin before continuing:
+When a loop needs to skip work or stop early, give it a name right after `for`:
 
 ```otium
-(let ((guarded []))
-  (for next ((coin :in hoard))
-    => guarded
-    (if (< coin 10)
-        (next)
-        (begin
-          (push! guarded coin)
-          (next)))))
-; => [12 40]
+(for next (clause ...) => final body ...)
 ```
 
-Calling `next` still steps all clauses, including accumulators. Use an
-accumulator's `:when` if it should also exclude skipped values.
+A named loop goes round only when the body calls `(next)` in tail position.
+Returning a value without calling `(next)` stops the loop immediately and
+returns that value instead of running `=>`. Calling `(next :done)` steps the
+clauses for the current pass and then returns `final`.
 
-### Stop with the body's value
-
-If the body does not call `next`, the loop stops immediately and returns the
-body's value without evaluating `=>`. Finding the largest coin sends the dragon
-back to guard the cave:
+To skip the rest of a pass, call `(next)` in the skip branch and at the end of
+the other branch. Keeping every treasure except armor:
 
 ```otium
-(for next ((coin :in hoard)
-           (gold :sum coin))
-  => gold
-  (if (= coin 40)
-      :guard-cave
+(let ((kept []))
+  (for next ((item :in treasures))
+    => kept
+    (cond
+      ((eq? (item :kind) :armor) (next))
+      (else
+       (push! kept (item :name))
+       (next)))))
+; => ["Sun Crown" "Star Ruby" "Moon Goblet"]
+```
+
+To stop early and return a value without running `=>`, return that value instead
+of calling `(next)`. Finding the first coin in the hoard worth more than 20:
+
+```otium
+(for next ((coin :in hoard))
+  => nil
+  (if (> coin 20)
+      coin
       (next)))
-; => :guard-cave
+; => 40
 ```
 
-### Stop with the final expression
-
-`(next :done)` finishes the current pass, including its accumulator updates,
-then returns `final`:
+To include the current pass in the accumulators and exit through `=>`, call
+`(next :done)`. Taking coins from the hoard until the pile reaches at least 20
+gold:
 
 ```otium
 (for next ((coin :in hoard)
-           (gold :sum coin))
-  => gold
-  (if (= coin 40)
+           (gold :sum coin)
+           (taken :collect coin))
+  => [gold taken]
+  (if (>= (+ gold coin) 20)
       (next :done)
       (next)))
-; => 60
+; => [20 (5 12 3)]
 ```
+
+Calls to the loop name must sit in tail position; calling `(next)` inside
+another expression runs the rest of the loop as a nested call instead of
+stepping, and lint warns with [`L0203`](/reference/diagnostics/#L0203).
 
 ## Cost
 
-`for` costs about the same as the named `let` you would write by hand. You need
-not avoid it in fast code.
+`for` costs about the same as the named `let` you would write by hand, so there
+is no reason to avoid it in fast code.
 
 ## `dotimes`
 
-`(dotimes (i count) body ...)` repeats the body with `i` from zero up to, but
-not including, `count`. It returns `nil`. The surrounding expression returns the
-array filled with village-raid days:
+`(dotimes (i count) body ...)` evaluates `count` once, runs the body with `i`
+from `0` up to `count` (exclusive), and returns `nil`. Logging four days of
+sleep on the hoard:
 
 ```otium
-(let ((villages []))
-  (dotimes (day 3)
-    (push! villages day))
-  villages)
-; => [0 1 2]
+(let ((naps []))
+  (dotimes (day 4)
+    (push! naps day))
+  naps)
+; => [0 1 2 3]
 ```
 
 ## Named `let`
 
-Scheme-style named `let` has the shape
-`(let loop ((x init) ...) ... (loop next ...))`. A tail call to `loop` starts
-another pass with new values.
-
-Use it when the work does not fit `for`'s clauses, such as counting coins in
-nested piles. Here `piles` holds the remaining work and `gold` holds the total:
+Otium supports Scheme's named [`let`](/reference/otium.core/#let):
+`(let loop ((x init) ...) ... (loop next ...))`. Use it when the control flow
+does not fit `for`'s lockstep clauses, such as walking a nested structure.
+Counting coins stored inside nested chests:
 
 ```otium
-(let loop ((piles (list hoard '(2 (8 1))))
-           (gold 0))
+(def chests '(5 (12 (3 40)) 7))
+
+(let count ((pile chests) (gold 0))
   (cond
-    ((null? piles) gold)
-    ((pair? (car piles))
-     (loop (append (car piles) (cdr piles)) gold))
+    ((null? pile) gold)
+    ((pair? (car pile))
+     (count (append (car pile) (cdr pile)) gold))
     (else
-     (loop (cdr piles) (+ gold (car piles))))))
-; => 78
+     (count (cdr pile) (+ gold (car pile))))))
+; => 67
 ```
 
-For loops driven by mutable state, use `(while test body ...)`, which repeats
-while `test` is true.
+## Other ways to loop
 
-<!-- generated from loops.md.spec sha256:46f9a81c2ca7a0af55b73416d1c2fbe9214b76bfe2fde8d172f004f1e9b921d2 -->
+For loops driven by mutable state, use [`while`](/reference/otium.core/#while);
+see [Control flow](control-flow.md). When a loop only transforms or folds one
+collection, [`map`](/reference/otium.core/#map),
+[`filter`](/reference/otium.core/#filter) and
+[`reduce`](/reference/otium.core/#reduce) are often shorter; see [Data
+structures](data-structures.md).
+
+<!-- generated from loops.md.spec sha256:28fd2e7be4f90d1dd9c21b16ea88c9590ec12e0a2046adde9b599dc2b0e2d599 -->

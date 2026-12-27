@@ -1,218 +1,215 @@
 # ✨ Errors and recovery
 
-When a function cannot complete its work, it needs a way to report what went
-wrong, release anything it acquired along the way, and let its caller decide
-what to do next.
+A condition is a value, normally a table, that describes what went wrong.
+Raising a condition stops normal evaluation and searches up the call stack for
+code that wants to deal with it. If nothing handles it, the program exits and
+prints an error report; see [Lint and diagnostics](lint.md) for how to read one.
 
-In Otium, errors are carried by values called **conditions**. For the common
-case, [`try`](/reference/otium.core/#try) unwinds the call stack and catches a
-condition higher up, and [`defer`](/reference/otium.core/#defer) (also written
-[`unwind-protect`](/reference/otium.core/#unwind-protect)) runs cleanup forms on
-the way out. When unwinding to a caller would throw away useful work in
-progress, Otium also supports **restarts** and signal-site **handlers**. Like
-Common Lisp's condition system rather than Scheme's `guard`, a handler bound
-with [`handler-bind`](/reference/otium.core/#handler-bind) runs where the error
-is signalled before the stack unwinds, so it can resume execution at a
-[`restart-case`](/reference/otium.core/#restart-case) deep inside the call tree.
+Otium's condition system works like Common Lisp's rather than Scheme's `guard`.
+You can unwind the stack and catch an error further up with
+[`try`](/reference/otium.core/#try), or handle the condition before the stack
+unwinds and recover right where the error happened with
+[`handler-bind`](/reference/otium.core/#handler-bind) and
+[`restart-case`](/reference/otium.core/#restart-case).
 
-## Conditions and signalling errors
+## Raising an error
 
-A condition is an ordinary value that describes a problem. By convention, it is
-a [table](data-structures.md) with a `:type` symbol and a `:message` string.
-
-Call [`error`](/reference/otium.core/#error) with a message string to build and
-signal an `'error` condition. Any extra arguments after the string are stored as
-an array under `:data`:
+Call [`error`](/reference/otium.core/#error) with a message string when
+something cannot continue. Otium wraps the string in a condition table with
+`:type` set to `'error` and `:message` set to your text.
 
 ```otium
-(def (check-port port)
-  (unless (and (integer? port) (<= 1 port 65535))
-    (error "port out of range" port))
-  port)
+(def (parse-crate label)
+  (or (string->number label)
+      (error (str "unreadable label: " label))))
 
-(check-port 8080)
-; => 8080
+(parse-crate "104") ; => 104
 ```
 
-Calling `(check-port 70000)` signals the table
-`{:type 'error :message "port out of range" :data [70000]}`. If nothing handles
-or catches the condition, execution stops and the runtime reports the message.
+Passing `"???"` raises an error whose message is `"unreadable label: ???"`.
 
-## Catching conditions with `try`
+When callers need to tell one failure from another, or inspect the failing data
+without parsing a message string, pass a table with `:type` and any extra keys
+they might need:
 
-Use [`try`](/reference/otium.core/#try) with one or more
-`catch` clauses to intercept an error after the
-stack unwinds to the `try` form. Each clause takes `(predicate name)`, tests the
-unwinding condition with `predicate`, and runs the clause body of the first
-match with the condition bound to `name`.
+```otium
+(def (parse-crate label)
+  (or (string->number label)
+      (error {:type 'bad-label
+              :message (str "unreadable label: " label)
+              :label label})))
+```
 
-[`error?`](/reference/otium.core/#error?) matches any condition table that has a
-`:type` entry. Read the message and type with
-[`condition-message`](/reference/otium.core/#condition-message) and
-[`condition-type`](/reference/otium.core/#condition-type), and read any extra
-fields with ordinary table lookups:
+Any value can be passed to `error`, though a table with `:type` and `:message`
+is the convention that Otium's own errors and condition helpers expect.
+
+## Catching errors with try
+
+`try` evaluates its body and checks each `catch` clause in order if a condition
+unwinds out of it. A clause `(catch (predicate name) body ...)` runs when
+`(predicate condition)` is truthy, binding the condition to `name`.
+
+Use [`error?`](/reference/otium.core/#error?) to catch any condition table, and
+[`condition-message`](/reference/otium.core/#condition-message) to read its
+`:message` entry. A clause without a predicate, `(catch problem ...)`, catches
+any raised value at all.
 
 ```otium
 (try
-  (check-port 70000)
-  (catch (error? c)
-    (list (condition-type c)
-          (condition-message c)
-          (get c :data))))
-; => (error "port out of range" [70000])
+  (parse-crate "???")
+  (catch (error? problem)
+    (condition-message problem)))
+; => "unreadable label: ???"
 ```
 
-A bare `(catch c ...)` without a predicate matches any raised value, including
-non-table values passed directly to `error`. If no clause matches, the condition
-continues unwinding to outer `try` forms.
-
-### Specific condition types
-
-When callers need to tell one failure apart from another, pass `error` a table
-with your own `:type` and domain keys. Register the type under `'error` with
-[`define-condition`](/reference/otium.core/#define-condition) so general
-`error` handlers still recognize it, and build a predicate for `catch` with
-[`type-pred`](/reference/otium.core/#type-pred):
+To catch only one condition type, pass
+[`type-pred`](/reference/otium.core/#type-pred) as the predicate. Because the
+condition is a table, read extra keys like `:label` directly from it:
 
 ```otium
-(define-condition 'config-error 'error)
+(try
+  (parse-crate "???")
+  (catch ((type-pred 'bad-label) problem)
+    (str (condition-message problem) " (raw: " (problem :label) ")")))
+; => "unreadable label: ??? (raw: ???)"
+```
 
-(def (parse-port port)
-  (unless (and (integer? port) (<= 1 port 65535))
-    (error {:type 'config-error
-            :message "port out of range"
-            :port port}))
-  port)
+If none of the `catch` clauses match, the condition carries on to enclosing
+`try` forms further up the call stack. Errors raised by Otium itself, such as a
+missing file from [`read-file`](/reference/otium.core/#read-file), are condition
+tables too and are caught the same way. Here, the inner `try` only catches
+`'bad-label`, so `'file-error` passes through to the outer `try`, which inspects
+it with [`condition-type`](/reference/otium.core/#condition-type) and
+`condition-message`:
+
+```otium
+(def (load-shipment-file path)
+  (let ((lines (string-split (read-file path) "\n")))
+    (for ((line :in lines) (crates :collect (parse-crate line)))
+      => crates)))
 
 (try
-  (parse-port -1)
-  (catch ((type-pred 'config-error) c)
-    (list (condition-message c) (get c :port)))
-  (catch (error? c)
-    (condition-message c)))
-; => ("port out of range" -1)
-```
-
-Put specific `catch` clauses before general ones, since `try` chooses the first
-clause whose predicate returns true.
-
-## Cleaning up with `defer` and `unwind-protect`
-
-When an error unwinds the stack, expressions waiting after the failing call are
-skipped. [`defer`](/reference/otium.core/#defer) and
-[`unwind-protect`](/reference/otium.core/#unwind-protect) are two names for the
-same form:
-
-```otium
-(defer protected-expr
-  cleanup ...)
-```
-
-It evaluates `protected-expr`, then runs the `cleanup` forms in order whether
-`protected-expr` returns a value, raises an error, invokes a restart, or exits
-the program. On a normal return, the form returns the value of `protected-expr`:
-
-```otium
-(let ((steps '()))
-  (def (record! step)
-    (set! steps (append steps (list step))))
-  (list
-    (defer
-      (begin
-        (record! :work)
-        :ok)
-      (record! :cleanup))
-    steps))
-; => (:ok (:work :cleanup))
-```
-
-When `protected-expr` signals an error, the cleanup forms run as the stack
-unwinds through `defer`, before an enclosing `catch` clause runs:
-
-```otium
-(let ((steps '()))
-  (def (record! step)
-    (set! steps (append steps (list step))))
   (try
-    (defer
-      (begin
-        (record! :work)
-        (parse-port -1))
-      (record! :cleanup))
-    (catch (error? c)
-      (record! :caught)
-      steps)))
-; => (:work :cleanup :caught)
+    (load-shipment-file "missing.txt")
+    (catch ((type-pred 'bad-label) problem)
+      :bad-label))
+  (catch ((type-pred 'file-error) problem)
+    [(condition-type problem) (condition-message problem)]))
+; => [file-error "No such file or directory"]
 ```
 
-For ports and other objects that implement `close`,
-[`with`](/reference/otium.core/#with) wraps `unwind-protect` and closes the
-binding automatically; see [Files and I/O](io.md). Use `defer` or
-`unwind-protect` directly when your cleanup is an arbitrary action such as
-resetting state or removing a temporary entry.
+For more on opening and reading files, see [Files and I/O](io.md).
 
-## Recovering at the error site with restarts
+## Cleaning up
 
-`try` only runs after the stack has unwound to it. That works when the whole
-operation inside `try` should abort on failure, but it gets in the way when an
-error happens partway through a larger job.
+When an error unwinds the stack, expressions after the failing call never run.
+Use [`with`](/reference/otium.core/#with) for resources that need to be closed,
+and [`defer`](/reference/otium.core/#defer) for any other cleanup. Both run
+whether the body returns normally or unwinds on an error.
 
-Suppose you are validating a list of ports with `map`. Low-level `parse-port`
-knows how to detect a bad port, while the high-level caller knows whether to
-abort the batch or substitute a default port. If you wrap `try` around `map`,
-the first bad port unwinds out of `map` and discards the rest of the list.
-
-Restarts split the mechanism of recovery from the policy:
-
-1. The low-level function wraps the risky step in
-   [`restart-case`](/reference/otium.core/#restart-case), naming one or more
-   ways to continue.
-2. The high-level caller wraps the batch in
-   [`handler-bind`](/reference/otium.core/#handler-bind), pairing a condition
-   predicate with a handler function.
-3. When `error` is called, Otium runs matching handlers at the signal site
-   before unwinding. A handler can call
-   [`invoke-restart`](/reference/otium.core/#invoke-restart) to jump to a named
-   clause in `restart-case`, or return normally to decline and let outer
-   handlers or `try` take over.
-
-Here, `validate-port` offers a `use-value` restart around `parse-port`:
+`with` binds one or more resources in order and calls
+[`close`](/reference/otium.core/#close) on each in reverse order when the body
+exits. Ports opened with
+[`open-input-file`](/reference/otium.core/#open-input-file) work with `with`
+automatically:
 
 ```otium
-(def (validate-port port)
-  (restart-case
-    (parse-port port)
-    (use-value "Substitute a fallback port." (fallback)
-      fallback)))
+(write-file "shipment.txt" "104\n208\n315")
+
+(with ((port (open-input-file "shipment.txt")))
+  (read-line port))
+; => "104"
 ```
 
-If the caller uses `try`, the restart goes unused. The error on `70000` unwinds
-past `validate-port` and `map` to the `catch` clause:
+`defer` evaluates its first expression and returns that value, running its
+remaining cleanup expressions on the way out even if the first expression raises
+an error:
 
 ```otium
+(write-file "shipment.txt" "104\n???\n315")
+
+(def loading? #f)
+
 (try
-  (map validate-port '(80 70000 443))
-  (catch (error? c)
-    (list :aborted (get c :port))))
-; => (:aborted 70000)
+  (begin
+    (set! loading? #t)
+    (defer
+      (load-shipment-file "shipment.txt")
+      (set! loading? #f)))
+  (catch ((type-pred 'bad-label) problem)
+    [loading? (problem :label)]))
+; => [#f "???"]
 ```
 
-If the caller uses `handler-bind` instead, the handler runs while
-`validate-port`
-is still on the stack. Invoking `'use-value` with `8080` unwinds only to the
-`restart-case` inside that single `validate-port` call, which returns `8080` to
-`map` so the rest of the list is processed:
+`loading?` is back to `#f` by the time the `catch` clause runs.
+
+## Recovering where the error happened
+
+By the time `try` catches an error, the stack has already unwound and every
+local variable in progress is gone. If `load-shipment` reads a hundred crates
+and hits one bad label halfway through, catching `'bad-label` outside
+`load-shipment` loses the fifty crates already parsed and stops the rest from
+being read.
+
+To recover without unwinding the whole call, split the job in two:
+
+- The code that hits the problem offers named recovery choices with
+  `restart-case`. It knows how to continue locally, such as skipping one crate
+  or substituting a number.
+- The code further up chooses a policy with `handler-bind` and triggers a choice
+  with [`invoke-restart`](/reference/otium.core/#invoke-restart).
+
+`handler-bind` runs its handler before the stack unwinds. Calling
+`invoke-restart` jumps straight to the matching clause of `restart-case`, whose
+result becomes the return value of the `restart-case` expression.
+`load-shipment` then moves on to the next label.
 
 ```otium
-(handler-bind (((type-pred 'config-error)
-                (fn (c) (invoke-restart 'use-value 8080))))
-  (map validate-port '(80 70000 443)))
-; => (80 8080 443)
+(def (parse-crate label)
+  (or (string->number label)
+      (restart-case
+        (error {:type 'bad-label
+                :message (str "unreadable label: " label)
+                :label label})
+        (skip-crate () nil)
+        (use-crate (number) number))))
+
+(def (load-shipment labels)
+  (for ((label :in labels)
+        (crates :collect (parse-crate label)))
+    => (filter identity crates)))
 ```
 
-Use `try` when the caller catching the error is also the place where execution
-should resume. Reach for `restart-case` and `handler-bind` when a lower-level
-function can keep going once a caller supplies a value, skips an item, or tells
-it to retry.
+Now the same `load-shipment` function supports different callers with different
+policies:
 
-<!-- generated from errors.md.spec sha256:d23f1008084d5ee8436dd235258f4659e3d6d5bc047e483aab7e669d4c6aec8b -->
+```otium
+(handler-bind (((type-pred 'bad-label)
+                (fn (_problem) (invoke-restart 'skip-crate))))
+  (load-shipment ["104" "???" "315"]))
+; => (104 315)
+
+(handler-bind (((type-pred 'bad-label)
+                (fn (_problem) (invoke-restart 'use-crate 0))))
+  (load-shipment ["104" "???" "315"]))
+; => (104 0 315)
+```
+
+If a `handler-bind` handler returns normally without calling `invoke-restart`,
+it declines the condition. Otium keeps checking outer handlers, and if none
+invoke a restart, the condition unwinds to the nearest matching `try` as usual.
+
+## Which to reach for
+
+Use `try` most of the time. When an operation fails and the caller should stop
+it, report the problem, or fall back to a whole alternative, unwinding with
+`try` is simpler and keeps control flow obvious.
+
+Reach for `restart-case` and `handler-bind` when a lower-level function holds
+work in progress that should not be thrown away on a single failure, and
+different callers want different recovery policies without threading options or
+callbacks through every function in between.
+
+For how errors behave across threads, see [Concurrency](concurrency.md).
+
+<!-- generated from errors.md.spec sha256:7debdb19b43e7f1f2c528eab9632b296cb2ff04c8dd9199bf151ef861a51f9f5 -->

@@ -1,0 +1,99 @@
+(ns otium.random)
+"Random numbers from the operating system, good enough for keys and tokens.
+
+    (random/integer 6)        ; 0 to 5
+    (random/integer 1 7)      ; 1 to 6, as a die
+    (random/choose [:red :green :blue])
+    (random/bytes 16)
+
+There is no seed, so results can't be repeated. This calls the C library, so it
+isn't there in the browser and embedded builds."
+
+(require otium.ffi :as ffi)
+
+(ffi/defbindings native %load! ((private %getentropy) "getentropy" (pointer size-t) int #f))
+
+;; The most that getentropy gives at once.
+(def- CHUNK 256)
+
+(def- MOST_INTEGER 4611686018427387903)
+
+(def- (fill! pointer size)
+  (unless native (%load! ffi/c-library))
+  (unless (= (%getentropy pointer size) 0)
+    (error {:type 'random-error :message "the operating system gave no random bytes"})))
+
+(def (bytes count)
+  "A bytevector of count random bytes."
+  (unless (and (integer? count) (exact? count) (>= count 0))
+    (error "random/bytes: expected a count of zero or more" count))
+  (let ((out (make-bytevector count 0))
+        (pointer (ffi/alloc 'u8 CHUNK)))
+    (defer
+      (for ((start :range 0 count CHUNK))
+        (let ((size (min CHUNK (- count start))))
+          (fill! pointer size)
+          (bytevector-copy! out start (ffi/read-bytes pointer size))))
+      (ffi/free! pointer))
+    out))
+
+(def- (word)
+  "A random integer from 0 to MOST_INTEGER, which is 62 bits."
+  (let ((pointer (ffi/alloc 'u32 2)))
+    (defer
+      (begin
+        (fill! pointer 8)
+        (bitwise-ior (bitwise-arithmetic-shift (bitwise-and (ffi/ref pointer 'u32 0) 1073741823) 32)
+                     (ffi/ref pointer 'u32 1)))
+      (ffi/free! pointer))))
+
+(def- (below limit)
+  (let loop ()
+    (let ((drawn (word))
+          (result (modulo drawn limit)))
+      ;; The last stretch of words may be shorter than limit, which would make
+      ;; small results likelier. Draw again for one of those.
+      (if (> (- drawn result) (- MOST_INTEGER (- limit 1)))
+          (loop)
+          result))))
+
+(def (integer start &optional (end nil))
+  "(random/integer end) / (random/integer start end)\nA random integer from start, or 0, up to but not including end. Each is equally likely."
+  (let ((low (if (nil? end)
+                 0
+                 start))
+        (high (if (nil? end)
+                  start
+                  end)))
+    (unless (and (integer? low) (exact? low) (integer? high) (exact? high))
+      (error "random/integer: expected exact integers" (list low high)))
+    (unless (< low high) (error "random/integer: nothing to choose from" (list low high)))
+    (let ((size (- high low)))
+      ;; Wraps when it is past the largest integer.
+      (unless (> size 0) (error "random/integer: range too large" (list low high)))
+      (+ low (below size)))))
+
+(def (float)
+  "A random float from 0 up to but not including 1."
+  (/ (bitwise-arithmetic-shift (word) -9) 9007199254740992.0))
+
+(def (choose sequence)
+  "A random element of a list or array, which can't be empty."
+  (let ((count (length sequence)))
+    (when (= count 0) (error "random/choose: nothing to choose from"))
+    (nth sequence (integer count))))
+
+(def (shuffle sequence)
+  "A copy of a list or array in random order."
+  (let ((out (if (array? sequence)
+                 (copy sequence)
+                 (list-to-array sequence))))
+    (for ((left := (length out) (- left 1)) (_ :range 1 (length out)))
+      (let ((i (- left 1))
+            (j (integer left))
+            (moved (out i)))
+        (put! out i (out j))
+        (put! out j moved)))
+    (if (array? sequence)
+        out
+        (array-to-list out))))

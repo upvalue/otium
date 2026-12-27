@@ -1,0 +1,160 @@
+;; otium.random and otium.uuid.
+(require otium.random :as random)
+(require otium.test :refer (check fails? report))
+(require otium.thread :as thread)
+(require otium.uuid :as uuid)
+
+(def (times n f)
+  (for ((_ :range n) (out :collect-array (f))) => out))
+
+(def (distinct values)
+  (length (keys (for ((v :in values) (seen := {} (put! seen v #t))) => seen))))
+
+;; --- otium.random ---
+
+(for-each (fn (n) (check "count" n (bytevector-length (random/bytes n)))) [0 1 16 255 256 257 1000])
+(check "each piece is filled"
+       #t
+       (for-all (fn (start) (exists (fn (i) (> (bytevector-u8-ref (random/bytes 600) (+ start i)) 0)) (range 0 16)))
+                '(0 256 512 584)))
+(check "bytes differ" #f (equal? (str (random/bytes 16)) (str (random/bytes 16))))
+(check "negative count" #t (fails? (fn () (random/bytes -1))))
+
+(def rolls (times 6000 (fn () (random/integer 1 7))))
+
+(for-each (fn (side)
+            ;; 1000 expected; 200 away is seven standard deviations.
+            (check "a fair die" #t (< 800 (length (filter (fn (roll) (= roll side)) rolls)) 1200)))
+          '(1 2 3 4 5 6))
+(check "no other sides" 6 (distinct rolls))
+(check "only choice" 0 (random/integer 1))
+(check "below zero" #t (for-all (fn (n) (<= -3 n -2)) (times 50 (fn () (random/integer -3 -1)))))
+
+(def largest 4611686018427387903)
+
+;; Two thirds of the largest limit: with a plain modulo the lower half would
+;; come up twice as often as the upper.
+(def big (times 3000 (fn () (random/integer 3074457345618258602))))
+
+(check "no bias" #t (< 1290 (length (filter (fn (n) (< n 1537228672809129301)) big)) 1710))
+(check "largest limit" #t (for-all (fn (n) (< -1 n largest)) (times 50 (fn () (random/integer largest)))))
+(for-each (fn (f) (check "bad limits" #t (fails? f)))
+          (list (fn () (random/integer 0))
+                (fn () (random/integer 3 3))
+                (fn () (random/integer 1.5))
+                (fn () (random/integer -4611686018427387904 largest))))
+
+(def floats (times 2000 random/float))
+
+(check "floats in range" #t (for-all (fn (x) (and (float? x) (<= 0 x) (< x 1))) floats))
+(check "floats spread" #t (< 0.45 (/ (reduce + 0 floats) 2000) 0.55))
+
+(def deck (range 0 52))
+
+(def shuffled (random/shuffle deck))
+
+(check "same cards" (str deck) (str (sort shuffled)))
+(check "another order" #f (equal? deck shuffled))
+(check "keeps lists" #t (list? (random/shuffle '(1 2 3))))
+(check "keeps arrays" #t (array? (random/shuffle [1 2 3])))
+(check "original unchanged"
+       "[1 2 3]"
+       (let ((a [1 2 3]))
+         (random/shuffle a)
+         (str a)))
+(check "empty" [] (random/shuffle []))
+(check "every order" 6 (distinct (times 300 (fn () (str (random/shuffle [1 2 3]))))))
+(check "every choice" 3 (distinct (times 200 (fn () (random/choose '(:a :b :c))))))
+(check "nothing to choose" #t (fails? (fn () (random/choose []))))
+
+;; --- otium.uuid ---
+
+(def example "01890a5d-ac96-774b-bcce-b302099a8057")
+
+(def (kind uuid)
+  [(uuid/uuid? uuid) (uuid/version uuid) (string-contains? "89ab" (str (string-ref uuid 19)))])
+
+(for-each (fn (u) (check "v4" [#t 4 #t] (kind u))) (times 50 uuid/v4))
+(for-each (fn (u) (check "v7" [#t 7 #t] (kind u))) (times 50 uuid/v7))
+
+(def made (times 2000 uuid/v7))
+
+(check "unique" 2000 (distinct made))
+(check "in order" #t (equal? made (sort made)))
+(check "v7 has the time" #t (< (abs (- (current-second) (uuid/seconds (uuid/v7)))) 5))
+(check "time of a known one" 1688096058.518 (uuid/seconds example))
+(check "no time in v4" nil (uuid/seconds (uuid/v4)))
+(check "bytes and back" example (uuid/from-bytes (uuid/to-bytes example)))
+(check "parse" example (uuid/parse (string-upcase example)))
+(for-each (fn (text)
+            (check "not a UUID" #f (uuid/uuid? text))
+            (check "won't parse"
+                   #t
+                   (try
+                     (uuid/parse text)
+                     (catch (uuid/error? _) #t))))
+          [""
+           nil
+           "01890a5d"
+           (str example "0")
+           "01890a5d-ac96-774b-bcce-b302099a805g"
+           "01890a5dac96-774b-bcce-b302099a80577-"])
+(check "wrong number of bytes" #t (fails? (fn () (uuid/from-bytes #u8(1 2)))))
+
+(def by-threads
+  (let ((threads (times 8 (fn () (thread/spawn (fn () (times 300 uuid/v7)))))))
+    (reduce concat [] (map thread/join threads))))
+
+(check "unique across threads" 2400 (distinct by-threads))
+
+;; --- Tagged UUIDs ---
+
+;; From the TypeID specification.
+(for-each (fn (pair)
+            (let ((text (str "prefix_" (pair 0))))
+              (check "encodes" text (uuid/tagged "prefix" (pair 1)))
+              (check "decodes" (pair 1) (uuid/untag text))))
+          [["00000000000000000000000000" "00000000-0000-0000-0000-000000000000"]
+           ["00000000000000000000000001" "00000000-0000-0000-0000-000000000001"]
+           ["0000000000000000000000000g" "00000000-0000-0000-0000-000000000010"]
+           ["7zzzzzzzzzzzzzzzzzzzzzzzzz" "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+           ["0123456789abcdefghjkmnpqrs" "0110c853-1d09-52d8-d73e-1194e95b5f19"]
+           ["01h455vb4pex5vsknk084sn02q" "01890a5d-ac96-774b-bcce-b302099a8057"]])
+
+(def payment (uuid/tagged "pi"))
+
+(check "length" 29 (string-length payment))
+(check "tag" "pi" (uuid/tag payment))
+(check "holds a v7" 7 (uuid/version (uuid/untag payment)))
+(check "tag with _" "line_item" (uuid/tag (uuid/tagged "line_item")))
+(check "is tagged" #t (uuid/tagged? payment))
+(check "of this kind" #t (uuid/tagged? payment "pi"))
+(check "of another kind" #f (uuid/tagged? payment "user"))
+
+(def tagged (times 500 (fn () (uuid/tagged "pi"))))
+
+(check "tagged in order" #t (equal? tagged (sort tagged)))
+(for-each (fn (tag)
+            (check "bad tag"
+                   #t
+                   (try
+                     (uuid/tagged tag)
+                     (catch (uuid/error? _) #t))))
+          ["" "Pi" "pi_" "_pi" "p1" "a-b" nil :pi (string-repeat "a" 64)])
+(for-each (fn (text)
+            (check "not tagged" #f (uuid/tagged? text))
+            (check "has no UUID"
+                   #t
+                   (try
+                     (uuid/untag text)
+                     (catch (uuid/error? _) #t))))
+          [""
+           nil
+           "pi_"
+           "pi_123"
+           "_01h455vb4pex5vsknk084sn02q"
+           "01h455vb4pex5vsknk084sn02q"
+           "pi_01H455VB4PEX5VSKNK084SN02Q"
+           "pi_81h455vb4pex5vsknk084sn02q"
+           "pi_01h455vb4pex5vsknk084sn0lq"])
+(report "random and uuid")

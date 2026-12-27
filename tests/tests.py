@@ -17,6 +17,7 @@ case('format', 'tests/format/checks.ot')
 case('format corpus', 'tests/format/corpus.ot',
      arguments=['lib', 'examples', 'benchmarks'], timeout=120)
 case('date', 'tests/date/checks.ot')
+case('random', 'tests/random/checks.ot')
 case('command', 'tests/command/checks.ot')
 
 

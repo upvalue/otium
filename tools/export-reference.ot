@@ -24,10 +24,12 @@
    {:name 'otium.http :file "lib/otium/http.ot"}
    {:name 'otium.json :file "lib/otium/json.ot"}
    {:name 'otium.path :file "lib/otium/path.ot"}
+   {:name 'otium.random :file "lib/otium/random.ot"}
    {:name 'otium.resource :file "lib/otium/resource.ot"}
    {:name 'otium.test :file "lib/otium/test.ot"}
    {:name 'otium.thread :file "lib/otium/thread.ot"}
    {:name 'otium.ffi :file "lib/otium/ffi.ot"}
+   {:name 'otium.uuid :file "lib/otium/uuid.ot"}
    {:name 'otium.ui :file "lib/otium/ui.ot"}])
 
 (def- catalog-file "lib/catalog/runtime.json")

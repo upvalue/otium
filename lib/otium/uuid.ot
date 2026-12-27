@@ -1,0 +1,226 @@
+(ns otium.uuid)
+"UUIDs, as text such as \"01890a5d-ac96-774b-bcce-b302099a8057\".
+
+`v7` is the one to use unless there is a reason not to: it starts with the time,
+so UUIDs sort in the order they were made, which databases like. `v4` is random
+throughout, for when the time shouldn't show.
+
+A UUID is a string in lower case, so `equal?` compares them and they can be
+table keys. `parse` puts one from elsewhere in that form.
+
+`tagged` makes a shorter form that says what it names:
+
+    (uuid/tagged \"user\")         ; user_01h455vb4pex5vsknk084sn02q
+    (uuid/tagged? text \"user\")   ; is it for a user?
+    (uuid/untag text)            ; the UUID in it
+
+The part after the tag is the UUID in 26 letters and digits instead of 36
+characters. It leaves out i, l, o and u, which are easily misread, and a double
+click selects all of it. Those with the same tag sort as their UUIDs do. This is
+the TypeID format, which has libraries in other languages.
+
+A v7, tagged or not, shows when it was made. Don't use one as a password or a
+secret link; make those from random/bytes."
+
+(require otium.random :as random)
+(require otium.thread :as thread)
+
+;; lint: allow(shadowed-core-name) called as uuid/error?; in this file it means UUID errors
+(def error?
+  "Whether a condition came from this library."
+  (type-pred 'uuid-error))
+
+(def- (fail message)
+  (error {:type 'uuid-error :message message}))
+
+(def- HEX "0123456789abcdef")
+
+;; --- Text and bytes ---------------------------------------------------------
+
+(def (from-bytes bytes)
+  "The UUID that 16 bytes stand for."
+  (unless (and (bytevector? bytes) (= (bytevector-length bytes) 16)) (fail "a UUID is made from 16 bytes"))
+  (let ((out (buffer)))
+    (dotimes (i 16)
+      (let ((byte (bytevector-u8-ref bytes i)))
+        (when (or (= i 4) (= i 6) (= i 8) (= i 10)) (buffer-push! out "-"))
+        (buffer-push! out (string-ref HEX (quotient byte 16)))
+        (buffer-push! out (string-ref HEX (modulo byte 16)))))
+    (buffer->string out)))
+
+(def- (digit c)
+  (let ((code (char->integer c)))
+    (cond
+      ((<= 48 code 57) (- code 48))
+      ((<= 97 code 102) (- code 87))
+      ((<= 65 code 70) (- code 55))
+      (else nil))))
+
+(def- (dash? i)
+  (or (= i 8) (= i 13) (= i 18) (= i 23)))
+
+(def- (well-formed? text)
+  (and (string? text)
+       (= (string-length text) 36)
+       (for-all (fn (i)
+                  (let ((c (string-ref text i)))
+                    (if (dash? i)
+                        (eq? c #\-)
+                        (digit c))))
+                (range 0 36))))
+
+(def (uuid? x)
+  "Whether x is a UUID as text, in either case."
+  (if (well-formed? x)
+      #t
+      #f))
+
+(def (to-bytes uuid)
+  "The 16 bytes of a UUID."
+  (unless (well-formed? uuid) (fail (str "not a UUID: " uuid)))
+  (let ((out (make-bytevector 16 0))
+        (i 0))
+    ;; Each digit moves the one before it up.
+    (for ((c :in uuid))
+      (unless (eq? c #\-)
+        (let ((at (quotient i 2))) (bytevector-u8-set! out at (+ (* 16 (bytevector-u8-ref out at)) (digit c))))
+        (set! i (+ i 1))))
+    out))
+
+(def (parse text)
+  "The UUID in text, which may be in upper case, in the form this library uses."
+  (unless (well-formed? text) (fail (str "not a UUID: " text)))
+  (string-downcase text))
+
+;; --- Making -----------------------------------------------------------------
+
+(def- (mark! bytes version)
+  "Set the bits that say which kind of UUID this is."
+  (bytevector-u8-set! bytes 6 (+ (* 16 version) (modulo (bytevector-u8-ref bytes 6) 16)))
+  (bytevector-u8-set! bytes 8 (+ 128 (modulo (bytevector-u8-ref bytes 8) 64)))
+  bytes)
+
+(def (v4)
+  "A random UUID."
+  (from-bytes (mark! (random/bytes 16) 4)))
+
+;; The time of the last v7, in 4096ths of a millisecond since 1970.
+(defonce %last-tick 0)
+
+(def- (tick!)
+  "The time now, or just after the last one if the clock hasn't moved on."
+  (let ((now (exact (floor (* (current-second) 4096000)))))
+    (thread/atomically (set! %last-tick (max now (+ %last-tick 1))) %last-tick)))
+
+(def (v7)
+  "A UUID that starts with the time and is random after that. Each one sorts after those this program made before it."
+  (let ((bytes (random/bytes 16))
+        (tick (tick!)))
+    (let ((millisecond (quotient tick 4096))
+          (part (modulo tick 4096)))
+      (for ((i :range 5 -1 -1) (rest := millisecond (quotient rest 256)))
+        (bytevector-u8-set! bytes i (modulo rest 256)))
+      (bytevector-u8-set! bytes 6 (quotient part 256))
+      (bytevector-u8-set! bytes 7 (modulo part 256))
+      (from-bytes (mark! bytes 7)))))
+
+;; --- Looking inside ---------------------------------------------------------
+
+(def (version uuid)
+  "Which kind of UUID this is, such as 4 or 7."
+  (quotient (bytevector-u8-ref (to-bytes uuid) 6) 16))
+
+(def (seconds uuid)
+  "When a v7 was made, in seconds since 1970 to the millisecond, or nil for other kinds. date/from-seconds makes an instant of it."
+  (let ((bytes (to-bytes uuid)))
+    (when (= (quotient (bytevector-u8-ref bytes 6) 16) 7)
+      (/ (for ((i :range 6) (total := 0 (+ (* total 256) (bytevector-u8-ref bytes i)))) => total) 1000))))
+
+;; --- Tagged UUIDs -----------------------------------------------------------
+
+(def- DIGITS "0123456789abcdefghjkmnpqrstvwxyz")
+
+(def- WIDTH 26)
+
+;; What each digit stands for, by character.
+(def- VALUES (for ((c :in DIGITS) (i := 0 (+ i 1)) (values := {} (put! values c i))) => values))
+
+;; 26 digits hold 130 bits and a UUID has 128, so two zero bits come first.
+(def- (encode bytes)
+  (let ((out (buffer))
+        (held 0)
+        (bits 2))
+    (dotimes (i 16)
+      (set! held (+ (* held 256) (bytevector-u8-ref bytes i)))
+      (set! bits (+ bits 8))
+      (while (>= bits 5)
+        (set! bits (- bits 5))
+        (let ((unit (bitwise-arithmetic-shift 1 bits)))
+          (buffer-push! out (string-ref DIGITS (quotient held unit)))
+          (set! held (modulo held unit)))))
+    (buffer->string out)))
+
+(def- (decode text)
+  (let ((out (make-bytevector 16 0))
+        (held 0)
+        (bits -2)
+        (at 0))
+    (for ((c :in text))
+      (set! held (+ (* held 32) (get VALUES c)))
+      (set! bits (+ bits 5))
+      (when (>= bits 8)
+        (set! bits (- bits 8))
+        (let ((unit (bitwise-arithmetic-shift 1 bits)))
+          (bytevector-u8-set! out at (quotient held unit))
+          (set! held (modulo held unit))
+          (set! at (+ at 1)))))
+    out))
+
+(def- (suffix? text)
+  (and (= (string-length text) WIDTH)
+       ;; More than 7 here would be past the largest UUID.
+       (char<=? (string-ref text 0) #\7)
+       (for-all (fn (c) (get VALUES c)) (string->list text))))
+
+(def- (letter? c)
+  (char<=? #\a c #\z))
+
+(def- (tag-text? text)
+  (and (string? text)
+       (<= 1 (string-length text) 63)
+       (letter? (string-ref text 0))
+       (letter? (string-ref text (- (string-length text) 1)))
+       (for-all (fn (c) (or (letter? c) (eq? c #\_))) (string->list text))))
+
+(def (tagged tag &optional (uuid (v7)))
+  "(uuid/tagged tag [uuid])\nA UUID in a shorter form that says what it names, such as \"user_01h455vb4pex5vsknk084sn02q\". It is a new v7 unless uuid is given. tag is up to 63 lower case letters, with _ allowed between them."
+  (unless (tag-text? tag) (fail (str "not a tag for a UUID: " tag)))
+  (str tag "_" (encode (to-bytes uuid))))
+
+(def- (split text)
+  "The tag and the rest, or nil if text isn't a tagged UUID."
+  (and (string? text)
+       (let ((at (- (string-length text) WIDTH 1)))
+         (and (> at 0)
+              (eq? (string-ref text at) #\_)
+              (let ((tag (substring text 0 at))
+                    (suffix (substring text (+ at 1) (string-length text))))
+                (and (tag-text? tag) (suffix? suffix) [tag suffix]))))))
+
+(def- (parts text)
+  (or (split text) (fail (str "not a tagged UUID: " text))))
+
+(def (tagged? x &optional (tag nil))
+  "(uuid/tagged? x [tag])\nWhether x is a tagged UUID, and has this tag if one is given."
+  (let ((parts (split x)))
+    (if (and parts (or (nil? tag) (equal? tag (parts 0))))
+        #t
+        #f)))
+
+(def (tag text)
+  "The tag of a tagged UUID, which is what comes before the last _."
+  ((parts text) 0))
+
+(def (untag text)
+  "The UUID in a tagged UUID, in the usual form."
+  (from-bytes (decode ((parts text) 1))))

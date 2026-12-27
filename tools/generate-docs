@@ -10,9 +10,10 @@ A doc is only regenerated when its spec has changed since the doc was last
 written. The last line of a generated doc records a hash of the spec it came
 from; --force regenerates regardless.
 
-Requires Pi (`pi`) with a provider login. In Pi, use /login and select OpenAI
-Codex for the default provider. Defaults: openai-codex/gpt-6-astra, medium
-reasoning, normal service tier. Override --provider/--model/--thinking to use
+Requires Pi (`pi`) with a provider login. In Pi, use /login and select
+OpenRouter for the default provider, or set OPENROUTER_API_KEY. Defaults:
+openrouter/google/gemini-4-neon, medium reasoning. OpenRouter bills each run,
+roughly $0.25 to $0.55 a doc. Override --provider/--model/--thinking to use
 another model; DOCS_PROVIDER and DOCS_MODEL also set the defaults.
 
 To keep a run short, the prompt already holds AGENT-LANG.md and the humanizer
@@ -37,8 +38,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / 'docs'
-MODEL = 'gpt-6-astra'
-PROVIDER = 'openai-codex'
+MODEL = 'google/gemini-4-neon'
+PROVIDER = 'openrouter'
 MARK = '✨'
 
 RULES = f"""\

@@ -108,11 +108,6 @@ def option(name):
     return test(name, suite='native', needs=['net'], timeout=60)
 
 
-@option('agent command')
-def command(t):
-    t.expect(t.otium('-L', '.', 'agent/tests/command.ot'), contains=['checks passed'])
-
-
 @option('agent turn')
 def turn(t):
     model = Model(t, runs(sh('echo one; exit 3'), sh('echo two; echo $LLM_KEY.'), text='Looking.'), says('All done.'))
@@ -393,7 +388,7 @@ def session(t):
     result = run('go')
     sessions.chmod(0o700)
     t.check(result.status == 1 and not model.requests, result)
-    t.check(result.stderr == 'agent: the session could not be opened: unable to open database file\n', result)
+    t.check(result.stderr == 'agent: the session could not be opened: Permission denied\n', result)
 
     # A command can't read what was saved.
     model, run = again(runs(sh(f'cat {sessions}/*/*.sqlite')), says('one'))

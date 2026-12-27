@@ -1,4 +1,6 @@
 (ns otium.json)
+"Reading and writing JSON. Objects are tables with strings for keys, arrays are
+arrays, and `null` stands for JSON null."
 
 (defonce null (gensym "json-null"))
 

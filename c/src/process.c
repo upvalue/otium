@@ -1,6 +1,37 @@
 #include "internal.h"
 #include <stdlib.h>
 #include <string.h>
+#ifndef OTIUM_FREESTANDING
+#include <unistd.h>
+#endif
+
+#if defined(OTIUM_FREESTANDING)
+#define SYSTEM_NAME ":none"
+#elif defined(__EMSCRIPTEN__)
+#define SYSTEM_NAME ":web"
+#elif defined(__APPLE__)
+#define SYSTEM_NAME ":macos"
+#elif defined(__linux__)
+#define SYSTEM_NAME ":linux"
+#elif defined(_WIN32)
+#define SYSTEM_NAME ":windows"
+#else
+#define SYSTEM_NAME ":unix"
+#endif
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define MACHINE_NAME ":arm64"
+#elif defined(__x86_64__) || defined(_M_X64)
+#define MACHINE_NAME ":x86-64"
+#elif defined(__wasm__)
+#define MACHINE_NAME ":wasm"
+#elif defined(__riscv)
+#define MACHINE_NAME ":riscv"
+#elif defined(__arm__)
+#define MACHINE_NAME ":arm"
+#else
+#define MACHINE_NAME ":unknown"
+#endif
 
 bool ot_set_arguments(ot_state* rt, const char* script, size_t count,
                       const char* const* arguments) {
@@ -52,6 +83,17 @@ BUILTIN(process_setenv) {
   int result = value == OT_NIL ? unsetenv(name) : setenv(name, (char*)oti_bytes_data(value), 1);
   if (result) return oti_fail(rt, "could not change the environment");
   return OT_NIL;
+}
+
+/* What the runtime was built for, as keywords. */
+BUILTIN(process_system) { return oti_name(rt, K_KEYWORD, self->op ? MACHINE_NAME : SYSTEM_NAME); }
+
+BUILTIN(process_id) {
+#ifdef OTIUM_FREESTANDING
+  return oti_errorf(rt, "%s is not available in this build", self->name) ? OT_NIL : 0;
+#else
+  return ot_int(getpid());
+#endif
 }
 
 BUILTIN(process_script_name) { return rt->process_values[1]; }
@@ -125,6 +167,9 @@ const oti_builtin_def oti_process_builtins[] = {
     {"otium.process/script-name", 0, 0, process_script_name},
     {"otium.process/getenv", 1, 1, process_getenv},
     {"otium.process/setenv!", 2, 2, process_setenv},
+    {"otium.process/system", 0, 0, process_system, .op = 0},
+    {"otium.process/machine", 0, 0, process_system, .op = 1},
+    {"otium.process/id", 0, 0, process_id},
     {"otium.memory/%allocated", 0, 0, memory_allocated},
     {"otium.memory/%collections", 0, 0, memory_collections},
     {"otium.memory/%heap-stat", 1, 1, memory_heap_stat},

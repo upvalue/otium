@@ -1,15 +1,15 @@
 ;; Run by tests/agent/tests.py in a project, ~/code/it, in a home directory made
 ;; for it.
-(require agent.command :as command)
 (require agent.sandbox :as sandbox)
+(require otium.command :as command)
 (require otium.test :refer (check report))
 
 (def box (sandbox/make-sandbox))
 
 (def (sh script)
   (let ((out (buffer))
-        (program (sandbox/wrap box "/bin/bash" ["/bin/bash" "-c" script]))
-        (result (command/run (program 0) (program 1) 20 (fn (text) (buffer-push! out text)))))
+        (result (command/run (sandbox/wrap box ["/bin/bash" "-c" script])
+                             {:timeout 20 :on-output (fn (text) (buffer-push! out text))})))
     (put! result :out (buffer->string out))))
 
 (def (works name script)

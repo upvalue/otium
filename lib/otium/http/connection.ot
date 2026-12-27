@@ -7,7 +7,6 @@
 (ns otium.http.connection)
 
 (require otium.ffi :as ffi)
-(require otium.process :as process)
 (require otium.thread :as thread)
 
 (ffi/defbindings native
@@ -22,13 +21,7 @@
                  ((private %close) "ot_net_close" (pointer) void #f))
 
 (def- (load!)
-  (unless native
-    (let ((override (process/getenv "OTIUM_NET_LIBRARY"))
-          (build (process/getenv "OTIUM_BUILD")))
-      (%load! (cond
-                (override (list override))
-                (build (list (str build "/libotium-net.so") (str build "/libotium-net.dylib")))
-                (else (error "http: OTIUM_BUILD is not set; run through ./otium")))))))
+  (unless native (%load! (ffi/built-library "otium-net" "OTIUM_NET_LIBRARY"))))
 
 (def (fail reason message)
   "Raise the condition for a request that got no response, or not all of one."

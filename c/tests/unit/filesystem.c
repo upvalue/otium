@@ -20,8 +20,9 @@ TEST(filesystem_metadata_and_symlinks) {
   check_true(rt, "(and (file-regular? (str root \"/link\")) (file-symbolic-link? (str root "
                  "\"/link\")) (file-symbolic-link? (str root \"/dangling\")) (not (file-exists? "
                  "(str root \"/dangling\"))) (not (file-symbolic-link? (str root \"/absent\"))))");
-  check_true(rt, "(and (path-absolute? (current-directory)) (equal? (list-directory root) "
-                 "[\"dangling\" \"directory\" \"link\"]))");
+  check_true(rt,
+             "(and (string-starts-with? (current-directory) \"/\") (equal? (list-directory root) "
+             "[\"dangling\" \"directory\" \"link\"]))");
   check_true(rt, "(try (file-info (str root \"/absent\")) (catch e (and (condition-of-type? e "
                  "'file-error) (eq? (get e :op) 'file-info) (eq? (get e :reason) :not-found))))");
   check_true(rt, "(delete-file (str root \"/link\")) (file-exists? (str root \"/directory/a\"))");

@@ -25,6 +25,10 @@
 ;; This is HTTP/1.1, without compression, proxies or cookies.
 
 (ns otium.http)
+"HTTP and HTTPS requests, with streamed responses and server-sent events.
+
+`fetch` reads the whole response. `open` returns once the headers arrive, and
+its `:body` is an input port. Waiting parks only the calling thread."
 
 (require otium.http.connection :as connection :refer (fail))
 (require otium.json :as json-text)

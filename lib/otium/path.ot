@@ -1,0 +1,208 @@
+(ns otium.path)
+"Paths, taken apart and put together as text. Nothing here looks at the disk;
+otium.file does.
+
+A path is a string in the form its system uses, which `style` names: `:posix`
+or `:windows`. It is that of the system the program runs on unless a
+`with-params` says otherwise."
+
+(require otium.process :as process)
+
+(defparam style
+  (if (eq? (process/system) :windows)
+      :windows
+      :posix))
+
+(def- (windows?)
+  (eq? (style) :windows))
+
+(def (separator)
+  "What goes between the parts of a path. Windows takes / as well."
+  (if (windows?)
+      "\\"
+      "/"))
+
+;; --- Taking apart -----------------------------------------------------------
+
+(def- (slash? c)
+  (or (eq? c #\/) (and (eq? c #\\) (windows?))))
+
+(def- (steps text)
+  "The parts between separators, as an array."
+  (let ((text (if (windows?)
+                  (string-replace text "\\" "/")
+                  text)))
+    (filter (fn (part) (not (equal? part ""))) (string-split text "/"))))
+
+;; On Windows a path can begin with \\server\share\, C:\, C: for a place that
+;; depends on the current directory of that drive, or \ for the current drive.
+(def- (windows-root text)
+  (let ((size (string-length text))
+        (slash-at? (fn (i) (and (< i size) (slash? (string-ref text i))))))
+    (cond
+      ((and (slash-at? 0) (slash-at? 1))
+       (let ((names (take 2 (steps text))))
+         [(str "\\\\" (string-join "\\" names) "\\") (drop (length names) (steps text))]))
+      ((and (> size 1) (eq? (string-ref text 1) #\:) (char-alphabetic? (string-ref text 0)))
+       [(str (substring text 0 2)
+             (if (slash-at? 2)
+                 "\\"
+                 ""))
+        (steps (substring text 2))])
+      ((slash-at? 0) ["\\" (steps text)])
+      (else ["" (steps text)]))))
+
+(def (split path)
+  "Take a path apart: [root parts]. root is \"/\", a Windows drive or share, or \"\" for a relative path."
+  (cond
+    ((windows?) (windows-root path))
+    ((string-starts-with? path "/") ["/" (steps path)])
+    (else ["" (steps path)])))
+
+(def- (build root parts)
+  (str root (string-join (separator) parts)))
+
+(def (absolute? path)
+  "Whether a path means the same whatever the current directory is."
+  (if (windows?)
+      (let ((root ((split path) 0))) (and (> (string-length root) 2) (string-ends-with? root "\\")))
+      (string-starts-with? path "/")))
+
+(def (parent path)
+  "The path without its last part. The parent of a root is itself, and that of a single name is \"\"."
+  (let ((parts (split path))) (build (parts 0) (take (max 0 (- (length (parts 1)) 1)) (parts 1)))))
+
+;; lint: allow(shadowed-core-name) called as path/name; nothing here uses core name
+(def (name path)
+  "The last part of a path, or \"\" for a root."
+  (or (last ((split path) 1)) ""))
+
+(def- (dot-in name)
+  "Where the extension of a name starts, or nil. A dot at the start hides a file and starts none."
+  (let loop ((i (- (string-length name) 1)))
+    (cond
+      ((<= i 0) nil)
+      ((eq? (string-ref name i) #\.) (and (not (equal? name "..")) i))
+      (else (loop (- i 1))))))
+
+(def (extension path)
+  "The end of the last part from its last dot on, such as \".ot\", or \"\"."
+  (let ((name (name path))
+        (dot (dot-in name)))
+    (if dot
+        (substring name dot)
+        "")))
+
+(def (stem path)
+  "The last part of a path without its extension."
+  (let ((name (name path))
+        (dot (dot-in name)))
+    (if dot
+        (substring name 0 dot)
+        name)))
+
+(def (ancestors path)
+  "The path and all that contain it, as an array from the path itself up."
+  (let ((parts (split path)))
+    (for ((n :range (length (parts 1))
+             (if (equal? (parts 0) "")
+                 0
+                 -1)
+             -1)
+          (out :collect-array (build (parts 0) (take n (parts 1)))))
+      => out)))
+
+;; --- Putting together -------------------------------------------------------
+
+(def- (join-two base path)
+  (cond
+    ((equal? path "") base)
+    ((or (equal? base "") (not (equal? ((split path) 0) ""))) path)
+    ((slash? (string-ref base (- (string-length base) 1))) (str base path))
+    (else (str base (separator) path))))
+
+;; lint: allow(rest-arguments) as many parts as there are
+(def (join path . more)
+  "(join path ...)\nPut paths together, each inside the one before it. One that starts at a root replaces what is before it, so (join directory path) is also how to say that path is relative to directory. Empty ones are left out."
+  (reduce join-two path more))
+
+(def (with-extension path extension)
+  "The path with another extension, such as \".html\", or with none for \"\"."
+  (let ((parts (split path))
+        (steps (parts 1)))
+    (when (empty? steps) (error "with-extension: the path has no name" path))
+    (build (parts 0) (concat (take (- (length steps) 1) steps) [(str (stem path) extension)]))))
+
+(def (normalize path)
+  "The shortest way to write a path, without . and .. where they can go. This is about the text alone: if a/b is a symbolic link, a/b/.. is somewhere else than a. otium.file/real-path asks the disk."
+  (let ((parts (split path))
+        (root (parts 0))
+        (kept (reduce (fn (kept part)
+                        (cond
+                          ((equal? part ".") kept)
+                          ((not (equal? part "..")) (cons part kept))
+                          ((and (pair? kept) (not (equal? (car kept) ".."))) (cdr kept))
+                          ;; There is nothing above a root.
+                          ((equal? root "") (cons part kept))
+                          (else kept)))
+                      '()
+                      (parts 1)))
+        (out (build root (reverse kept))))
+    (if (equal? out "")
+        "."
+        out)))
+
+(def (absolute path &optional (directory (current-directory)))
+  "The path from its root on, taking a relative one to be in directory. It keeps .. as it is."
+  (let ((parts (split (join directory path))))
+    (build (parts 0) (filter (fn (part) (not (equal? part "."))) (parts 1)))))
+
+;; --- Comparing --------------------------------------------------------------
+
+;; Windows doesn't tell upper case from lower.
+(def- (same-part? a b)
+  (if (windows?)
+      (equal? (string-downcase a) (string-downcase b))
+      (equal? a b)))
+
+(def- (common a b)
+  "How many parts are the same at the start of both arrays."
+  (let ((size (min (length a) (length b))))
+    (let loop ((i 0))
+      (if (and (< i size) (same-part? (a i) (b i)))
+          (loop (+ i 1))
+          i))))
+
+(def (inside? path directory)
+  "Whether path is directory or somewhere in it, going by the text."
+  (let ((path (split (normalize path)))
+        (directory (split (normalize directory)))
+        (within (filter (fn (part) (not (equal? part "."))) (directory 1))))
+    (and (same-part? (path 0) (directory 0))
+         (= (common (path 1) within) (length within))
+         ;; ../a is not in the current directory.
+         (not (equal? (get (path 1) (length within)) "..")))))
+
+(def (relative path directory)
+  "The way to path from directory, both of them absolute or both relative. A path on another Windows drive comes back as it is."
+  (let ((to (split (normalize path)))
+        (from (split (normalize directory)))
+        (clean (fn (parts) (filter (fn (part) (not (equal? part "."))) parts)))
+        (steps (clean (to 1)))
+        (base (clean (from 1)))
+        (shared (common steps base)))
+    (cond
+      ((not (same-part? (to 0) (from 0))) path)
+      ((contains? (drop shared base) "..") (error "relative: there is no telling the way back from .." directory))
+      (else (let ((out (build "" (concat (map (fn (_) "..") (drop shared base)) (drop shared steps)))))
+              (if (equal? out "")
+                  "."
+                  out))))))
+
+(def (split-list text)
+  "The paths in the value of a variable such as PATH, without empty ones."
+  (filter (fn (path) (not (equal? path "")))
+          (string-split text
+                        (if (windows?)
+                            ";"
+                            ":"))))

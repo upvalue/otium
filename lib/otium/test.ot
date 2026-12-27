@@ -1,4 +1,6 @@
 (ns otium.test)
+"Checks for test programs. A failed check prints both values and exits with
+status 1."
 
 (def checks 0)
 

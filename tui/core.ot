@@ -20,6 +20,7 @@
 
 (require otium.dev :as dev)
 (require otium.thread :as thread :refer (receive self send))
+(require otium.time :as time)
 (require otium.ui :as ui)
 (require otium.ui.input :as events)
 (require tui.area :as area)
@@ -373,23 +374,20 @@
 
 (def- FRAME (/ 1 60.0))
 
-(def- (seconds)
-  (/ (current-jiffy) (jiffies-per-second) 1.0))
-
 (def- (serve app next-frame)
   (dev/between-frames!)
   (unless (equal? (app :revision) dev/revision) (set! (app :dirty?) #t))
   (cond
     ((app :result) ((app :result) 0))
-    ((and (app :dirty?) (>= (seconds) next-frame))
+    ((and (app :dirty?) (>= (time/seconds) next-frame))
      (dev/enter-frame!)
      (unwind-protect
        (frame! app)
        (dev/leave-frame!))
-     (serve app (+ (seconds) FRAME)))
+     (serve app (+ (time/seconds) FRAME)))
     (else (receive (message (message! app message))
                    (:after (cond
-                             ((app :dirty?) (max 0 (- next-frame (seconds))))
+                             ((app :dirty?) (max 0 (- next-frame (time/seconds))))
                              ;; Reloads only run between frames.
                              (dev/%active 0.05)
                              (else nil))

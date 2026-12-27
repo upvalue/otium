@@ -1,4 +1,5 @@
 (ns otium.format)
+"The source formatter behind `otium fmt`."
 (require (otium.syntax :as syntax))
 
 ;; Source formatting. A form stays on one line when it fits within the width;

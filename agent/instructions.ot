@@ -6,11 +6,12 @@
 
 (ns agent.instructions)
 
-(require agent.command :as command)
 (require agent.core :as agent)
 (require agent.plugin :as plugin)
 (require agent.text :as text)
 (require otium.cli :as cli)
+(require otium.file :as file)
+(require otium.path :as path)
 
 (def NAME "AGENTS.md")
 
@@ -25,14 +26,6 @@
   ;; [path text] for each file, from the top directory down.
   files)
 
-;; The directories from top down to here, or only here when it isn't below top.
-(def- (directories top here)
-  (if (or (equal? top here) (not (string-starts-with? here (str top "/"))))
-      [here]
-      (concat (directories top (path-parent here)) [here])))
-
-(def- PLACES "pwd -P; cd \"$(git rev-parse --show-toplevel 2>/dev/null || echo .)\" && pwd -P")
-
 (def- (read-instructions path)
   (try
     (text/shorten (read-file path) LIMIT)
@@ -40,11 +33,14 @@
 
 (def (find-instructions)
   "The project's instructions, as [path text] for each file."
-  (let ((out (buffer)))
-    (command/run "/bin/sh" ["sh" "-c" PLACES] 10 (fn (part) (buffer-push! out part)))
-    (let ((lines (string-split (buffer->string out) "\n")))
-      (map (fn (path) [path (read-instructions path)])
-           (filter file-regular? (map (fn (directory) (str directory "/" NAME)) (directories (lines 1) (lines 0))))))))
+  (let ((here (current-directory))
+        (git (file/find-above ".git" here))
+        (top (if git
+                 (path/parent git)
+                 here))
+        (directories (filter (fn (directory) (path/inside? directory top)) (path/ancestors here))))
+    (map (fn (file) [file (read-instructions file)])
+         (filter file-regular? (map (fn (directory) (path/join directory NAME)) (reverse directories))))))
 
 (defmethod (plugin/system (instructions Instructions) agent text)
   (apply str

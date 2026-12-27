@@ -1,5 +1,6 @@
 (ns manse.settings)
-(require otium.process :as process)
+(require otium.file :as file)
+(require otium.path :as path)
 (require manse.fonts :as fonts)
 
 (def setting-specs
@@ -31,10 +32,7 @@
 (def- (valid? spec value)
   (case (get spec :kind :integer)
     ((:name) (or (eq? value #f) (name? value)))
-    ((:names)
-     (or (eq? value #f)
-         (and (or (list? value) (array? value))
-              (for-all name? value))))
+    ((:names) (or (eq? value #f) (and (or (list? value) (array? value)) (for-all name? value))))
     ((:styles)
      (and (table? value)
           (for-all (fn (k) (and (memq k '(:regular :bold :italic :bold-italic)) (name? (value k)))) (keys value))))
@@ -60,7 +58,7 @@
   options)
 
 (def (path)
-  (let ((home (process/getenv "HOME"))) (when home (str home "/.manse/config.ot"))))
+  (let ((home (file/home))) (when home (path/join home ".manse" "config.ot"))))
 
 ;; lint: allow(rest-arguments) loads any number of settings files
 (def (load! . paths)

@@ -259,6 +259,14 @@
        (try
          (match 1 (2 'two))
          (catch (error? c) (condition-of-type? c 'error))))
+(check "characters match themselves"
+       '(slash (#\b) other)
+       (map (fn (v)
+              (match v
+                (#\/ 'slash)
+                ((list #\a & more) more)
+                (_ 'other)))
+            '(#\/ (#\a #\b) "/")))
 (check "match-error holds the value"
        '(1 2)
        (try

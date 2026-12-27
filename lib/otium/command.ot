@@ -1,0 +1,279 @@
+(ns otium.command)
+"Running other programs.
+
+`output` returns what a program prints, and `run` passes it on as it comes.
+Waiting parks only the calling thread. A program gets no input and no terminal,
+so one that asks for a password fails instead of hanging.
+
+A command is an array with a program and its arguments, which no shell looks
+at: `[\"git\" \"log\" \"-1\"]`. A program without a / is looked for in PATH."
+
+(require otium.ffi :as ffi)
+(require otium.file :as file)
+(require otium.path :as path)
+(require otium.process :as process)
+(require otium.thread :as thread)
+(require otium.time :as time)
+
+(ffi/defbindings native
+                 %load!
+                 ((private %start) "ot_command_start" (utf8 pointer pointer int pointer) int #f)
+                 ((private %read) "ot_command_read" (int pointer size-t) long #f)
+                 ((private %ended) "ot_command_ended" (int) int #f)
+                 ((private %stop) "ot_command_stop" (int int) void #f)
+                 ((private %stop-rest) "ot_command_stop_rest" (int) void #f)
+                 ((private %close) "ot_command_close" (int) void #f))
+
+(def- (load!)
+  (unless native (%load! (ffi/built-library "otium-command"))))
+
+;; --- Decoding ---------------------------------------------------------------
+
+;; How many bytes a character starting with this one takes.
+(def- (width byte)
+  (cond
+    ((< byte 192) 1)
+    ((< byte 224) 2)
+    ((< byte 240) 3)
+    (else 4)))
+
+;; Where an unfinished character at the end of bytes starts, or their length.
+(def- (whole-end bytes)
+  (let ((size (bytevector-length bytes)))
+    (let loop ((i (- size 1)))
+      (cond
+        ((or (< i 0) (< i (- size 3))) size)
+        ((< 127 (bytevector-u8-ref bytes i) 192) (loop (- i 1)))
+        ((> (+ i (width (bytevector-u8-ref bytes i))) size) i)
+        (else size)))))
+
+(def- (decode bytes start end)
+  (try
+    (utf8->string bytes start end)
+    (catch (error? _)
+      (if (<= (- end start) 4)
+          (decode-short bytes start end)
+          ;; Halve it, between characters, so that only the parts around bad
+          ;; bytes are taken apart.
+          (let ((middle (let loop ((i (quotient (+ start end) 2)))
+                          (if (and (> i (+ start 1)) (< 127 (bytevector-u8-ref bytes i) 192))
+                              (loop (- i 1))
+                              i))))
+            (str (decode bytes start middle) (decode bytes middle end)))))))
+
+(def- (decode-short bytes start end)
+  (if (>= start end)
+      ""
+      (let ((next (min end (+ start (width (bytevector-u8-ref bytes start)))))
+            (text (try
+                    (utf8->string bytes start next)
+                    (catch (error? _) nil))))
+        (if text
+            (str text (decode-short bytes next end))
+            (str "�" (decode-short bytes (+ start 1) end))))))
+
+;; --- Running ----------------------------------------------------------------
+
+;; What one call reads at most.
+(def- SIZE 65536)
+
+;; How long a program has to end by itself when asked, before it is killed.
+(def- GRACE 2)
+
+;; One of the pipes a program prints to.
+(defclass Stream
+  fd
+  emit
+  ;; Bytes of a character that hasn't all arrived.
+  (rest :init (bytevector))
+  (ended? :init #f))
+
+(defclass Child
+  pid
+  memory
+  streams
+  ;; As ot_command_ended gives it.
+  (status :init nil))
+
+(def- (failure command message details)
+  (let ((c {:type 'command-error :message (str (path/name (command 0)) ": " message) :command command}))
+    (for ((k v :in details))
+      (put! c k v))
+    c))
+
+(def failed?
+  "Whether a condition says that a command could not be run, or failed in output."
+  (type-pred 'command-error))
+
+(def (find-program name)
+  "The path of the program that a name stands for, going by PATH, or nil. A name with a / in it is a path already."
+  (if (equal? (path/name name) name)
+      (find file/executable?
+            (map (fn (directory) (path/join directory name)) (path/split-list (or (process/getenv "PATH") ""))))
+      (and (file/executable? name) name)))
+
+(def- (start command options)
+  (let ((program (path/absolute (or (find-program (command 0))
+                                    (error (failure command "there is no such program" {:reason :missing})))))
+        (errors (get options :on-errors))
+        (directory (get options :directory))
+        (size (length command))
+        (argv (ffi/alloc 'pointer (+ size 1)))
+        (fds (ffi/alloc 'i32 2))
+        (owned [])
+        (native-string (fn (text)
+                         (push! owned (ffi/alloc-utf8 text))
+                         (last owned))))
+    (defer
+      (let ((place (if directory
+                       (native-string directory)
+                       ffi/null)))
+        (for ((text :in command) (i :range 0 size))
+          (ffi/set! argv 'pointer i (native-string text)))
+        (ffi/set! argv 'pointer size ffi/null)
+        ;; Nothing may stop this thread between starting it and noting its pid.
+        (thread/atomically (let ((pid (%start program
+                                              argv
+                                              place
+                                              (if errors
+                                                  1
+                                                  0)
+                                              fds)))
+                             (when (< pid 0)
+                               (error (failure command (str "could not be started, errno " (- pid)) {:reason :start})))
+                             (make Child
+                                   :pid pid
+                                   :memory (ffi/alloc 'u8 SIZE)
+                                   :streams (let ((out [(make Stream
+                                                              :fd (ffi/ref fds 'i32 0)
+                                                              :emit (get options :on-output (fn (_) nil)))]))
+                                              (when errors
+                                                (push! out (make Stream :fd (ffi/ref fds 'i32 1) :emit errors)))
+                                              out)))))
+      (for-each ffi/free! owned)
+      (ffi/free! argv)
+      (ffi/free! fds))))
+
+(def- (ended? child)
+  (unless (child :status) (let ((status (%ended (child :pid)))) (unless (= status -1) (set! (child :status) status))))
+  (child :status))
+
+;; Times are on otium.time's clock, or nil for never.
+(def- (past? time)
+  (and time (>= (time/seconds) time)))
+
+;; Whether the program ends before that time.
+(def- (ends-by? child time)
+  (let loop ((pause 0.001))
+    (cond
+      ((ended? child) #t)
+      ((past? time) #f)
+      (else (thread/sleep pause) (loop (min 0.05 (* 2 pause)))))))
+
+(def- (stop! child)
+  ;; Killing a thread that is already cleaning up ends the cleanup, so the
+  ;; program is killed however the wait ends.
+  (defer
+    (unless (ended? child)
+      (%stop (child :pid) 0)
+      (ends-by? child (+ (time/seconds) GRACE)))
+    (unless (ended? child) (%stop (child :pid) 1))
+    (%stop-rest (child :pid)))
+  (ends-by? child (+ (time/seconds) GRACE)))
+
+;; Pass on some of what has been printed. Returns whether there was any.
+(def- (read-stream! child stream)
+  (and (not (stream :ended?))
+       (let ((n (%read (stream :fd) (child :memory) SIZE)))
+         (cond
+           ((= n -1) #f)
+           ((<= n 0) (set! (stream :ended?) #t) #f)
+           (else (let ((bytes (bytevector-append (stream :rest) (ffi/read-bytes (child :memory) n)))
+                       (end (whole-end bytes)))
+                   (set! (stream :rest) (bytevector-copy bytes end))
+                   (when (> end 0) ((stream :emit) (decode bytes 0 end)))
+                   #t))))))
+
+(def- (read-some! child)
+  (for ((stream :in (child :streams)) (read :collect (read-stream! child stream))) => (exists identity read)))
+
+(def- (open-streams child)
+  (filter (fn (stream) (not (stream :ended?))) (child :streams)))
+
+;; Read until the program is done or the time is up, and return whether it is
+;; done. What it leaves running may hold on to its output, so when the program
+;; itself has ended only what is there already gets read.
+(def- (follow! child deadline)
+  (let loop ()
+    (let ((over? (ended? child)))
+      (cond
+        ((past? deadline) over?)
+        ((read-some! child) (loop))
+        ((empty? (open-streams child)) (ends-by? child deadline))
+        (over? #t)
+        (else (%wait-fds (apply concat (map (fn (stream) [(stream :fd) 1]) (array-to-list (open-streams child))))
+                         (%thread-deadline 0.05))
+              (loop))))))
+
+(def (run command &optional (options {}))
+  "Run a command, an array with a program and its arguments, and wait for it. options has:
+  :on-output  called with what it prints as text, as that arrives
+  :on-errors  the same for what it prints as errors, which :on-output gets as well if this is left out
+  :timeout    the most seconds it may run; no limit
+  :directory  where to run it; the current directory
+  :on-start   called with its process number before anything else
+Returns {:exit status}, {:signal number} when a signal ended it, or {:timeout seconds} when it ran for that long and was stopped along with everything it had started. If this thread is stopped, so is the program. What it leaves in the background keeps running. Raises a command-error if there is no such program."
+  (load!)
+  (let ((child nil)
+        (finished? #f)
+        (timeout (get options :timeout))
+        (on-start (get options :on-start)))
+    (defer
+      (begin
+        (set! child (start command options))
+        (when on-start (on-start (child :pid)))
+        (set! finished? (follow! child (and timeout (+ (time/seconds) timeout))))
+        (unless finished?
+          (stop! child)
+          ;; Its last words, though not from anything that got away.
+          (let loop ((left 16)) (when (and (> left 0) (read-some! child)) (loop (- left 1)))))
+        (for-each (fn (stream) (when (> (bytevector-length (stream :rest)) 0) ((stream :emit) "�"))) (child :streams))
+        (cond
+          ((not finished?) {:timeout timeout})
+          ((< (child :status) 0) (error (failure command "lost track of the program" {:reason :lost})))
+          ((>= (child :status) 256) {:signal (- (child :status) 256)})
+          (else {:exit (child :status)})))
+      (when child
+        (defer
+          (unless finished? (stop! child))
+          (for-each (fn (stream) (%close (stream :fd))) (child :streams))
+          (ffi/free! (child :memory)))))))
+
+(def- (ending result)
+  (cond
+    ((get result :timeout) (str "stopped after " (result :timeout) " seconds"))
+    ((get result :signal) (str "ended by signal " (result :signal)))
+    (else (str "exit status " (result :exit)))))
+
+(def (output command &optional (options {}))
+  "Run a command and return what it prints, without the line breaks at the end. options are those of run, besides :on-output and :on-errors.
+Raises a command-error unless its exit status is 0. The condition has what run returned, and the text the program printed as :output and :errors."
+  (let ((out (buffer))
+        (errors (buffer))
+        (result (run command
+                     (merge options
+                            {:on-output (fn (text) (buffer-push! out text))
+                             :on-errors (fn (text) (buffer-push! errors text))})))
+        (text (buffer->string out)))
+    (unless (equal? (get result :exit) 0)
+      (let ((said (string-trim (buffer->string errors))))
+        (error (failure command
+                        (str (ending result)
+                             (if (equal? said "")
+                                 ""
+                                 (str ": " said)))
+                        (merge result {:reason :failed :output text :errors said})))))
+    (let loop ((end (string-length text)))
+      (if (and (> end 0) (contains? [#\newline #\return] (string-ref text (- end 1))))
+          (loop (- end 1))
+          (substring text 0 end)))))

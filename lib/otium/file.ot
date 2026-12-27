@@ -1,0 +1,86 @@
+(ns otium.file)
+"Files and directories, beyond what otium.core has for reading, writing and
+listing them. otium.path has what can be told from a path's text alone."
+
+(require otium.path :as path)
+(require otium.process :as process)
+
+(def (real-path file)
+  "Where a file really is: its absolute path, with every symbolic link followed. Raises file-error when it doesn't exist."
+  (%real-path file))
+
+(def (executable? file)
+  "Whether this user may run the file."
+  (and (file-regular? file) (%executable? file)))
+
+;; --- Finding ----------------------------------------------------------------
+
+(def (find-above name &optional (directory (current-directory)))
+  "The nearest file or directory with that name in directory or one that contains it, as a path, or nil."
+  (find file-exists? (map (fn (above) (path/join above name)) (path/ancestors (path/absolute directory)))))
+
+(def- (variable name)
+  "An environment variable, or nil when it is unset or empty."
+  (let ((value (process/getenv name))) (and value (not (equal? value "")) value)))
+
+(def (home)
+  "The user's home directory, or nil if the system doesn't say."
+  (variable (if (eq? (process/system) :windows)
+                "USERPROFILE"
+                "HOME")))
+
+(def (expand-home file)
+  "The path with a ~ at its start replaced by the home directory."
+  (if (or (equal? file "~") (string-starts-with? file "~/"))
+      (path/join (or (home) (error "there is no home directory to put in place of ~" file))
+                 (substring file (min 2 (string-length file))))
+      file))
+
+;; What the XDG Base Directory specification says, which command-line programs
+;; follow on macOS too, and Windows' own places.
+(def- PLACES
+  {:config ["XDG_CONFIG_HOME" ".config" "APPDATA"]
+   :data ["XDG_DATA_HOME" ".local/share" "LOCALAPPDATA"]
+   :state ["XDG_STATE_HOME" ".local/state" "LOCALAPPDATA"]
+   :cache ["XDG_CACHE_HOME" ".cache" "LOCALAPPDATA"]})
+
+(def (user-directory kind)
+  "Where programs keep this user's files of a kind: :config, :data, :state for what a program remembers, or :cache. A program should use a directory of its own in there. It may not exist yet. Returns nil when there is no home directory."
+  (let ((place (or (get PLACES kind) (error "user-directory: expected :config, :data, :state or :cache" kind)))
+        (home (home)))
+    (if (eq? (process/system) :windows)
+        (variable (place 2))
+        (let ((chosen (variable (place 0))))
+          (cond
+            ;; The specification says to ignore a relative one.
+            ((and chosen (path/absolute? chosen)) chosen)
+            (home (path/join home (place 1)))
+            (else nil))))))
+
+(def (temporary-directory)
+  "The directory for temporary files."
+  (if (eq? (process/system) :windows)
+      (or (variable "TEMP") (variable "TMP") (error "TEMP is not set"))
+      (or (variable "TMPDIR") "/tmp")))
+
+;; --- Making -----------------------------------------------------------------
+
+(def (make-directories directory &optional (options {}))
+  "Make a directory and those it is in, where they are missing, and return its path. options has:
+  :private  whether only this user can open the ones it makes; #f"
+  (unless (file-directory? directory)
+    (let ((above (path/parent directory)))
+      (unless (or (equal? above "") (equal? above directory)) (make-directories above options)))
+    (try
+      (if (get options :private)
+          (%make-private-directory directory)
+          (make-directory directory))
+      ;; Another program may have made it just now.
+      (catch (error? c) (unless (file-directory? directory) (error c)))))
+  directory)
+
+(def (make-temporary-file &optional (options {}))
+  "Make an empty file with a new name that only this user can open, and return its path. Deleting it is up to the caller. options has:
+  :prefix     what its name begins with; \"otium-\"
+  :directory  where to make it; the directory for temporary files"
+  (%make-temporary-file (path/join (get options :directory (temporary-directory)) (get options :prefix "otium-"))))

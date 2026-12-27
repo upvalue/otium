@@ -1,5 +1,8 @@
 (ns otium.lint)
-(require (otium.syntax :as syntax) (otium.diagnostics :as diagnostics) (otium.diagnostics.catalog :as catalog))
+(require (otium.syntax :as syntax)
+         (otium.diagnostics :as diagnostics)
+         (otium.diagnostics.catalog :as catalog)
+         (otium.path :as path))
 
 ;; Findings are diagnostics, as described in otium.diagnostics, with a :rule
 ;; name and a :severity of :error for deny-level rules or :warning otherwise.
@@ -863,7 +866,7 @@
 
 (def- (path-namespace path)
   ;; The namespace a file under a lib/ directory is loaded as, or nil.
-  (let ((parts (array-to-list (string-split path "/")))
+  (let ((parts (array-to-list ((path/split path) 1)))
         (after (member "lib" parts)))
     (when (and after (pair? (cdr after)) (string-ends-with? path ".ot"))
       (let ((name (string-join "." (cdr after)))) (string->symbol (substring name 0 (- (string-length name) 3)))))))
@@ -874,7 +877,7 @@
   (let ((head (syntax/head-name node))
         (datum (top-datum context node)))
     (cond
-      ((and (equal? (path-last (context :path)) "project.ot") (member head '("paths" "lint" "format"))) nil)
+      ((and (equal? (path/name (context :path)) "project.ot") (member head '("paths" "lint" "format"))) nil)
       ((equal? head "ns")
        (put! context :namespace (second datum))
        (requiring context (fn () (in-namespace space (cons 'ns (cons space (cdr (cdr datum)))))))

@@ -1,0 +1,419 @@
+(ns otium.date.zone)
+"Time zones: what the offset from UTC is at a time. They come from the system's
+copy of the tz database, read when a zone is first used. otium.date is what
+programs use.
+
+Times here are seconds since 1970 in UTC, and offsets are seconds east of it."
+
+(require otium.file :as file)
+(require otium.path :as path)
+(require otium.process :as process)
+
+(defparam directories ["/usr/share/zoneinfo" "/etc/zoneinfo" "/usr/lib/zoneinfo" "/usr/share/lib/zoneinfo"])
+
+(def (fail message value)
+  (error {:type 'date-error :message (str message ": " value) :value value}))
+
+(def (floor-quotient a b)
+  (quotient (- a (modulo a b)) b))
+
+;; --- The calendar -----------------------------------------------------------
+
+;; Counting years from March puts the leap day at the end, and every 400 years
+;; have the same number of days.
+(def (day-number year month day)
+  "Days since 1970-01-01."
+  (let ((y (if (<= month 2)
+               (- year 1)
+               year))
+        (era (floor-quotient y 400))
+        (year-of-era (- y (* era 400)))
+        (day-of-year (+ (quotient (+ (* 153 (modulo (+ month 9) 12)) 2) 5) (- day 1)))
+        (day-of-era (+ (* year-of-era 365) (quotient year-of-era 4) (- (quotient year-of-era 100)) day-of-year)))
+    (+ (* era 146097) day-of-era -719468)))
+
+(def (day-date number)
+  "The [year month day] of a day-number."
+  (let ((z (+ number 719468))
+        (era (floor-quotient z 146097))
+        (doe (- z (* era 146097)))
+        (yoe (quotient (- doe (quotient doe 1460) (- (quotient doe 36524)) (quotient doe 146096)) 365))
+        (doy (- doe (- (+ (* 365 yoe) (quotient yoe 4)) (quotient yoe 100))))
+        (mp (quotient (+ (* 5 doy) 2) 153))
+        (month (+ (modulo (+ mp 2) 12) 1)))
+    [(+ yoe
+        (* era 400)
+        (if (<= month 2)
+            1
+            0))
+     month
+     (+ (- doy (quotient (+ (* 153 mp) 2) 5)) 1)]))
+
+(def (leap-year? year)
+  "Whether a year has a February 29."
+  (and (= 0 (modulo year 4)) (or (not (= 0 (modulo year 100))) (= 0 (modulo year 400)))))
+
+(def (days-in-month year month)
+  (if (and (= month 2) (leap-year? year))
+      29
+      ([31 28 31 30 31 30 31 31 30 31 30 31] (- month 1))))
+
+;; --- Rules ------------------------------------------------------------------
+
+;; What the clocks do after the last change in the database, in the form of the
+;; TZ variable in POSIX: PST8PDT,M3.2.0,M11.1.0. Its offsets count to the west.
+(defclass Rule
+  standard
+  standard-name
+  ;; nil without summer time.
+  (summer :init nil)
+  (summer-name :init nil)
+  (start :init nil)
+  (end :init nil))
+
+(def (read-rule text)
+  "A Rule from its text, or nil when it isn't one."
+  (let ((size (string-length text))
+        (at 0)
+        (ok? #t))
+    (def (peek)
+      (and (< at size) (string-ref text at)))
+    (def (next? c)
+      (and (eq? (peek) c)
+           (begin
+             (set! at (+ at 1))
+             #t)))
+    (def (span accept?)
+      (let ((start at))
+        (while (and (peek) (accept? (peek))) (set! at (+ at 1)))
+        (when (= start at) (set! ok? #f))
+        (substring text start at)))
+    (def (read-name)
+      (if (next? #\<)
+          (let ((name (span (fn (c) (not (eq? c #\>))))))
+            (unless (next? #\>) (set! ok? #f))
+            name)
+          (span char-alphabetic?)))
+    (def (read-number)
+      (or (string->number (span (fn (c) (char<=? #\0 c #\9)))) 0))
+    ;; [+-]hours[:minutes[:seconds]], in seconds.
+    (def (read-time)
+      (let ((sign (cond
+                    ((next? #\-) -1)
+                    ((next? #\+) 1)
+                    (else 1)))
+            (hours (read-number))
+            (minutes (if (next? #\:)
+                         (read-number)
+                         0))
+            (seconds (if (next? #\:)
+                         (read-number)
+                         0)))
+        (* sign (+ (* 3600 hours) (* 60 minutes) seconds))))
+    ;; [kind a b c time]
+    (def (read-change)
+      (unless (next? #\,) (set! ok? #f))
+      (let ((day (cond
+                   ((next? #\M)
+                    (let ((month (read-number))
+                          (_ (next? #\.))
+                          (week (read-number))
+                          (_ (next? #\.)))
+                      [:month month week (read-number)]))
+                   ((next? #\J) [:day (read-number) 0 0])
+                   (else [:day-from-0 (read-number) 0 0]))))
+        (concat day
+                [(if (next? #\/)
+                     (read-time)
+                     7200)])))
+    (let ((name (read-name))
+          (standard (- (read-time)))
+          (rule (make Rule :standard standard :standard-name name)))
+      (when (and ok? (< at size))
+        (set! (rule :summer-name) (read-name))
+        (set! (rule :summer)
+              (if (or (not (peek)) (eq? (peek) #\,))
+                  (+ standard 3600)
+                  (- (read-time))))
+        (set! (rule :start) (read-change))
+        (set! (rule :end) (read-change)))
+      (and ok? (= at size) rule))))
+
+;; When a change is in a year, in seconds since 1970 on the clock before it.
+(def- (change-time change year)
+  (let ((kind (change 0))
+        (first (day-number year 1 1))
+        (day (case kind
+               ((:month)
+                (let ((month (change 1))
+                      (start (day-number year month 1))
+                      ;; 1970 began on a Thursday; here Sunday is 0.
+                      (ahead (modulo (- (change 3) (modulo (+ start 4) 7)) 7))
+                      (n (+ ahead (* 7 (- (change 2) 1)))))
+                  ;; Week 5 is the last one, which can be the fourth.
+                  (+ start
+                     (if (>= n (days-in-month year month))
+                         (- n 7)
+                         n))))
+               ;; February 29 isn't counted.
+               ((:day)
+                (+ first
+                   (- (change 1) 1)
+                   (if (and (leap-year? year) (>= (change 1) 60))
+                       1
+                       0)))
+               (else (+ first (change 1))))))
+    (+ (* day 86400) (change 4))))
+
+(def- (rule-at rule time)
+  (if (not (rule :summer))
+      [(rule :standard) (rule :standard-name)]
+      (let ((year ((day-date (floor-quotient (+ time (rule :standard)) 86400)) 0))
+            (start (- (change-time (rule :start) year) (rule :standard)))
+            (end (- (change-time (rule :end) year) (rule :summer)))
+            (summer? (if (< start end)
+                         (and (>= time start) (< time end))
+                         (or (>= time start) (< time end)))))
+        (if summer?
+            [(rule :summer) (rule :summer-name)]
+            [(rule :standard) (rule :standard-name)]))))
+
+;; --- The database -----------------------------------------------------------
+
+;; A zone's file stays as it is, in bytes, since all of its changes in tables
+;; would take many times the room. RFC 9636 says what is in it.
+(defclass Zone
+  name
+  (rule :init nil)
+  (bytes :init nil)
+  ;; How many changes there are, and where in bytes their times begin, then
+  ;; the numbers of their types, the types and the abbreviations.
+  (count :init 0)
+  (times :init 0)
+  (kinds :init 0)
+  (types :init 0)
+  (names :init 0))
+
+(def- (big-endian bytes at size)
+  (let ((first (bytevector-u8-ref bytes at)))
+    (let loop ((i 1)
+               (n (if (> first 127)
+                      (- first 256)
+                      first)))
+      (if (= i size)
+          n
+          (loop (+ i 1) (+ (* n 256) (bytevector-u8-ref bytes (+ at i))))))))
+
+(def- (text-until bytes start stop)
+  (let loop ((end start))
+    (if (or (= end (bytevector-length bytes)) (= stop (bytevector-u8-ref bytes end)))
+        (utf8->string bytes start end)
+        (loop (+ end 1)))))
+
+(def- HEADER 44)
+
+(def (read-zone name bytes)
+  "A Zone from the contents of its file."
+  (unless (and (> (bytevector-length bytes) HEADER) (equal? (utf8->string bytes 0 4) "TZif"))
+    (fail "this is not a time zone file" name))
+  (let ((counts (fn (at) (map (fn (i) (big-endian bytes (+ at 20 (* 4 i)) 4)) (range 6))))
+        ;; How much is after a header, where times take that many bytes.
+        (body (fn (counts size)
+                (+ (* (counts 3) (+ size 1))
+                   (* 6 (counts 4))
+                   (counts 5)
+                   (* (counts 2) (+ size 4))
+                   (counts 1)
+                   (counts 0))))
+        ;; First comes a part with short times, for old programs.
+        (old? (< (bytevector-u8-ref bytes 4) 50))
+        (size (if old?
+                  4
+                  8))
+        (start (if old?
+                   0
+                   (+ HEADER (body (counts 0) 4))))
+        (counts (counts start))
+        (times (+ start HEADER))
+        (kinds (+ times (* size (counts 3))))
+        (types (+ kinds (counts 3)))
+        (end (+ times (body counts size))))
+    (when old? (fail "this time zone file is in the format from before 2005" name))
+    (make Zone
+          :name name
+          :bytes bytes
+          :count (counts 3)
+          :times times
+          :kinds kinds
+          :types types
+          :names (+ types (* 6 (counts 4)))
+          :rule (read-rule (text-until bytes (+ end 1) 10)))))
+
+(def- (type-at zone index)
+  (let ((bytes (zone :bytes))
+        (at (+ (zone :types) (* 6 index))))
+    [(big-endian bytes at 4) (text-until bytes (+ (zone :names) (bytevector-u8-ref bytes (+ at 5))) 0)]))
+
+(def (offset-at zone time)
+  "The offset of a zone at a time and what it is called then, as [seconds name]."
+  (let ((bytes (zone :bytes))
+        (count (zone :count))
+        (change (fn (i) (big-endian bytes (+ (zone :times) (* 8 i)) 8))))
+    (cond
+      ((and (zone :rule) (or (= count 0) (>= time (change (- count 1))))) (rule-at (zone :rule) time))
+      ((or (= count 0) (< time (change 0))) (type-at zone 0))
+      ;; The last change that isn't after the time.
+      (else (let loop ((low 0)
+                       (high count))
+              (if (= (- high low) 1)
+                  (type-at zone (bytevector-u8-ref bytes (+ (zone :kinds) low)))
+                  (let ((middle (quotient (+ low high) 2)))
+                    (if (< time (change middle))
+                        (loop low middle)
+                        (loop middle high)))))))))
+
+(def (offset-for zone local choice)
+  "The offset to use for a time on the zone's clocks, given in seconds as if it were UTC. Clocks that are put back show some times twice, and ones that are put forward leave some out. choice says what to do then: :earlier or :later for one of the two times it can mean, :reject to raise an error, or :compatible for the first of two and to go forward past a gap."
+  ;; No zone has had two changes this close together.
+  (let ((before ((offset-at zone (- local 86400)) 0))
+        (after ((offset-at zone (+ local 86400)) 0))
+        (fits? (fn (offset) (= offset ((offset-at zone (- local offset)) 0))))
+        (before? (fits? before))
+        (after? (fits? after)))
+    (cond
+      ((= before after) before)
+      ((and before? (not after?)) before)
+      ((and after? (not before?)) after)
+      ((eq? choice :reject)
+       (fail (if before?
+                 "the clocks show this time twice"
+                 "the clocks skip this time")
+             (zone :name)))
+      ;; Taking off the larger offset gives the earlier time.
+      ((eq? choice :earlier) (max before after))
+      ((eq? choice :later) (min before after))
+      (else before))))
+
+;; --- Finding zones ----------------------------------------------------------
+
+(defonce zones {})
+
+(def (offset-text offset)
+  "An offset as +05:30."
+  (let ((size (abs offset))
+        (two (fn (n)
+               (if (< n 10)
+                   (str "0" n)
+                   (str n)))))
+    (str (if (< offset 0)
+             "-"
+             "+")
+         (two (quotient size 3600))
+         ":"
+         (two (modulo (quotient size 60) 60))
+         (if (= 0 (modulo size 60))
+             ""
+             (str ":" (two (modulo size 60)))))))
+
+(def- (digits text start end)
+  (and (<= end (string-length text))
+       (let ((part (substring text start end)))
+         (and (for-all (fn (c) (char<=? #\0 c #\9)) (string->list part)) (string->number part)))))
+
+(def (read-offset text)
+  "The seconds in an offset such as +05:30, +0530 or -08, or nil."
+  (let ((size (string-length text))
+        (sign (and (> size 2)
+                   (case (string-ref text 0)
+                     ((#\+) 1)
+                     ((#\-) -1)
+                     (else nil))))
+        (colon? (and (> size 3) (eq? (string-ref text 3) #\:)))
+        (hours (and sign (digits text 1 3)))
+        (minutes (cond
+                   ((= size 3) 0)
+                   (colon? (digits text 4 6))
+                   (else (digits text 3 5))))
+        (seconds (cond
+                   ((= size 9) (and colon? (eq? (string-ref text 6) #\:) (digits text 7 9)))
+                   ((= size
+                       (cond
+                         ((= size 3) 3)
+                         (colon? 6)
+                         (else 5)))
+                    0)
+                   (else nil))))
+    (and hours
+         minutes
+         seconds
+         (< hours 24)
+         (< minutes 60)
+         (< seconds 60)
+         (* sign (+ (* 3600 hours) (* 60 minutes) seconds)))))
+
+(def- (name? text)
+  (and (not (equal? text ""))
+       (char-alphabetic? (string-ref text 0))
+       (for-all (fn (c) (or (char-alphabetic? c) (char-numeric? c) (contains? [#\_ #\- #\+ #\/] c)))
+                (string->list text))))
+
+(def- (read-bytes file)
+  (with ((port (open-input-file file))) (read-bytevector (max 1 ((file-info file) :size)) port)))
+
+(def- (zone-file name)
+  (let ((chosen (process/getenv "TZDIR"))
+        (places (if (and chosen (not (equal? chosen "")))
+                    (concat [chosen] (directories))
+                    (directories))))
+    (find file-regular? (map (fn (place) (path/join place name)) places))))
+
+(def- (load-zone name)
+  (let ((offset (read-offset name))
+        (file (and (not offset) (name? name) (zone-file name))))
+    (cond
+      (offset (make Zone :name name :rule (make Rule :standard offset :standard-name name)))
+      ((equal? name "UTC") (make Zone :name name :rule (make Rule :standard 0 :standard-name "UTC")))
+      (file (read-zone name (read-bytes file)))
+      ((not (exists file-directory? (directories)))
+       (fail "this system has no tz database, which TZDIR can point to, so it doesn't know this time zone" name))
+      (else (fail "there is no such time zone" name)))))
+
+(def (zone-of name)
+  "The Zone with a name such as \"Europe/Oslo\", \"UTC\" or \"+05:30\"."
+  (or (get zones name)
+      (let ((zone (load-zone name)))
+        (put! zones name zone)
+        zone)))
+
+;; The name in the path of a zone's file: what follows the zoneinfo directory.
+(def- (name-in file)
+  (let ((parts ((path/split file) 1))
+        (at (find-index (fn (part) (string-starts-with? part "zoneinfo")) parts)))
+    (and at (string-join "/" (drop (+ at 1) parts)))))
+
+(def- LOCAL "/etc/localtime")
+
+;; A system can have a copy of the file there, which doesn't say what it is.
+(def- (system-zone)
+  (if (not (file-exists? LOCAL))
+      "UTC"
+      (let ((name (name-in (file/real-path LOCAL))))
+        (if (and name (zone-file name))
+            name
+            (begin
+              (unless (get zones "localtime") (put! zones "localtime" (read-zone "localtime" (read-bytes LOCAL))))
+              "localtime")))))
+
+(def (local-name)
+  "The name of the time zone that this system is set to, or that the TZ variable says."
+  (let ((value (or (process/getenv "TZ") ""))
+        (name (if (string-starts-with? value ":")
+                  (substring value 1)
+                  value)))
+    (cond
+      ((equal? name "") (system-zone))
+      ((or (get zones name) (equal? name "UTC") (and (name? name) (zone-file name))) name)
+      (else (let ((rule (read-rule name)))
+              (unless rule (fail "TZ is not a time zone" name))
+              (put! zones name (make Zone :name name :rule rule))
+              name)))))

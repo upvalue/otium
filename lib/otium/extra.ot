@@ -1,3 +1,5 @@
+"Threading macros and small helpers for functions and collections."
+
 (defmacro -> (x . forms)
   "(-> value form ...)\nThread value into the first argument position of each form in turn; a bare name is called with the value."
   (let ((acc x)

@@ -1,4 +1,6 @@
 (ns otium.resource)
+"Values that need cleaning up: `own` gives any value a `close` method, for use
+with `with`."
 (require otium.core :as core)
 
 ;; lint: allow(shadowed-core-name) the same binding as core's, re-exported

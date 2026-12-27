@@ -1,6 +1,7 @@
 (ns otium.diagnostics)
 (require (otium.diagnostics.catalog :as catalog))
 (require otium.json :as json)
+(require otium.path :as path)
 
 ;; Diagnostics are tables shared by runtime errors and lint warnings. Fields:
 ;; :code and :message; :severity, :error by default or :warning; :span, a
@@ -159,27 +160,9 @@
 (def- (display-path path here)
   ;; path without . and .. segments, relative to the directory here when it
   ;; lies beneath it.
-  (let ((absolute (string-starts-with? path "/"))
-        (kept (reduce (fn (kept part)
-                        (cond
-                          ((or (equal? part "") (equal? part ".")) kept)
-                          ((and (equal? part "..") (pair? kept) (not (equal? (car kept) ".."))) (cdr kept))
-                          (else (cons part kept))))
-                      '()
-                      (string-split path "/")))
-        (out (str (if absolute
-                      "/"
-                      "")
-                  (string-join "/" (reverse kept))))
-        (h (if (and absolute here)
-               (string-length here)
-               0)))
-    (if (and (> h 1)
-             (> (string-length out) (+ h 1))
-             (string-starts-with? out here)
-             (equal? (substring out h (+ h 1)) "/"))
-        (substring out (+ h 1))
-        out)))
+  (if (and here (path/absolute? path) (path/inside? path here))
+      (path/relative path here)
+      (path/normalize path)))
 
 (def- (edit-distance a b)
   ;; Levenshtein distance between a and b, or 3 when they differ in length by

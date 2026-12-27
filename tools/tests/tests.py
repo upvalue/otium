@@ -115,7 +115,7 @@ def namespace_reference(t):
     generated = (t.scratch / 'docs/reference.json').read_text()
     t.check(generated == (ROOT / 'docs/reference.json').read_text(), 'reference needs regeneration')
     namespaces = {ns['name']: ns for ns in json.loads(generated)['namespaces']}
-    t.check(set(namespaces) == {'otium.core', 'otium.ui'})
+    t.check({'otium.core', 'otium.thread', 'otium.ui'} <= set(namespaces))
     for ns in namespaces.values():
         t.check(bool(ns['doc']), 'missing module docstring:', ns['name'])
         names = [entry['name'] for entry in ns['entries']]

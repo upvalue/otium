@@ -1,12 +1,13 @@
-;; Run by tests/agent/tests.py.
-(require agent.command :as command)
+;; otium.command
+(require otium.command :as command)
 (require otium.process :as process)
 (require otium.test :refer (check report))
 (require otium.thread :as thread)
 
 (def (sh script &optional (seconds 10))
   (let ((out (buffer))
-        (result (command/run "/bin/sh" ["sh" "-c" script] seconds (fn (text) (buffer-push! out text)))))
+        (result (command/run ["/bin/sh" "-c" script]
+                             {:timeout seconds :on-output (fn (text) (buffer-push! out text))})))
     (put! result :out (buffer->string out))))
 
 ;; Tables are equal only to themselves, so compare how they print.
@@ -28,12 +29,36 @@
 (same "a signal" (sh "kill -9 $$") {:signal 9 :out ""})
 (same "no input" (sh "cat; echo done") {:exit 0 :out "done\n"})
 (is "no terminal" ((sh "true < /dev/tty") :exit) 1)
-(is "a missing program" ((command/run "/no/such" ["such"] 5 (fn (_) nil)) :exit) 127)
-(is "arguments arrive whole"
-    (let ((out (buffer)))
-      (command/run "/bin/echo" ["echo" "a b" "é\"'"] 5 (fn (text) (buffer-push! out text)))
-      (buffer->string out))
-    "a b é\"'\n")
+(is "a missing program"
+    (map (fn (name)
+           (try
+             (command/run [name])
+             (catch (command/failed? c) (condition-message c))))
+         ["/no/such" "otium-no-such-program"])
+    ["such: there is no such program" "otium-no-such-program: there is no such program"])
+(is "arguments arrive whole" (command/output ["echo" "a b" "é\"'" "$HOME"]) "a b é\"' $HOME")
+(is "in another directory" (command/output ["pwd"] {:directory "/"}) "/")
+(is "a program found from here, run elsewhere" (command/output ["./otium" "-e" "1"] {:directory "/"}) "1")
+(same "errors apart"
+      (let ((out (buffer))
+            (errors (buffer)))
+        (command/run ["sh" "-c" "echo out; echo err >&2"]
+                     {:on-output (fn (text) (buffer-push! out text)) :on-errors (fn (text) (buffer-push! errors text))})
+        [(buffer->string out) (buffer->string errors)])
+      ["out\n" "err\n"])
+(is "a lot of both"
+    (let ((size 0)
+          (count (fn (text) (set! size (+ size (string-length text))))))
+      (command/run ["sh" "-c" "yes | head -c 1000000 >&2 & yes | head -c 1000000; wait"]
+                   {:on-output count :on-errors count})
+      size)
+    2000000)
+(is "output keeps breaks inside" (command/output ["printf" "a\\n\\nb\\n\\n"]) "a\n\nb")
+(is "a failure says why"
+    (try
+      (command/output ["sh" "-c" "echo part; echo wrong >&2; exit 3"])
+      (catch (command/failed? c) [(condition-message c) (c :exit) (c :output)]))
+    ["sh: exit status 3: wrong" 3 "part\n"])
 (is "a lot of output" (string-length ((sh "head -c 3000000 /dev/zero | tr '\\0' x") :out)) 3000000)
 (is "characters split between reads" ((sh "printf '\\303'; sleep 0.1; printf '\\251'") :out) "é")
 (is "bytes that aren't text" ((sh "printf 'a\\377b\\303'") :out) "a�b�")
@@ -57,12 +82,7 @@
 ;; Stopping the thread that waits for a program stops the program.
 (def pid nil)
 
-(def waiter
-  (thread/spawn (fn ()
-                  (command/run "/bin/sh"
-                               ["sh" "-c" "echo $$; sleep 30"]
-                               60
-                               (fn (text) (set! pid (string-trim text)))))))
+(def waiter (thread/spawn (fn () (command/run ["/bin/sh" "-c" "sleep 30"] {:on-start (fn (id) (set! pid id))}))))
 
 (while (not pid) (thread/sleep 0.01))
 (thread/kill! waiter :stopped)
@@ -73,10 +93,8 @@
 
 (def stubborn
   (thread/spawn (fn ()
-                  (command/run "/bin/sh"
-                               ["sh" "-c" "trap '' TERM; echo $$; while :; do sleep 0.1; done"]
-                               60
-                               (fn (text) (set! pid (string-trim text)))))))
+                  (command/run ["/bin/sh" "-c" "trap '' TERM; echo $$; while :; do sleep 0.1; done"]
+                               {:on-output (fn (text) (set! pid (string-trim text)))}))))
 
 (while (not pid) (thread/sleep 0.01))
 (thread/kill! stubborn :stopped)
@@ -88,4 +106,4 @@
     (not (contains? ((sh (str "ps -o stat= -p " pid)) :out) "S"))
     #t)
 
-(report "agent command")
+(report "command")

@@ -5,6 +5,8 @@
 ;; follow the installed libghostty-vt headers.
 
 (require otium.ffi :as ffi)
+(require otium.file :as file)
+(require otium.path :as path)
 (require otium.process :as process)
 (require otium.json :as json)
 (require manse.pty :as pty)
@@ -340,11 +342,11 @@
   (let ((override (process/getenv "MANSE_GHOSTTY_LIBRARY")))
     (if override
         (list override)
-        (let ((home (process/getenv "HOME")))
+        (let ((home (file/home)))
           (filter (fn (x) x)
                   (list "libghostty-vt.dylib"
                         "libghostty-vt.so"
-                        (and home (str home "/.nix-profile/lib/libghostty-vt.dylib"))
+                        (and home (path/join home ".nix-profile/lib/libghostty-vt.dylib"))
                         "/run/current-system/sw/lib/libghostty-vt.dylib"))))))
 
 (def- (check! op result)

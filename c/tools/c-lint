@@ -25,6 +25,7 @@ ALLOWED = {
     ('text-buffer', 'oti_intern'): 'it copies its argument out of the heap before allocating',
     ('text-buffer', 'support_string_append'): 'it joins any number of strings',
     ('text-buffer', 'filesystem_current_directory'): 'getcwd needs a buffer',
+    ('text-buffer', 'filesystem_temporary_file'): 'mkstemp writes the name into its buffer',
 }
 
 ERROR_CALL = re.compile(r'\b(oti_fail|oti_error|oti_errorf)\(\s*[\w>.-]*rt\s*,')

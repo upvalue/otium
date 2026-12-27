@@ -21,6 +21,7 @@
 
 (ns llm.chat)
 
+(require otium.date :as date)
 (require otium.http :as http)
 (require otium.json :as json)
 (require otium.process :as process)
@@ -238,9 +239,16 @@
       (put! headers k v))
     headers))
 
+;; A Retry-After header has seconds, or the time to wait for.
+(def- (retry-after text)
+  (or (string->number text)
+      (try
+        (- (date/to-seconds (date/parse text :http)) (current-second))
+        (catch (date/error? _) nil))))
+
 ;; Seconds the server asked to wait, or nil.
 (def- (asked-wait response)
-  (let ((after (string->number (or (http/header response "retry-after") "")))
+  (let ((after (retry-after (or (http/header response "retry-after") "")))
         ;; Milliseconds since 1970.
         (reset (string->number (or (http/header response "x-ratelimit-reset") ""))))
     (cond

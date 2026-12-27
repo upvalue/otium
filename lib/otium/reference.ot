@@ -221,6 +221,7 @@
    "port?" "(port? value)\nTest whether value is an Otium port."
    "input-port?" "(input-port? value)\nTest whether value is an input port."
    "output-port?" "(output-port? value)\nTest whether value is an output port."
+   "terminal-port?" "(terminal-port? value)\nTest whether value is an open port to or from a terminal."
    "input-port-open?" "(input-port-open? value)\nTest whether value is an open input port."
    "output-port-open?" "(output-port-open? value)\nTest whether value is an open output port."
    "open-input-file" "(open-input-file path [options])\nOpen a buffered byte input port. Options may specify a positive :buffer-size."

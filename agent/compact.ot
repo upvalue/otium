@@ -122,9 +122,7 @@ Be exact about names, paths and numbers. Leave out what no longer matters. If so
   "Whether a condition says that a conversation is too long for the model."
   (and (llm/error? c)
        (let ((text (string-downcase (str (c :code) " " (condition-message c)))))
-         (if (find (fn (sign) (string-contains? text sign)) SIGNS)
-             #t
-             #f))))
+         (exists (fn (sign) (string-contains? text sign)) SIGNS))))
 
 (defmethod (plugin/ask (compactor Compactor) agent next)
   (when (> (agent :context) (max (compactor :limit) (* 2 (compactor :floor)))) (compact! compactor agent #f))

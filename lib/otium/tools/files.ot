@@ -1,11 +1,12 @@
 (ns otium.tools.files)
+(require otium.path :as path)
 
 ;; File handling for the formatter and linter.
 
 (def- (directory-files directory)
   (apply append
          (map (fn (name)
-                (let ((path (string-append directory "/" name)))
+                (let ((path (path/join directory name)))
                   (cond
                     ((string-starts-with? name ".") '())
                     ((file-directory? path) (directory-files path))
@@ -24,6 +25,4 @@
 
 (def (project-file path)
   "The nearest project.ot in a directory containing path, or nil."
-  (%project-file (path-parent (if (path-absolute? path)
-                                  path
-                                  (string-append (current-directory) "/" path)))))
+  (%project-file (path/parent (path/absolute path))))

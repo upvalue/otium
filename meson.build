@@ -178,11 +178,12 @@ if net.allowed() and mbedtls.length() > 0
     override_options: native_options)
 endif
 
+# Running programs, for otium.command.
+command_library = shared_library('otium-command', 'native/command/command.c',
+  gnu_symbol_visibility: 'hidden', override_options: native_options)
+
 # manse, the development environment built on Otium.
 subdir('manse/native')
-
-# The agent, which runs commands.
-subdir('agent/native')
 
 # The terminal UI library.
 subdir('tui/native')
@@ -211,11 +212,11 @@ if ui
 endif
 
 features = ['ffi', 'c-host']
-needed = {'': [otium], 'ffi': ffi_fixtures + [tui_native],
+needed = {'': [otium, command_library], 'ffi': ffi_fixtures + [tui_native],
   'c-host': [foreign_control, ffi_extra, extension_demo, otium_amalgamation] + ffi_fixtures}
 if net.allowed() and mbedtls.length() > 0
   features += 'net'
-  needed += {'net': [net_library, agent_native]}
+  needed += {'net': [net_library]}
 endif
 if ui
   # Display tests share the window server and the build's ui-test-artifacts/, so

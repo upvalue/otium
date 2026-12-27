@@ -1,0 +1,79 @@
+;; otium.path and otium.file. The first argument is an empty directory.
+(require otium.file :as file)
+(require otium.path :as path)
+(require otium.process :as process)
+(require otium.test :refer (check fails? report))
+
+(check "split" [["/" ["a" "b"]] ["" ["a"]] ["/" []] ["" []]] (map path/split ["//a//b/" "a" "/" ""]))
+(check "parent" ["/a" "/" "/" "" "a"] (map path/parent ["/a/b/" "/a" "/" "a" "a/b"]))
+(check "name" ["b" "" "a"] (map path/name ["/a/b/" "/" "a"]))
+(check "extension" [".gz" "" "" "" ".ot"] (map path/extension ["a.tar.gz" ".bashrc" "a.d/b" ".." "x/y.ot"]))
+(check "stem" ["a.tar" ".bashrc" "y"] (map path/stem ["a.tar.gz" ".bashrc" "x/y.ot"]))
+(check "with-extension" ["x/y.html" "x/y"] (map (fn (e) (path/with-extension "x/y.ot" e)) [".html" ""]))
+(check "ancestors" [["/a/b" "/a" "/"] ["a/b" "a"]] (map path/ancestors ["/a/b" "a/b"]))
+(check "join"
+       ["a/b/c" "/c" "/a" "a/b"]
+       [(path/join "a" "b/" "c") (path/join "/a" "b" "/c") (path/join "/" "a") (path/join "" "a" "" "b")])
+(check "normalize" ["/a/c" "/" "../a" "." "../.."] (map path/normalize ["/a/./b/../c/" "/.." "../a" "a/.." "../.."]))
+(check "absolute" ["/x/a/../b" "/a"] [(path/absolute "./a/../b" "/x") (path/absolute "/a" "/x")])
+(check "inside"
+       [#t #t #f #f #t #f]
+       (map (fn (p) (path/inside? (p 0) (p 1)))
+            [["/a/b" "/a"] ["/a" "/a/"] ["/ab" "/a"] ["/a/../b" "/a"] ["a" "."] ["../a" "."]]))
+(check "everything is inside the root" #t (path/inside? "/a" "/"))
+(check "relative"
+       ["../c" "b/c" "." "../.."]
+       [(path/relative "/a/c" "/a/b")
+        (path/relative "/a/b/c" "/a")
+        (path/relative "/a" "/a")
+        (path/relative "/" "/a/b")])
+(check "relative joins back" "/a/c" (path/normalize (path/join "/a/b" (path/relative "/a/c" "/a/b"))))
+(check "split-list" ["/a" "/b"] (path/split-list "/a::/b"))
+
+(with-params ((path/style :windows))
+  (check "Windows roots"
+         [["C:\\" ["a" "b"]] ["C:" ["a"]] ["\\\\host\\share\\" ["x"]] ["\\" ["a"]] ["" ["a" "b"]]]
+         (map path/split ["C:\\a/b" "C:a" "\\\\host\\share\\x" "\\a" "a\\b"]))
+  (check "Windows absolute" [#t #t #f #f #f] (map path/absolute? ["C:\\a" "\\\\h\\s\\x" "C:a" "\\a" "a"]))
+  (check "Windows join" ["C:\\a\\b" "D:\\b"] [(path/join "C:\\a" "b") (path/join "C:\\a" "D:\\b")])
+  (check "Windows parent" ["C:\\" "C:\\"] (map path/parent ["C:\\a" "C:\\"]))
+  (check "Windows cases" #t (path/inside? "c:\\Users\\Me\\x" "C:\\users\\me"))
+  (check "Windows relative" ["..\\b" "D:\\b"] [(path/relative "C:\\b" "C:\\a") (path/relative "D:\\b" "C:\\a")])
+  (check "Windows lists" ["C:\\a" "D:\\b"] (path/split-list "C:\\a;D:\\b")))
+
+(def base (file/real-path (car (process/arguments))))
+
+(def deep (path/join base "a" "b" "c"))
+
+(check "make-directories" deep (file/make-directories deep))
+(check "again" deep (file/make-directories deep {:private #t}))
+(check "in the way of a file"
+       #t
+       (begin
+         (write-file (path/join base "file") "")
+         (fails? (fn () (file/make-directories (path/join base "file" "x"))))))
+(check "real-path" deep (file/real-path (path/join deep ".." "c")))
+(check "real-path of nothing" #t (fails? (fn () (file/real-path (path/join base "none")))))
+(write-file (path/join base "a" "marker") "")
+(check "find-above" (path/join base "a" "marker") (file/find-above "marker" deep))
+(check "find-above with nothing there" nil (file/find-above "otium-no-such-file" deep))
+
+(let ((made (file/make-temporary-file {:prefix "x-" :directory base}))
+      (other (file/make-temporary-file {:prefix "x-" :directory base})))
+  (check "a temporary file" #t (and (file-regular? made) (string-starts-with? (path/name made) "x-")))
+  (check "is a new one" #f (equal? made other)))
+(check "nowhere to put it" #t (fails? (fn () (file/make-temporary-file {:directory (path/join base "none")}))))
+
+(process/setenv! "HOME" "/home/me")
+(process/setenv! "XDG_STATE_HOME" "relative")
+(process/setenv! "XDG_CACHE_HOME" "/cache")
+(check "expand-home" ["/home/me" "/home/me/x" "~other/x" "/a/~"] (map file/expand-home ["~" "~/x" "~other/x" "/a/~"]))
+(check "user directories" ["/home/me/.local/state" "/cache"] (map file/user-directory [:state :cache]))
+(process/setenv! "HOME" nil)
+(check "no home" [nil nil] [(file/home) (file/user-directory :state)])
+(check "executable" [#t #f #f] (map file/executable? ["/bin/sh" (path/join base "file") base]))
+(check "not a terminal" #f (terminal-port? (open-input-string "")))
+(check "system" #t (contains? [:macos :linux] (process/system)))
+(check "process number" #t (> (process/id) 0))
+
+(report "path")

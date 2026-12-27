@@ -1,5 +1,5 @@
 ;; lint: allow-file(unbound-name) c/src/dev.ot defines %requests and %evaluate when --dev starts the server
-(require (otium.process :as process) (otium.thread :as thread))
+(require (otium.file :as file) (otium.process :as process) (otium.thread :as thread))
 
 (defonce pending '())
 
@@ -30,7 +30,7 @@
   ;; /tmp keeps paths short enough for macOS Unix sockets and is shared with clients.
   (let ((directory (str "/tmp/otium-" (%uid))))
     (unless (%private-directory! directory) (error "cannot use development socket directory" directory))
-    (str directory "/" (%pid) ".sock")))
+    (str directory "/" (process/id) ".sock")))
 
 (def (listen! path timeout)
   "Launcher entry point: select a socket, open it, and set the watchdog."
@@ -94,7 +94,12 @@
 
 (def (record-load! space path)
   "Record a loader notification; this table survives namespace reloads."
-  (put! reloaded space {:file (%realpath path) :loaded (%now)}))
+  (put! reloaded
+        space
+        {:file (try
+                 (file/real-path path)
+                 (catch (error? _) path))
+         :loaded (%now)}))
 
 (def (enabled?)
   (%enabled?))
@@ -135,7 +140,7 @@
         response)))
 
 (def- (status)
-  {:pid (%pid)
+  {:pid (process/id)
    :cwd (current-directory)
    :script (process/script-name)
    :arguments (process/arguments)

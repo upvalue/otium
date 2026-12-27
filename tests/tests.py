@@ -1,5 +1,5 @@
 """Otium check programs."""
-from harness import case
+from harness import case, test
 
 case('optional parameters', 'tests/optional/checks.ot')
 case('array equality', 'tests/equality/arrays.ot')
@@ -16,3 +16,11 @@ case('otcl', 'tests/otcl.ot', paths=['examples/otcl'])
 case('format', 'tests/format/checks.ot')
 case('format corpus', 'tests/format/corpus.ot',
      arguments=['lib', 'examples', 'benchmarks'], timeout=120)
+case('date', 'tests/date/checks.ot')
+case('command', 'tests/command/checks.ot')
+
+
+@test('path')
+def path(t):
+    """Paths as text in both styles, and files in a directory of the test's own."""
+    t.expect(t.otium('tests/path/checks.ot', '--', str(t.scratch)), contains=['checks passed'])

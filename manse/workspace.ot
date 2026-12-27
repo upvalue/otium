@@ -1005,12 +1005,6 @@ the other popup's key switches to that one. The palette sits near the top."
         (str (substring script 0 (- (string-length script) (string-length "manse/app.ot"))) relative)
         fallback)))
 
-(def (config-path)
-  "ui-config.ot in OTIUM_BUILD, which ./otium sets."
-  (let ((build (process/getenv "OTIUM_BUILD")))
-    (unless build (error "OTIUM_BUILD is not set; run Manse through ./otium"))
-    (str build "/ui-config.ot")))
-
 (def (icon-path)
   (script-path "manse/assets/manse-mark.png" "assets/manse-mark.png"))
 
@@ -1033,7 +1027,6 @@ the other popup's key switches to that one. The palette sits near the top."
         (let ((window (ui/open {:title "Manse"
                                 :width (settings/options :width)
                                 :height (settings/options :height)
-                                :config (config-path)
                                 :icon (icon-path)
                                 :app-name "Manse"
                                 :app-id "sh.otium.manse"

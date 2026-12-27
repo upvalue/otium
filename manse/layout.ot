@@ -5,6 +5,8 @@
 ;; terminals themselves. A session that no longer exists leaves its rows behind,
 ;; since it may belong to another server.
 
+(require otium.file :as file)
+(require otium.path :as path)
 (require otium.process :as process)
 (require otium.resource :as resource)
 (require otium.sqlite :as sql)
@@ -15,7 +17,7 @@
 
 (def (path)
   "MANSE_LAYOUT, or layout.db beside the config file."
-  (or (process/getenv "MANSE_LAYOUT") (let ((home (process/getenv "HOME"))) (and home (str home "/.manse/layout.db")))))
+  (or (process/getenv "MANSE_LAYOUT") (let ((home (file/home))) (and home (path/join home ".manse" "layout.db")))))
 
 ;; lint: allow(rest-arguments) takes any number of SQL parameters
 (def- (run! text . parameters)
@@ -24,8 +26,7 @@
 (def (open! file)
   "Open the layout in file, creating it if needed."
   (close!)
-  (let ((directory (path-parent file)))
-    (unless (or (equal? directory "") (file-exists? directory)) (make-directory directory)))
+  (file/make-directories (path/parent (path/absolute file)))
   (set! db (sql/open file))
   (try
     (let ((version (get (get (run! "PRAGMA user_version") 0) 0)))

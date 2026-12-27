@@ -913,6 +913,20 @@ BUILTIN(port_predicate) {
                  !(self->op & OPEN && port_object(p)->closed));
 }
 
+/* (terminal-port? value): whether what is written goes to a terminal, or what
+ * is read comes from one. */
+BUILTIN(port_terminal) {
+#ifndef OTIUM_FREESTANDING
+  ot_value p = rt->stack[first];
+  if (oti_kind(p, K_PORT) && !port_object(p)->closed) {
+    const oti_port_obj* port = port_object(p);
+    return ot_bool((port->kind == 2 || port->kind == 3) && port->host.read == fd_read &&
+                   isatty((int)port->handle));
+  }
+#endif
+  return OT_FALSE;
+}
+
 /* open-input-string, open-input-bytevector, open-output-string and open-output-bytevector */
 PORT_BUILTIN(port_open_memory) {
   bool input = self->op & INPUT, string = self->op & TEXT;
@@ -1321,6 +1335,7 @@ const oti_builtin_def oti_port_builtins[] = {
     {"output-port?", 1, 1, port_predicate, .op = OUTPUT},
     {"input-port-open?", 1, 1, port_predicate, .op = INPUT | OPEN},
     {"output-port-open?", 1, 1, port_predicate, .op = OUTPUT | OPEN},
+    {"terminal-port?", 1, 1, port_terminal},
     {"%standard-input", 0, 0, port_standard, .op = 0},
     {"%standard-output", 0, 0, port_standard, .op = 1},
     {"%standard-error", 0, 0, port_standard, .op = 2},

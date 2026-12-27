@@ -8,7 +8,6 @@
 ;; from the native library.
 
 (require otium.ffi :as ffi)
-(require otium.process :as process)
 
 (def- WNOHANG 1)
 
@@ -41,15 +40,10 @@
 
 (def (native-candidates)
   "MANSE_NATIVE_LIBRARY when set; otherwise the Meson build in OTIUM_BUILD, which ./otium sets."
-  (let ((override (process/getenv "MANSE_NATIVE_LIBRARY"))
-        (build (process/getenv "OTIUM_BUILD")))
-    (cond
-      (override (list override))
-      (build (list (str build "/manse/native/libmanse-native.so") (str build "/manse/native/libmanse-native.dylib")))
-      (else (error "OTIUM_BUILD is not set; run Manse through ./otium")))))
+  (ffi/built-library "manse/native/manse-native" "MANSE_NATIVE_LIBRARY"))
 
 (def (load!)
-  (unless libc (%load! '("/usr/lib/libSystem.B.dylib" "libc.so.6")))
+  (unless libc (%load! ffi/c-library))
   (unless native (%load-native! (native-candidates))))
 
 (def- (check! op result)

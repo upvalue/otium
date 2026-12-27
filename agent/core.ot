@@ -35,7 +35,7 @@
 ;; A tool is a table with :name, :description, :parameters, a JSON Schema, and
 ;; :run, called with the call and a function to pass output to as it comes. It
 ;; returns the text for the model. The call has :arguments, and :launch if the
-;; tool should start programs with that instead of command/run.
+;; tool should start programs with that instead of otium.command's run.
 ;;
 ;; agent/plugin.ot says how plugins change what an agent does.
 
@@ -45,6 +45,7 @@
 (require agent.session :as session)
 (require llm.chat :as llm)
 (require otium.thread :as thread :refer (receive self send))
+(require otium.time :as time)
 
 (defclass Agent
   provider
@@ -185,7 +186,7 @@
 ;; --- Turns ------------------------------------------------------------------
 
 (def- (seconds-since start)
-  (quotient (- (current-jiffy) start) (jiffies-per-second)))
+  (exact (floor (- (time/seconds) start))))
 
 (def (request-of agent)
   "The request that asks for the next reply, as a new table for llm/stream."
@@ -246,7 +247,7 @@
 ;; Work until the model answers without asking for a tool. Returns the :reason
 ;; for the :done event.
 (def- (work agent)
-  (let ((start (current-jiffy)))
+  (let ((start (time/seconds)))
     (let loop ((requests 1))
       (let ((reply (ask-model agent))
             (calls (llm/tool-calls reply))

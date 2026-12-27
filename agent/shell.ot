@@ -2,11 +2,8 @@
 
 (ns agent.shell)
 
-(require agent.command :as command)
-(require otium.ffi :as ffi)
-(require otium.process :as process)
-
-(ffi/defbindings libc %load! ((private %mkstemp) "mkstemp" (pointer) int #f) ((private %close) "close" (int) int #f))
+(require otium.command :as command)
+(require otium.file :as file)
 
 ;; --- Long output ------------------------------------------------------------
 
@@ -25,18 +22,6 @@
   (path :init nil)
   (port :init nil))
 
-;; Make an empty file that only this user can read, and return its path.
-(def- (temporary-file)
-  (unless libc (%load! '("/usr/lib/libSystem.B.dylib" "libc.so.6")))
-  (let ((template (str (or (process/getenv "TMPDIR") "/tmp") "/agent-output-XXXXXX"))
-        (name (ffi/alloc-utf8 template)))
-    (defer
-      (let ((fd (%mkstemp name)))
-        (when (< fd 0) (error "shell: could not make a temporary file"))
-        (%close fd)
-        (utf8->string (ffi/read-bytes name (bytevector-length (string->utf8 template)))))
-      (ffi/free! name))))
-
 (def- (last-of text n)
   (substring text (max 0 (- (string-length text) n))))
 
@@ -49,7 +34,7 @@
             (if (<= (output :size) LIMIT)
                 (set! (output :head) all)
                 (begin
-                  (set! (output :path) (temporary-file))
+                  (set! (output :path) (file/make-temporary-file {:prefix "agent-output-"}))
                   (set! (output :port) (open-output-file (output :path)))
                   (write-string all (output :port))
                   (set! (output :head) (substring all 0 HALF))
@@ -89,16 +74,14 @@
 (def- (run call emit)
   (let ((arguments (call :arguments))
         (launch (or (call :launch) command/run))
-        (output (make Output))
-        (path (shell)))
+        (output (make Output)))
     (defer
-      (let ((result (launch path
-                            [path "-c" (arguments "command")]
-                            (max 1 (get arguments "timeout" SECONDS))
-                            (fn (text)
-                              (add! output text)
-                              (emit text))
-                            (or (call :started) (fn (_) nil))))
+      (let ((result (launch [(shell) "-c" (arguments "command")]
+                            {:timeout (max 1 (get arguments "timeout" SECONDS))
+                             :on-output (fn (text)
+                                          (add! output text)
+                                          (emit text))
+                             :on-start (call :started)}))
             (text (shown output)))
         (str text
              (if (or (equal? text "") (string-ends-with? text "\n"))

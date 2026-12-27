@@ -35,8 +35,8 @@ collection, bytes :held in blocks and large objects, the :limit, the number of
 
 (ffi/defbindings libc
                  %load-libc!
-                 ((private %getpid) "getpid" () int #f)
-                 ((private %rusage) "proc_pid_rusage" (int int pointer) int #f))
+                 ((private %rusage) "proc_pid_rusage" (int int pointer) int #f)
+                 ((private %pidinfo) "proc_pidinfo" (int int u64 pointer int) int #f))
 
 (defonce libc-tried? #f)
 
@@ -44,7 +44,7 @@ collection, bytes :held in blocks and large objects, the :limit, the number of
   (unless libc-tried?
     (set! libc-tried? #t)
     (try
-      (%load-libc! "/usr/lib/libSystem.B.dylib")
+      (%load-libc! ffi/c-library)
       (catch (ffi/error? _) nil)))
   libc)
 
@@ -57,8 +57,19 @@ collection, bytes :held in blocks and large objects, the :limit, the number of
   (when (libc!)
     (let ((info (ffi/alloc 'u64 37)))
       (defer
-        (when (= 0 (%rusage (%getpid) RUSAGE_INFO_V4 info))
+        (when (= 0 (%rusage (process/id) RUSAGE_INFO_V4 info))
           {:current (ffi/ref info 'u64 9) :peak (ffi/ref info 'u64 30)})
+        (ffi/free! info)))))
+
+;; struct proc_taskinfo is 96 bytes, pti_threadnum an i32 at byte 84.
+(def- PROC_PIDTASKINFO 4)
+
+(def (native-threads)
+  "How many native threads the process has, or nil outside macOS."
+  (when (libc!)
+    (let ((info (ffi/alloc 'u8 96)))
+      (defer
+        (when (= 96 (%pidinfo (process/id) PROC_PIDTASKINFO 0 info 96)) (ffi/ref info 'u32 21))
         (ffi/free! info)))))
 
 ;; Known buffers
@@ -141,7 +152,12 @@ collection, bytes :held in blocks and large objects, the :limit, the number of
       (when h
         (buffer-push! out
                       (line "otium heap"
-                            (str (size (h :held)) " held, " (size (h :live)) " live (peak in use " (size (h :peak)) ")")))
+                            (str (size (h :held))
+                                 " held, "
+                                 (size (h :live))
+                                 " live (peak in use "
+                                 (size (h :peak))
+                                 ")")))
         (buffer-push! out (line "" (str (h :collections) " collections, " (h :gc-ms) " ms collecting")))))
     (buffer-push! out (line "allocated in total" (size (s :allocated))))
     (for-each (fn (name)

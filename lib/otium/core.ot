@@ -664,13 +664,13 @@ Includes runtime builtins, special forms, and the Otium prelude."
   (put! st :binds (cons (cons name source) (get st :binds))))
 
 (def- (pat-literal? p)
-  (or (nil? p) (null? p) (number? p) (string? p) (keyword? p) (boolean? p)))
+  (or (nil? p) (null? p) (number? p) (string? p) (char? p) (keyword? p) (boolean? p)))
 
 (def- (pat-literal-test e p)
   (cond
     ((nil? p) #`(nil? ,e))
     ((null? p) #`(null? ,e))
-    ((or (symbol? p) (keyword? p) (boolean? p)) #`(eq? ,e (quote ,p)))
+    ((or (symbol? p) (char? p) (keyword? p) (boolean? p)) #`(eq? ,e (quote ,p)))
     (else #`(equal? ,e (quote ,p)))))
 
 ;; (f e), with a literal one-parameter fn inlined as a let.
@@ -1464,36 +1464,24 @@ Includes runtime builtins, special forms, and the Otium prelude."
   "Test whether path resolves to a regular file. Missing paths return #f."
   (and (file-exists? path) (eq? (get (file-info path) :type) :file)))
 
-(def (path-absolute? path)
-  "Test whether a POSIX path begins with /."
-  (string-starts-with? path "/"))
+;; What finding a project needs of paths. otium.path has the rest.
+(def- (absolute-path? path)
+  (or (string-starts-with? path "/")
+      (and (eq? (otium.process/system) :windows)
+           (or (string-starts-with? path "\\") (and (> (string-length path) 1) (eq? (string-ref path 1) #\:))))))
 
-(def- (path-end path)
-  (let loop ((end (string-length path)))
-    (if (and (> end 1) (eq? (string-ref path (- end 1)) #\/))
-        (loop (- end 1))
-        end)))
-
-(def (path-parent path)
-  "The lexical parent of a POSIX path; / stays / and a bare name has parent \"\"."
-  (let loop ((i (- (path-end path) 1)))
-    (cond
-      ((< i 0) "")
-      ((eq? (string-ref path i) #\/) (substring path 0 (max 1 i)))
-      (else (loop (- i 1))))))
-
-(def (path-last path)
-  "The final component of a POSIX path, ignoring trailing slashes. / has no component."
-  (let ((end (path-end path)))
-    (let loop ((i (- end 1)))
-      (if (or (< i 0) (eq? (string-ref path i) #\/))
-          (substring path (+ i 1) end)
-          (loop (- i 1))))))
+(def- (parent-path path)
+  (let ((separator? (fn (c) (or (eq? c #\/) (and (eq? c #\\) (eq? (otium.process/system) :windows))))))
+    (let loop ((i (- (string-length path) 1)))
+      (cond
+        ((< i 0) "")
+        ((separator? (string-ref path i)) (substring path 0 (max 1 i)))
+        (else (loop (- i 1)))))))
 
 ;; The nearest project.ot in directory or one containing it, or nil.
 (def (%project-file directory)
   (let ((candidate (string-append directory "/project.ot"))
-        (parent (path-parent directory)))
+        (parent (parent-path directory)))
     (cond
       ((file-exists? candidate) candidate)
       ((or (equal? parent directory) (equal? parent "")) nil)
@@ -1503,11 +1491,14 @@ Includes runtime builtins, special forms, and the Otium prelude."
 ;; project is the file, nil for the nearest one, or #f for none.
 (def (%add-project-paths! project)
   (for-each (fn (path) (unless (equal? path "") (%add-load-path! path)))
-            (string-split (or (otium.process/getenv "OTIUM_PATH") "") ":"))
+            (string-split (or (otium.process/getenv "OTIUM_PATH") "")
+                          (if (eq? (otium.process/system) :windows)
+                              ";"
+                              ":")))
   (let ((file (cond
                 ((nil? project) (%project-file (current-directory)))
                 ((not project) nil)
-                ((path-absolute? project) project)
+                ((absolute-path? project) project)
                 (else (string-append (current-directory) "/" project)))))
     (when file
       (unless (file-exists? file) (error (string-append file ": no such project file")))
@@ -1519,9 +1510,9 @@ Includes runtime builtins, special forms, and the Otium prelude."
                     (unless (and (list? form) (for-all string? (cdr form)))
                       (error (string-append file ": paths must be a list of strings")))
                     (for-each (fn (path)
-                                (%add-load-path! (if (path-absolute? path)
+                                (%add-load-path! (if (absolute-path? path)
                                                      path
-                                                     (string-append (path-parent file) "/" path))))
+                                                     (string-append (parent-path file) "/" path))))
                               (cdr form)))
                   (loop))))))))
 

@@ -67,8 +67,6 @@ static const char* path_argument(ot_state* rt, const oti_builtin_def* self, ot_v
   return NULL;
 }
 
-BUILTIN(dev_pid) { return ot_int(getpid()); }
-
 BUILTIN(dev_uid) { return ot_int((intptr_t)geteuid()); }
 
 /* Make a directory only this user can use, or check that it is one. */
@@ -79,15 +77,6 @@ BUILTIN(dev_private_directory) {
   struct stat st;
   return ot_bool(lstat(path, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid() &&
                  !(st.st_mode & 077));
-}
-
-/* The path itself when it can't be resolved. */
-BUILTIN(dev_realpath) {
-  const char* path = path_argument(rt, self, rt->stack[first]);
-  if (!path) return 0;
-  char resolved[PATH_MAX];
-  if (!realpath(path, resolved)) return rt->stack[first];
-  return oti_text(rt, K_STRING, resolved, strlen(resolved));
 }
 
 static bool nonblocking(int fd) {
@@ -207,10 +196,8 @@ BUILTIN(dev_transfer) {
 const oti_builtin_def oti_dev_builtins[] = {
     {"otium.dev/%scan-source", 1, 1, dev_scan_source},
     {"otium.dev/%set-param-default!", 2, 2, dev_set_param_default},
-    SYSTEM("%pid", 0, 0, dev_pid),
     SYSTEM("%uid", 0, 0, dev_uid),
     SYSTEM("%private-directory!", 1, 1, dev_private_directory),
-    SYSTEM("%realpath", 1, 1, dev_realpath),
     SYSTEM("%listen", 1, 1, dev_listen),
     SYSTEM("%close-socket", 1, 1, dev_close_socket),
     SYSTEM("%accept", 1, 1, dev_accept),

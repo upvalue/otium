@@ -1,3 +1,6 @@
+"Calls to C libraries: opening them, binding functions, reading and writing
+native memory, and callbacks."
+
 (def null (%null))
 
 ;; Raise an ffi-error condition, naming the argument at fault and the type it
@@ -305,6 +308,26 @@
   (unless (= (length d) 5)
     (%fail "bind" "signature" "expected name, symbol, arguments, result, and collection safety boolean"))
   #`(bind ,library ,(cadr d) ',(caddr d) ',(cadddr d) ,(list-ref d 4)))
+
+(def c-library
+  "Where the C library is, for open-library."
+  '("/usr/lib/libSystem.B.dylib" "libc.so.6"))
+
+(def (build-path name)
+  "Where a file is in the directory that Otium was built in, which ./otium says in OTIUM_BUILD."
+  (let ((build (otium.process/getenv "OTIUM_BUILD")))
+    (unless build (error (str "OTIUM_BUILD is not set, which says where " name " is; run through ./otium")))
+    (str build "/" name)))
+
+(def (built-library name &optional (override nil))
+  "Where a native library that is built along with Otium is, for open-library. name is its path in the build directory without lib and the ending: \"otium-net\" or \"tui/native/tui-native\". override names an environment variable that can say where it is instead."
+  (let ((chosen (and override (otium.process/getenv override)))
+        (parts (string-split name "/"))
+        (file (last parts)))
+    (if chosen
+        (list chosen)
+        (map (fn (file) (build-path (string-join "/" (concat (take (- (length parts) 1) parts) [file]))))
+             (list (str "lib" file ".so") (str "lib" file ".dylib") (str file ".dll"))))))
 
 (defmacro defbindings (library loader . declarations)
   "Declare (name symbol arguments result collect-safe?) bindings; use (private name) for private vars. loader opens a path or candidate list."

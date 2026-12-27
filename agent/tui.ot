@@ -13,6 +13,7 @@
 (require otium.cli :as cli)
 (require otium.process :as process)
 (require otium.thread :as thread)
+(require otium.time :as time)
 (require otium.ui :as ui)
 (require tui.core :as tui)
 
@@ -27,9 +28,6 @@
 ;; :status   the last :status event
 ;; :all?     whether to show all of the commands' output
 (defonce model {:items [] :draft "" :sent [] :back 0 :busy? #f :stopped? #f :all? #f})
-
-(def- (now)
-  (/ (current-jiffy) (jiffies-per-second) 1.0))
 
 (def- (add-item! kind text)
   (let ((item {:id (length (model :items)) :kind kind :text text}))
@@ -70,7 +68,7 @@
      (when (equal? (model :draft) "") (put! model :draft (string-join "\n" (event :waiting)))))
     ((:said) (add-item! :user (event :text)) (push! (model :sent) (event :text)))
     ((:start)
-     (put! model :busy? #t :stopped? #f :started (now))
+     (put! model :busy? #t :stopped? #f :started (time/seconds))
      (for-each (fn (item) (put! item :waiting? nil)) (model :items))
      (tick!))
     ((:text :reasoning) (stream! (event :type) (event :text)))
@@ -79,7 +77,7 @@
                            "; trying again in "
                            (exact (ceiling (event :seconds)))
                            " s")))
-    ((:approval) (put! model :asking event :asked-at (now)))
+    ((:approval) (put! model :asking event :asked-at (time/seconds)))
     ((:tool) (put! (add-item! :tool (setup/visible (setup/describe-call event))) :call (event :id)))
     ((:output) (add-output! (tool-item (event :id)) (event :text)))
     ((:result)
@@ -124,14 +122,14 @@
     (let ((item (add-item! :user text))) (when (model :busy?) (put! item :waiting? #t)))
     (push! (model :sent) text)
     (put! model :draft "" :back 0 :busy? #t)
-    (unless (model :started) (put! model :started (now)))
+    (unless (model :started) (put! model :started (time/seconds)))
     (agent/say! (model :agent) text)))
 
 ;; Keys pressed as the question appears were meant for something else.
 (def- PAUSE 0.5)
 
 (def- (answer! answer)
-  (when (and (model :asking) (> (- (now) (model :asked-at)) PAUSE))
+  (when (and (model :asking) (> (- (time/seconds) (model :asked-at)) PAUSE))
     (agent/answer! (model :agent) ((model :asking) :id) answer)
     (put! model :asking nil)))
 
@@ -247,7 +245,7 @@
                     (cond
                       ((model :asking) "waiting for you")
                       ((and (model :busy?) (model :stopped?)) "stopping")
-                      ((model :busy?) (str "working, " (exact (floor (- (now) (model :started)))) " s"))
+                      ((model :busy?) (str "working, " (exact (floor (- (time/seconds) (model :started)))) " s"))
                       (else "ready")))
           (tui/text {:grow 1 :wrap #f :style (tui/style :dim)} (model :model))
           (when (model :status)

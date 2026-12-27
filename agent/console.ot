@@ -11,11 +11,8 @@
 (require agent.core :as agent)
 (require agent.setup :as setup)
 (require otium.cli :as cli)
-(require otium.ffi :as ffi)
 (require otium.process :as process)
 (require otium.thread :as thread :refer (receive self send))
-
-(ffi/defbindings libc %load! ((private %isatty) "isatty" (int) int #f))
 
 ;; --- Showing things ---------------------------------------------------------
 
@@ -196,10 +193,9 @@
 
 (def- (main arguments)
   (let ((message (cli/ref arguments 'message)))
-    (%load! '("/usr/lib/libSystem.B.dylib" "libc.so.6"))
     (put! state :main (self))
     (put! state :once? (and message #t))
-    (put! state :color? (and (= 1 (%isatty 2)) (not (process/getenv "NO_COLOR"))))
+    (put! state :color? (and (terminal-port? (current-error-port)) (not (process/getenv "NO_COLOR"))))
     (put! state :agent (setup/start arguments))
     (thread/monitor ((state :agent) :thread))
     (process/on-interrupt! 'agent.console/interrupted)

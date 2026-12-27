@@ -187,7 +187,43 @@ BUILTIN(filesystem_rename_file) {
 BUILTIN(filesystem_make_directory) {
   if (!filesystem_paths(rt, self, first, count)) return 0;
   ot_value path = rt->stack[first];
-  return filesystem_done(rt, "make-directory", path, mkdir((char*)oti_bytes_data(path), 0777));
+  mode_t mode = self->op ? 0700 : 0777;
+  return filesystem_done(rt, "make-directory", path, mkdir((char*)oti_bytes_data(path), mode));
+}
+
+/* (%real-path path): absolute, with every symbolic link followed. */
+BUILTIN(filesystem_real_path) {
+  if (!filesystem_paths(rt, self, first, count)) return 0;
+  char* resolved = realpath((char*)oti_bytes_data(rt->stack[first]), NULL);
+  if (!resolved) return oti_file_error(rt, "real-path", rt->stack[first], errno);
+  ot_value result = oti_text(rt, K_STRING, resolved, strlen(resolved));
+  free(resolved);
+  return result;
+}
+
+/* Whether this user may run path, or for a directory, look inside. */
+BUILTIN(filesystem_executable) {
+  if (!filesystem_paths(rt, self, first, count)) return 0;
+  return ot_bool(!access((char*)oti_bytes_data(rt->stack[first]), X_OK));
+}
+
+/* (%make-temporary-file prefix): make an empty file that only this user can
+ * open, and return its path, which is prefix and six more characters. */
+BUILTIN(filesystem_temporary_file) {
+  if (!filesystem_paths(rt, self, first, count)) return 0;
+  static const char marks[] = "XXXXXX";
+  size_t length = oti_bytes_length(rt->stack[first]);
+  char* path = malloc(length + sizeof(marks));
+  if (!path) return oti_fail(rt, "out of host memory");
+  memcpy(path, oti_bytes_data(rt->stack[first]), length);
+  memcpy(path + length, marks, sizeof(marks));
+  int fd = mkstemp(path);
+  int error = errno;
+  if (fd >= 0) close(fd);
+  ot_value result = fd < 0 ? oti_file_error(rt, "make-temporary-file", rt->stack[first], error)
+                           : oti_text(rt, K_STRING, path, strlen(path));
+  free(path);
+  return result;
 }
 
 #else
@@ -205,6 +241,9 @@ BUILTIN(unsupported) {
 #define filesystem_list_directory unsupported
 #define filesystem_make_directory unsupported
 #define filesystem_current_directory unsupported
+#define filesystem_real_path unsupported
+#define filesystem_executable unsupported
+#define filesystem_temporary_file unsupported
 #endif
 
 const oti_builtin_def oti_filesystem_builtins[] = {
@@ -216,5 +255,10 @@ const oti_builtin_def oti_filesystem_builtins[] = {
     {"make-directory", 1, 1, filesystem_make_directory},
     {"file-symbolic-link?", 1, 1, filesystem_file_test, .op = S_IFLNK},
     {"current-directory", 0, 0, filesystem_current_directory},
+    /* lib/otium/file.ot has the rest of otium.file. */
+    {"otium.file/%make-private-directory", 1, 1, filesystem_make_directory, .op = 1},
+    {"otium.file/%real-path", 1, 1, filesystem_real_path},
+    {"otium.file/%executable?", 1, 1, filesystem_executable},
+    {"otium.file/%make-temporary-file", 1, 1, filesystem_temporary_file},
     {0},
 };

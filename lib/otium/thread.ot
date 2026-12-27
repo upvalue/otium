@@ -27,6 +27,9 @@
 ;; web, have threads too, but no descriptors to wait for.
 
 (ns otium.thread)
+"Green threads: many threads of Otium code on one native thread, with messages,
+actors, locks, groups, timeouts and timers. Waiting parks only the thread that
+waits; foreign calls stop them all."
 
 ;; --- Threads ----------------------------------------------------------------
 

@@ -3,7 +3,6 @@
 (ns tui.terminal)
 
 (require otium.ffi :as ffi)
-(require otium.process :as process)
 
 (ffi/defbindings native
                  %load!
@@ -18,10 +17,7 @@
                  ((private %write) "tui_write" (pointer pointer size-t) long #f))
 
 (def- (load!)
-  (unless native
-    (let ((build (process/getenv "OTIUM_BUILD")))
-      (unless build (error "tui: OTIUM_BUILD is not set; run through ./otium"))
-      (%load! (list (str build "/tui/native/libtui-native.so") (str build "/tui/native/libtui-native.dylib"))))))
+  (unless native (%load! (ffi/built-library "tui/native/tui-native"))))
 
 (defclass Terminal
   handle

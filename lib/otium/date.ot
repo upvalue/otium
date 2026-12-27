@@ -1,0 +1,998 @@
+(ns otium.date)
+"Dates, times and time zones.
+
+There is a type for each thing that is meant by a time:
+
+- a `Date` is a day in the calendar, such as a birthday
+- a `Time` is a time of day, such as when a shop opens
+- a `DateTime` is both, without saying where
+- a `Zoned` is a time in a place: a `DateTime` with a time zone
+- an `Instant` is a moment, the same everywhere, such as when a file changed
+
+They never change; functions return new ones. Fields are read by name, as in
+`(date :year)`, and `text` gives the ISO 8601 form that `parse` reads. Records
+are `equal?` only to themselves, so compare with `same?`, `before?` and
+`after?`.
+
+    (date/add (date/today) {:months 1})
+    (date/until (date/today) (date/of 2027 1 1))
+    (date/format (date/now \"Asia/Tokyo\") \"%A %H:%M\")
+
+A span of time is a table such as `{:hours 1 :minutes 30}`. Years, months,
+weeks and days follow the calendar, so a day later is the same time on the
+clock even when the clocks change in between. Hours and less are exact.
+
+What can't be read or doesn't exist raises a condition for which `error?` is
+true."
+
+(require otium.date.zone :as zone :refer (day-date day-number fail floor-quotient leap-year?))
+
+(defrecord Date
+  (year month day)
+  :immutable #t)
+
+(defrecord Time
+  (hour minute second nanosecond)
+  :immutable #t)
+
+(defrecord DateTime
+  (year month day hour minute second nanosecond)
+  :immutable #t)
+
+;; offset is in seconds east of UTC, and zone the name of the time zone.
+(defrecord Zoned
+  (year month day hour minute second nanosecond offset zone)
+  :immutable #t)
+
+;; seconds since 1970 in UTC, and the nanoseconds after them.
+(defrecord Instant
+  (seconds nanosecond)
+  :immutable #t)
+
+;; lint: allow(shadowed-core-name) called as date/error?; in this file it means date errors
+(def error?
+  "Whether a condition came from this library."
+  (type-pred 'date-error))
+
+(def- BILLION 1000000000)
+
+;; --- From fields to numbers and back ----------------------------------------
+
+(def- (has-date? x)
+  (or (date? x) (date-time? x) (zoned? x)))
+
+(def- (has-time? x)
+  (or (time? x) (date-time? x) (zoned? x)))
+
+(def- (days-of x)
+  (day-number (x :year) (x :month) (x :day)))
+
+(def- (clock-seconds x)
+  (+ (* 3600 (x :hour)) (* 60 (x :minute)) (x :second)))
+
+;; What a clock shows in seconds since 1970, as if it stood in UTC.
+(def- (local-seconds x)
+  (+ (if (has-date? x)
+         (* 86400 (days-of x))
+         0)
+     (if (has-time? x)
+         (clock-seconds x)
+         0)))
+
+(def- (nanosecond-of x)
+  (if (date? x)
+      0
+      (x :nanosecond)))
+
+(def- (time-at seconds nanosecond)
+  (make-time :hour (quotient seconds 3600)
+             :minute (modulo (quotient seconds 60) 60)
+             :second (modulo seconds 60)
+             :nanosecond nanosecond))
+
+(def- (date-on number)
+  (let ((d (day-date number))) (make-date :year (d 0) :month (d 1) :day (d 2))))
+
+(def (at date time)
+  "The DateTime with this date and this time of day."
+  (make-date-time :year (date :year)
+                  :month (date :month)
+                  :day (date :day)
+                  :hour (time :hour)
+                  :minute (time :minute)
+                  :second (time :second)
+                  :nanosecond (time :nanosecond)))
+
+(def- (date-time-at seconds nanosecond)
+  (at (date-on (floor-quotient seconds 86400)) (time-at (modulo seconds 86400) nanosecond)))
+
+(def- (zoned-at seconds nanosecond offset zone)
+  (let ((d (date-time-at (+ seconds offset) nanosecond)))
+    (make-zoned :year (d :year)
+                :month (d :month)
+                :day (d :day)
+                :hour (d :hour)
+                :minute (d :minute)
+                :second (d :second)
+                :nanosecond nanosecond
+                :offset offset
+                :zone zone)))
+
+(def- (exact-seconds x)
+  "The seconds since 1970 of an Instant or a Zoned."
+  (cond
+    ((instant? x) (x :seconds))
+    ((zoned? x) (- (local-seconds x) (x :offset)))
+    (else (fail "this has no time zone to say which moment it is; give it one with in-zone" (text x)))))
+
+(def- (moment seconds nanosecond zone)
+  (zoned-at seconds nanosecond ((zone/offset-at (zone/zone-of zone) seconds) 0) zone))
+
+(def- (settle seconds nanosecond zone choice)
+  "The Zoned for what the clocks in a zone show."
+  (moment (- seconds (zone/offset-for (zone/zone-of zone) seconds choice)) nanosecond zone))
+
+;; --- Making -----------------------------------------------------------------
+
+(def- (check-field value low high name)
+  (unless (and (int? value) (<= low value high)) (fail (str name " has to be from " low " to " high) value)))
+
+(def (days-in-month year month)
+  "How many days a month has."
+  (check-field month 1 12 "month")
+  (zone/days-in-month year month))
+
+(def (clock hour &optional (minute 0) (second 0) (nanosecond 0))
+  "A time of day: (clock 9 30)."
+  (check-field hour 0 23 "hour")
+  (check-field minute 0 59 "minute")
+  (check-field second 0 59 "second")
+  (check-field nanosecond 0 (- BILLION 1) "nanosecond")
+  (make-time :hour hour :minute minute :second second :nanosecond nanosecond))
+
+(def (of year month day &optional (hour nil) (minute 0) (second 0) (nanosecond 0))
+  "A Date, or a DateTime when there is an hour: (of 2026 12 31) or (of 2026 12 31 23 59)."
+  (check-field year -999999 999999 "year")
+  (check-field day 1 (days-in-month year month) "day")
+  (let ((date (make-date :year year :month month :day day)))
+    (if hour
+        (at date (clock hour minute second nanosecond))
+        date)))
+
+(def (from-seconds seconds)
+  "The Instant that many seconds after 1970 began in UTC, as current-second and file-info count them. Keeps millionths of a second, the most that a float has room for."
+  (let ((whole (exact (floor seconds)))
+        (millionths (exact (round (* 1000000 (- seconds whole))))))
+    (if (= millionths 1000000)
+        (make-instant :seconds (+ whole 1) :nanosecond 0)
+        (make-instant :seconds whole :nanosecond (* 1000 millionths)))))
+
+(def (to-seconds x)
+  "The seconds since 1970 of an Instant or a Zoned: an integer when there is no fraction."
+  (let ((seconds (exact-seconds x)))
+    (if (= 0 (x :nanosecond))
+        seconds
+        (+ seconds (/ (x :nanosecond) 1.0 BILLION)))))
+
+(def (local-zone)
+  "The name of the time zone this system is set to."
+  (zone/local-name))
+
+(def (now &optional (zone (local-zone)))
+  "The time now, in the local time zone or another: (now \"Europe/Oslo\")."
+  (in-zone (from-seconds (current-second)) zone))
+
+(def (today &optional (zone (local-zone)))
+  "The Date it is now, in the local time zone or another."
+  (to-date (now zone)))
+
+;; --- From one type to another -----------------------------------------------
+
+(def (in-zone x zone &optional (choice :compatible))
+  "A Zoned in the time zone with a name such as \"America/New_York\", \"UTC\" or \"+05:30\". An Instant or a Zoned stays the same moment. A DateTime is what the clocks there show, and a Date is when it begins there.
+When clocks change they show some times twice and skip others. choice says what those mean: :earlier or :later for one of the two times it could be, :reject to raise an error, or :compatible, which is the first of two, and as far past a gap as the time was into it."
+  (if (or (instant? x) (zoned? x))
+      (moment (exact-seconds x) (x :nanosecond) zone)
+      (begin
+        (unless (has-date? x) (fail "a time zone needs a date" (text x)))
+        (settle (local-seconds x) (nanosecond-of x) zone choice))))
+
+(def (to-instant x)
+  "The moment of a Zoned."
+  (make-instant :seconds (exact-seconds x) :nanosecond (x :nanosecond)))
+
+(def (to-date x)
+  "The date in a DateTime or a Zoned."
+  (make-date :year (x :year) :month (x :month) :day (x :day)))
+
+(def (to-time x)
+  "The time of day in a DateTime or a Zoned."
+  (make-time :hour (x :hour) :minute (x :minute) :second (x :second) :nanosecond (x :nanosecond)))
+
+(def (to-date-time x)
+  "What the clocks show at a Zoned, or a Date at midnight."
+  (at (to-date x)
+      (if (has-time? x)
+          (to-time x)
+          (clock 0))))
+
+;; The same type as x, for what its clock shows.
+(def- (like x seconds nanosecond)
+  (cond
+    ((date? x) (date-on (floor-quotient seconds 86400)))
+    ((time? x) (time-at (modulo seconds 86400) nanosecond))
+    ((date-time? x) (date-time-at seconds nanosecond))
+    (else (settle seconds nanosecond (x :zone) :compatible))))
+
+(def (change x fields)
+  "The same with some fields changed: (change x {:day 1 :hour 0})."
+  (when (instant? x) (fail "an Instant has no such fields; put it in a time zone first" (text x)))
+  (for ((name _ :in fields))
+    (unless (contains? (cond
+                         ((date? x) [:year :month :day])
+                         ((time? x) [:hour :minute :second :nanosecond])
+                         (else [:year :month :day :hour :minute :second :nanosecond]))
+                       name)
+      (fail "there is no such field to change" name)))
+  (let ((field (fn (name) (get fields name (x name))))
+        (date (and (has-date? x) (of (field :year) (field :month) (field :day))))
+        (time (and (has-time? x) (clock (field :hour) (field :minute) (field :second) (field :nanosecond)))))
+    (cond
+      ((not time) date)
+      ((not date) time)
+      (else (like x (local-seconds (at date time)) (time :nanosecond))))))
+
+;; --- The calendar -----------------------------------------------------------
+
+(def- WEEKDAYS [:monday :tuesday :wednesday :thursday :friday :saturday :sunday])
+
+;; From 0 for Monday. 1970 began on a Thursday.
+(def- (weekday-index x)
+  (modulo (+ (days-of x) 3) 7))
+
+(def (weekday x)
+  "The day of the week, from :monday to :sunday."
+  (WEEKDAYS (weekday-index x)))
+
+(def (day-of-year x)
+  "The number of a day in its year, from 1."
+  (+ 1 (- (days-of x) (day-number (x :year) 1 1))))
+
+(def (iso-week x)
+  "The week as [year number]. Weeks begin on Monday, and the first one of a year has its first Thursday, so the days around New Year can be in a week of another year."
+  (let ((thursday (date-on (+ (days-of x) (- 3 (weekday-index x))))))
+    [(thursday :year) (+ 1 (quotient (- (day-of-year thursday) 1) 7))]))
+
+(def- (day-index day)
+  (or (find-index (fn (name) (eq? name day)) WEEKDAYS) (fail "expected a day such as :monday" day)))
+
+(def (next x day)
+  "The next :monday or other day of the week after x, at the same time of day."
+  (add x {:days (+ 1 (modulo (- (day-index day) (weekday-index x) 1) 7))}))
+
+(def (previous x day)
+  "The last :monday or other day of the week before x, at the same time of day."
+  (add x {:days (- (+ 1 (modulo (- (weekday-index x) (day-index day) 1) 7)))}))
+
+(def (start-of x unit)
+  "When the :year, :month, :week, :day, :hour, :minute or :second that x is in began. Weeks begin on Monday."
+  (let ((midnight (fn (date) (like x (* 86400 (days-of date)) 0)))
+        (cut (fn (size)
+               (let ((over (modulo (local-seconds x) size)))
+                 (if (zoned? x)
+                     ;; Not by the clock, which may show this hour twice.
+                     (moment (- (exact-seconds x) over) 0 (x :zone))
+                     (like x (- (local-seconds x) over) 0))))))
+    (when (instant? x) (fail "when it began depends on the time zone; put it in one first" (text x)))
+    (when (and (time? x) (contains? [:year :month :week :day] unit)) (fail "a time of day has no such unit" unit))
+    (when (and (date? x) (contains? [:hour :minute :second] unit)) (fail "a date has no such unit" unit))
+    (case unit
+      ((:year) (midnight (of (x :year) 1 1)))
+      ((:month) (midnight (of (x :year) (x :month) 1)))
+      ((:week) (midnight (date-on (- (days-of x) (weekday-index x)))))
+      ((:day) (midnight x))
+      ((:hour) (cut 3600))
+      ((:minute) (cut 60))
+      ((:second) (cut 1))
+      (else (fail "expected a unit such as :month" unit)))))
+
+;; --- Comparing --------------------------------------------------------------
+
+(def- (kind x)
+  (cond
+    ((date? x) :date)
+    ((time? x) :time)
+    ((date-time? x) :date-time)
+    ((or (zoned? x) (instant? x)) :moment)
+    (else (fail "expected a date or a time" x))))
+
+(def- (seconds-of x)
+  (if (eq? (kind x) :moment)
+      (exact-seconds x)
+      (local-seconds x)))
+
+(def (compare a b)
+  "Which comes first: -1 for a, 1 for b, or 0 when they are the same. Both have to be of one type, but an Instant and a Zoned go together."
+  (unless (eq? (kind a) (kind b)) (fail "these can't be compared" (str (text a) " and " (text b))))
+  (let ((seconds (- (seconds-of a) (seconds-of b)))
+        (difference (if (= seconds 0)
+                        (- (nanosecond-of a) (nanosecond-of b))
+                        seconds)))
+    (cond
+      ((< difference 0) -1)
+      ((> difference 0) 1)
+      (else 0))))
+
+(def (same? a b)
+  "Whether both are the same time. Two Zoned can be, in different zones."
+  (= 0 (compare a b)))
+
+(def (before? a b)
+  (< (compare a b) 0))
+
+(def (after? a b)
+  (> (compare a b) 0))
+
+;; --- Arithmetic -------------------------------------------------------------
+
+(def- CALENDAR [:years :months :weeks :days])
+
+;; How many of these are in a second, or seconds in one of these.
+(def- EXACT {:hours 3600 :minutes 60 :seconds 1})
+
+(def- FRACTIONS {:milliseconds 1000 :microseconds 1000000 :nanoseconds BILLION})
+
+(def- (check-span span)
+  (unless (table? span) (fail "expected a span such as {:hours 1}" span))
+  (for ((unit n :in span))
+    (unless (or (contains? CALENDAR unit) (get EXACT unit) (get FRACTIONS unit)) (fail "a span has no such unit" unit))
+    (unless (int? n) (fail (str unit " has to be an integer") n))))
+
+;; The hours and less of a span, as [seconds nanoseconds].
+(def- (exact-part span)
+  (let ((nanoseconds 0)
+        (seconds 0))
+    (for ((unit n :in span))
+      (cond
+        ((get EXACT unit) (set! seconds (+ seconds (* n (EXACT unit)))))
+        ((get FRACTIONS unit)
+         (let ((per (FRACTIONS unit)))
+           (set! seconds (+ seconds (floor-quotient n per)))
+           (set! nanoseconds (+ nanoseconds (* (modulo n per) (quotient BILLION per))))))
+        (else nil)))
+    [(+ seconds (floor-quotient nanoseconds BILLION)) (modulo nanoseconds BILLION)]))
+
+(def- (has-any? span units)
+  (exists (fn (unit) (not (= 0 (get span unit 0)))) units))
+
+;; The day-number that many years, months, weeks and days on. A month that is
+;; too short for the day gives its last one.
+(def- (move-days x span)
+  (let ((months (+ (* 12 (+ (x :year) (get span :years 0))) (- (x :month) 1) (get span :months 0)))
+        (year (floor-quotient months 12))
+        (month (+ 1 (modulo months 12))))
+    (+ (day-number year month (min (x :day) (zone/days-in-month year month)))
+       (* 7 (get span :weeks 0))
+       (get span :days 0))))
+
+(def (add x span)
+  "The time a span after x: (add x {:months 1 :days 3}). Years and months are added first, and a month without that day gives its last one, so a month after January 31 is February 28 or 29. A Time goes round at midnight."
+  (check-span span)
+  (let ((calendar? (has-any? span CALENDAR))
+        (more (exact-part span))
+        (exact? (not (and (= 0 (more 0)) (= 0 (more 1))))))
+    (when (and calendar? (time? x)) (fail "a time of day has no days to add to" (text x)))
+    (when (and calendar? (instant? x))
+      (fail "how long a day or more is depends on the time zone; put the Instant in one first" (text x)))
+    (when (and exact? (date? x)) (fail "a Date has no hours to add to; give it a time with at" (text x)))
+    (let ((moved (if calendar?
+                     (like x
+                           (+ (* 86400 (move-days x span))
+                              (if (has-time? x)
+                                  (clock-seconds x)
+                                  0))
+                           (nanosecond-of x))
+                     x)))
+      (if (not exact?)
+          moved
+          (let ((sum (+ (nanosecond-of moved) (more 1)))
+                (seconds (+ (seconds-of moved) (more 0) (quotient sum BILLION)))
+                (nanosecond (modulo sum BILLION)))
+            (cond
+              ((zoned? x) (moment seconds nanosecond (x :zone)))
+              ((instant? x) (make-instant :seconds seconds :nanosecond nanosecond))
+              (else (like x seconds nanosecond))))))))
+
+(def (negate span)
+  "The span as long the other way."
+  (for ((unit n :in span) (out := {} (put out unit (- n)))) => out))
+
+(def (subtract x span)
+  "The time a span before x."
+  (add x (negate span)))
+
+(def- UNITS [:years :months :weeks :days :hours :minutes :seconds])
+
+;; The units to count with when the largest is unit. Weeks don't fit in months.
+(def- (units-from unit)
+  (let ((at (or (find-index (fn (u) (eq? u unit)) UNITS) (fail "expected a unit such as :days" unit))))
+    (filter (fn (u) (or (not (eq? u :weeks)) (eq? unit :weeks))) (drop at UNITS))))
+
+(def (until a
+            b
+            &optional
+            (largest (if (or (time? a) (instant? a))
+                         :hours
+                         :days)))
+  "The span from a to b, counted in units from largest down, which is :days, or :hours when there are no dates to go by. Everything in it is negative when b comes first. It always has the largest unit, and others when they aren't 0, so ((until a b :days) :days) is the whole days between them. Adding it to a gives b."
+  (let ((b (if (and (zoned? a) (zoned? b))
+               (in-zone b (a :zone))
+               b))
+        (sign (- (compare a b)))
+        (units (units-from largest))
+        (span {largest 0})
+        (past? (fn (span) (= sign (compare (add a span) b))))
+        (days (if (has-date? a)
+                  (abs (- (days-of b) (days-of a)))
+                  0))
+        (months (if (has-date? a)
+                    (abs (- (+ (* 12 (b :year)) (b :month)) (+ (* 12 (a :year)) (a :month))))
+                    0)))
+    (when (and (contains? CALENDAR largest) (not (has-date? a)))
+      (fail "there are no dates here to count this unit by" largest))
+    (unless (= sign 0)
+      ;; The most of each that doesn't go past b, always from a, since going
+      ;; through a short month on the way can lose days.
+      (for-each (fn (unit)
+                  (let ((guess (case unit
+                                 ((:years) (- (quotient months 12) 1))
+                                 ((:months) (- months (* 12 (abs (get span :years 0))) 1))
+                                 ((:weeks) (- (quotient days 7) 1))
+                                 (else (- (abs (- (days-of b) (days-of (add a span)))) 1)))))
+                    (let loop ((n (max 0 guess)))
+                      (if (past? (put span unit (* sign (+ n 1))))
+                          (unless (= n 0) (put! span unit (* sign n)))
+                          (loop (+ n 1))))))
+                (filter (fn (unit) (contains? CALENDAR unit)) units))
+      (unless (date? a)
+        (let ((start (add a span))
+              (nanoseconds (* sign (- (nanosecond-of b) (nanosecond-of start))))
+              (seconds (- (* sign (- (seconds-of b) (seconds-of start)))
+                          (if (< nanoseconds 0)
+                              1
+                              0)))
+              (left seconds))
+          (for-each (fn (unit)
+                      (let ((n (quotient left (EXACT unit))))
+                        (unless (= n 0) (put! span unit (* sign n)))
+                        (set! left (modulo left (EXACT unit)))))
+                    (filter (fn (unit) (get EXACT unit)) units))
+          (let ((n (modulo nanoseconds BILLION))) (unless (= n 0) (put! span :nanoseconds (* sign n)))))))
+    span))
+
+(def (since a
+            b
+            &optional
+            (largest (if (or (time? a) (instant? a))
+                         :hours
+                         :days)))
+  "The span from b to a, which is how long ago b was at a."
+  (negate (until a b largest)))
+
+(def (span-seconds span)
+  "How many seconds a span is, for a timeout and the like, with days of 24 hours. Raises an error if it has months or years, which aren't all as long."
+  (check-span span)
+  (when (has-any? span [:years :months]) (fail "years and months aren't all as long" (text span)))
+  (let ((more (exact-part span))
+        (seconds (+ (more 0) (* 86400 (+ (* 7 (get span :weeks 0)) (get span :days 0))))))
+    (if (= 0 (more 1))
+        seconds
+        (+ seconds (/ (more 1) 1.0 BILLION)))))
+
+;; --- Writing ----------------------------------------------------------------
+
+(def- (padded n width &optional (with "0"))
+  (let ((digits (number->string n))) (str (string-repeat with (max 0 (- width (string-length digits)))) digits)))
+
+;; .5, .123456789 or nothing.
+(def- (fraction nanosecond)
+  (if (= nanosecond 0)
+      ""
+      (let loop ((digits (padded nanosecond 9)))
+        (if (string-ends-with? digits "0")
+            (loop (substring digits 0 (- (string-length digits) 1)))
+            (str "." digits)))))
+
+(def- (date-text x)
+  (let ((year (x :year)))
+    (str (cond
+           ((<= 0 year 9999) (padded year 4))
+           ((< year 0) (str "-" (padded (- year) 6)))
+           (else (str "+" (padded year 6))))
+         "-"
+         (padded (x :month) 2)
+         "-"
+         (padded (x :day) 2))))
+
+(def- (time-text x)
+  (str (padded (x :hour) 2) ":" (padded (x :minute) 2) ":" (padded (x :second) 2) (fraction (x :nanosecond))))
+
+(def- (date-time-text x)
+  (str (date-text x) "T" (time-text x)))
+
+(def- LETTERS [[:years "Y"] [:months "M"] [:weeks "W"] [:days "D"] [:hours "H"] [:minutes "M"]])
+
+(def- (span-text span)
+  (check-span span)
+  (let ((negative? (exists (fn (n) (< n 0)) (values span)))
+        (span (if negative?
+                  (negate span)
+                  span))
+        (letters (fn (units)
+                   (apply str
+                          (map (fn (unit)
+                                 (if (= 0 (get span (unit 0) 0))
+                                     ""
+                                     (str (span (unit 0)) (unit 1))))
+                               units))))
+        (more (exact-part {:seconds (get span :seconds 0)
+                           :milliseconds (get span :milliseconds 0)
+                           :microseconds (get span :microseconds 0)
+                           :nanoseconds (get span :nanoseconds 0)}))
+        (days (letters (take 4 LETTERS)))
+        (time (str (letters (drop 4 LETTERS))
+                   (if (and (= 0 (more 0)) (= 0 (more 1)))
+                       ""
+                       (str (more 0) (fraction (more 1)) "S")))))
+    (when (exists (fn (n) (< n 0)) (values span)) (fail "ISO 8601 has no spans that go both ways" span))
+    (str (if negative?
+             "-"
+             "")
+         "P"
+         days
+         (cond
+           ((not (equal? time "")) (str "T" time))
+           ((equal? days "") "T0S")
+           (else "")))))
+
+(def- (offset? zone)
+  (not (nil? (zone/read-offset zone))))
+
+(def (text x)
+  "A date, time or span in its ISO 8601 form, which parse and parse-span read. A Zoned has the name of its zone as well, as in RFC 9557: 2026-12-31T23:59:00+01:00[Europe/Oslo]."
+  (cond
+    ((date? x) (date-text x))
+    ((time? x) (time-text x))
+    ((date-time? x) (date-time-text x))
+    ((zoned? x)
+     (str (date-time-text x)
+          (zone/offset-text (x :offset))
+          (if (offset? (x :zone))
+              ""
+              (str "[" (x :zone) "]"))))
+    ((instant? x) (str (date-time-text (date-time-at (x :seconds) (x :nanosecond))) "Z"))
+    ((table? x) (span-text x))
+    (else (str x))))
+
+(def- MONTHS
+  ["January" "February" "March" "April" "May" "June" "July" "August" "September" "October" "November" "December"])
+
+(def- DAYS ["Monday" "Tuesday" "Wednesday" "Thursday" "Friday" "Saturday" "Sunday"])
+
+;; Codes that stand for others.
+(def- LONGER {#\F "%Y-%m-%d" #\T "%H:%M:%S" #\R "%H:%M"})
+
+(def- (hour-12 x)
+  (+ 1 (modulo (- (x :hour) 1) 12)))
+
+(def- (without-colons text)
+  (string-replace text ":" ""))
+
+(def- HTTP "%a, %d %b %Y %H:%M:%S GMT")
+
+(def- (in-gmt x)
+  (in-zone (to-instant x) "UTC"))
+
+(def- (expand x code)
+  (case code
+    ((#\Y) (padded (x :year) 4))
+    ((#\y) (padded (modulo (x :year) 100) 2))
+    ((#\m) (padded (x :month) 2))
+    ((#\B) (MONTHS (- (x :month) 1)))
+    ((#\b) (substring (MONTHS (- (x :month) 1)) 0 3))
+    ((#\d) (padded (x :day) 2))
+    ((#\e) (padded (x :day) 2 " "))
+    ((#\j) (padded (day-of-year x) 3))
+    ((#\A) (DAYS (weekday-index x)))
+    ((#\a) (substring (DAYS (weekday-index x)) 0 3))
+    ((#\u) (str (+ 1 (weekday-index x))))
+    ((#\G) (padded ((iso-week x) 0) 4))
+    ((#\V) (padded ((iso-week x) 1) 2))
+    ((#\H) (padded (x :hour) 2))
+    ((#\I) (padded (hour-12 x) 2))
+    ((#\p)
+     (if (< (x :hour) 12)
+         "AM"
+         "PM"))
+    ((#\M) (padded (x :minute) 2))
+    ((#\S) (padded (x :second) 2))
+    ((#\f) (padded (x :nanosecond) 9))
+    ((#\L) (padded (quotient (x :nanosecond) 1000000) 3))
+    ((#\z) (without-colons (zone/offset-text (x :offset))))
+    ((#\Z) ((zone/offset-at (zone/zone-of (x :zone)) (exact-seconds x)) 1))
+    ((#\s) (str (exact-seconds x)))
+    ((#\F #\T #\R) (format x (LONGER code)))
+    ((#\%) "%")
+    (else (fail "there is no such code in a pattern" (str "%" code)))))
+
+;; %-d is %d without zeros or spaces in front.
+(def- (trimmed text)
+  (let loop ((i 0))
+    (if (and (< i (- (string-length text) 1)) (contains? [#\0 #\space] (string-ref text i)))
+        (loop (+ i 1))
+        (substring text i))))
+
+(def (format x pattern)
+  "A date or time as text, in the way a pattern says, where these stand for parts of it:
+  %Y %y         2026, 26
+  %m %B %b      12, December, Dec
+  %d %e %j      05, \" 5\", day of the year 339
+  %A %a %u      Saturday, Sat, 6
+  %G %V         year and number of the ISO week
+  %H %M %S      17, 04, 09
+  %I %p         05, PM
+  %L %f         milliseconds and nanoseconds, with zeros in front
+  %z %:z %Z     -0800, -08:00, PST
+  %F %T %R      %Y-%m-%d, %H:%M:%S, %H:%M
+  %s            seconds since 1970
+  %%            %
+%-d leaves out the zero in front, and works for the others too. pattern can also be :http, for the form in HTTP headers. Names are in English."
+  (if (eq? pattern :http)
+      (format (in-gmt x) HTTP)
+      (let ((x (if (instant? x)
+                   (in-zone x "UTC")
+                   x))
+            (out (buffer)))
+        (let loop ((rest (string->list pattern)))
+          (match rest
+            ((list) (buffer->string out))
+            ((list #\% #\- code & more) (buffer-push! out (trimmed (expand x code))) (loop more))
+            ((list #\% #\: #\z & more) (buffer-push! out (zone/offset-text (x :offset))) (loop more))
+            ((list #\% code & more) (buffer-push! out (expand x code)) (loop more))
+            ((list c & more) (buffer-push! out (string c)) (loop more)))))))
+
+;; --- Reading ----------------------------------------------------------------
+
+;; Text with a place in it, as [text position], and what it takes to go on.
+(def- (peek-at in)
+  (let ((i (in 1))) (and (< i (length (in 0))) ((in 0) i))))
+
+(def- (accept! in chars)
+  "Take the next character and return it if it is one of chars."
+  (let ((c (peek-at in)))
+    (and c
+         (contains? chars c)
+         (begin
+           (put! in 1 (+ (in 1) 1))
+           c))))
+
+(def- (digit? c)
+  (and c (char<=? #\0 c #\9)))
+
+(def- (digits! in least most)
+  "Take a number of least to most digits, as text, or raise an error."
+  (let ((out (buffer)))
+    (while (and (< (string-length (buffer->string out)) most) (digit? (peek-at in)))
+      (buffer-push! out (string (peek-at in)))
+      (put! in 1 (+ (in 1) 1)))
+    (let ((text (buffer->string out)))
+      (when (< (string-length text) least) (unreadable in))
+      text)))
+
+(def- (number! in least most)
+  (string->number (digits! in least most)))
+
+(def- (unreadable in)
+  (fail "this is not a date or time in the expected form" (list->string (array-to-list (in 0)))))
+
+(def- (expect! in chars)
+  (or (accept! in chars) (unreadable in)))
+
+(def- (open text)
+  [(list-to-array (string->list text)) 0])
+
+(def- (end! in)
+  (when (peek-at in) (unreadable in)))
+
+(def- (read-fraction! in)
+  (let ((digits (digits! in 1 9))) (string->number (str digits (string-repeat "0" (- 9 (string-length digits)))))))
+
+(def- (read-date! in)
+  (let ((sign (accept! in [#\+ #\-]))
+        (size (if sign
+                  6
+                  4))
+        (year (number! in size size))
+        (_ (expect! in [#\-]))
+        (month (number! in 2 2))
+        (_ (expect! in [#\-])))
+    (of (if (eq? sign #\-)
+            (- year)
+            year)
+        month
+        (number! in 2 2))))
+
+(def- (read-time! in)
+  (let ((hour (number! in 2 2))
+        (_ (expect! in [#\:]))
+        (minute (number! in 2 2))
+        (second (if (accept! in [#\:])
+                    (number! in 2 2)
+                    0))
+        (nanosecond (if (accept! in [#\. #\,])
+                        (read-fraction! in)
+                        0)))
+    ;; A leap second, which no clock here counts, is taken for the one before.
+    (clock hour
+           minute
+           (if (= second 60)
+               59
+               second)
+           nanosecond)))
+
+(def- (read-offset! in)
+  (let ((out (buffer)))
+    (while (or (digit? (peek-at in)) (contains? [#\+ #\- #\:] (peek-at in)))
+      (buffer-push! out (string (peek-at in)))
+      (put! in 1 (+ (in 1) 1)))
+    (or (zone/read-offset (buffer->string out)) (unreadable in))))
+
+(def- (read-zone! in)
+  (let ((out (buffer)))
+    (while (not (accept! in [#\]]))
+      (buffer-push! out (string (or (peek-at in) (unreadable in))))
+      (put! in 1 (+ (in 1) 1)))
+    (buffer->string out)))
+
+;; With its offset a time says which of two it is when the clocks go back.
+(def- (with-offset local offset zone)
+  (let ((seconds (- (local-seconds local) offset))
+        (out (moment seconds (local :nanosecond) zone)))
+    (unless (= (out :offset) offset) (fail (str "this offset is not the one then in " zone) (zone/offset-text offset)))
+    out))
+
+(def- (parse-iso text)
+  (let ((in (open text)))
+    (if (and (> (string-length text) 2) (eq? (string-ref text 2) #\:))
+        (let ((time (read-time! in)))
+          (end! in)
+          time)
+        (let ((date (read-date! in)))
+          (if (not (accept! in [#\T #\t #\space]))
+              (begin
+                (end! in)
+                date)
+              (let ((local (at date (read-time! in)))
+                    (utc? (accept! in [#\Z #\z]))
+                    (offset (and (not utc?) (contains? [#\+ #\-] (peek-at in)) (read-offset! in)))
+                    (zone (and (accept! in [#\[]) (read-zone! in)))
+                    (instant (and utc? (make-instant :seconds (local-seconds local) :nanosecond (local :nanosecond)))))
+                (end! in)
+                (cond
+                  ((and utc? zone) (in-zone instant zone))
+                  (utc? instant)
+                  (offset (with-offset local offset (or zone (zone/offset-text offset))))
+                  (zone (in-zone local zone))
+                  (else local))))))))
+
+;; Take one of names, or the first three letters of one, and return its number.
+(def- (name! in names short?)
+  (let ((rest (string-downcase (list->string (array-to-list (drop (in 1) (in 0))))))
+        (shown (map (fn (name)
+                      (string-downcase (if short?
+                                           (substring name 0 3)
+                                           name)))
+                    names))
+        (found (or (find-index (fn (name) (string-starts-with? rest name)) shown) (unreadable in))))
+    (put! in 1 (+ (in 1) (string-length (shown found))))
+    found))
+
+(def- (read-code! in code out)
+  (case code
+    ((#\Y) (put! out :year (number! in 4 4)))
+    ((#\m) (put! out :month (number! in 1 2)))
+    ((#\B #\b) (put! out :month (+ 1 (name! in MONTHS (eq? code #\b)))))
+    ((#\d #\e) (accept! in [#\space]) (put! out :day (number! in 1 2)))
+    ;; The date says which day it is.
+    ((#\A #\a) (name! in DAYS (eq? code #\a)))
+    ((#\H) (put! out :hour (number! in 1 2)))
+    ((#\I) (put! out :hour-12 (number! in 1 2)))
+    ((#\p) (let ((half (name! in ["AM" "PM"] #f))) (put! out :afternoon (= half 1))))
+    ((#\M) (put! out :minute (number! in 1 2)))
+    ((#\S) (put! out :second (number! in 1 2)))
+    ((#\f) (put! out :nanosecond (read-fraction! in)))
+    ((#\L) (put! out :nanosecond (* 1000000 (number! in 3 3))))
+    ((#\z)
+     (put! out
+           :offset (if (accept! in [#\Z #\z])
+                       0
+                       (read-offset! in))))
+    ((#\s) (put! out :seconds (number! in 1 12)))
+    ((#\F #\T #\R) (read-pattern! in (string->list (LONGER code)) out))
+    ((#\%) (expect! in [#\%]))
+    (else (fail "parse has no such code" (str "%" code)))))
+
+(def- (read-pattern! in pattern out)
+  (match pattern
+    ((list) out)
+    ((list #\% #\- code & more) (read-code! in code out) (read-pattern! in more out))
+    ((list #\% #\: #\z & more) (read-code! in #\z out) (read-pattern! in more out))
+    ((list #\% code & more) (read-code! in code out) (read-pattern! in more out))
+    ((list c & more) (expect! in [c]) (read-pattern! in more out))))
+
+(def- (from-parts parts text)
+  (let ((hour (cond
+                ((get parts :hour-12)
+                 (check-field (parts :hour-12) 1 12 "hour")
+                 (+ (modulo (parts :hour-12) 12)
+                    (if (get parts :afternoon)
+                        12
+                        0)))
+                (else (get parts :hour))))
+        (time (and hour (clock hour (get parts :minute 0) (get parts :second 0) (get parts :nanosecond 0))))
+        (date (and (get parts :year) (of (parts :year) (get parts :month 1) (get parts :day 1))))
+        (offset (get parts :offset)))
+    (cond
+      ((get parts :seconds) (make-instant :seconds (parts :seconds) :nanosecond (get parts :nanosecond 0)))
+      ((and date time offset) (with-offset (at date time) offset (zone/offset-text offset)))
+      ((and date time) (at date time))
+      (date date)
+      (time time)
+      (else (fail "the pattern has no year or hour for a date or time" text)))))
+
+(def (parse text &optional (pattern nil))
+  "Read a date or time. Without a pattern the text is in ISO 8601, and decides the type:
+  2026-12-31                                 a Date
+  09:30, 09:30:15.25                         a Time
+  2026-12-31T09:30                           a DateTime
+  2026-12-31T09:30Z                          an Instant
+  2026-12-31T09:30+01:00                     a Zoned with that offset for a zone
+  2026-12-31T09:30+01:00[Europe/Oslo]        a Zoned
+A pattern has the codes that format takes, except %y, %j, %u, %G, %V and %Z, or is :http for a time in an HTTP header, which gives an Instant. Raises a date-error when the text doesn't fit."
+  (cond
+    ((nil? pattern) (parse-iso text))
+    ((eq? pattern :http) (to-instant (in-zone (parse text HTTP) "UTC")))
+    (else (let ((in (open text))
+                (parts (read-pattern! in (string->list pattern) {})))
+            (end! in)
+            (from-parts parts text)))))
+
+;; --- For people -------------------------------------------------------------
+
+;; What units can be called in the text of a span.
+(def- NAMES
+  [[:years ["y" "yr" "yrs" "year" "years"]]
+   [:months ["mo" "mos" "month" "months"]]
+   [:weeks ["w" "wk" "wks" "week" "weeks"]]
+   [:days ["d" "day" "days"]]
+   [:hours ["h" "hr" "hrs" "hour" "hours"]]
+   [:minutes ["m" "min" "mins" "minute" "minutes"]]
+   [:seconds ["s" "sec" "secs" "second" "seconds"]]
+   [:milliseconds ["ms" "millisecond" "milliseconds"]]
+   [:microseconds ["us" "µs" "microsecond" "microseconds"]]
+   [:nanoseconds ["ns" "nanosecond" "nanoseconds"]]])
+
+(def- (word! in)
+  (let ((out (buffer)))
+    (while (and (peek-at in) (char-alphabetic? (peek-at in)))
+      (buffer-push! out (string (peek-at in)))
+      (put! in 1 (+ (in 1) 1)))
+    (string-downcase (buffer->string out))))
+
+(def- (add-unit! in span unit n)
+  (when (or (not unit) (get span unit)) (unreadable-span in))
+  (put! span unit n))
+
+(def- (unreadable-span in)
+  (fail "this is not a span such as 1h 30m or PT1H30M" (list->string (array-to-list (in 0)))))
+
+(def- (number-in-span! in)
+  (unless (digit? (peek-at in)) (unreadable-span in))
+  (number! in 1 15))
+
+(def- (iso-span in)
+  (let ((span {})
+        (dates [[#\Y :years] [#\M :months] [#\W :weeks] [#\D :days]])
+        (times [[#\H :hours] [#\M :minutes] [#\S :seconds]]))
+    (def (read-units units)
+      (when (digit? (peek-at in))
+        (let ((n (number-in-span! in))
+              (part (and (accept! in [#\. #\,]) (read-fraction! in)))
+              (letter (peek-at in))
+              (unit (find (fn (unit) (eq? (unit 0) letter)) units)))
+          (when (or (not unit) (and part (not (eq? letter #\S)))) (unreadable-span in))
+          (accept! in [letter])
+          (add-unit! in span (unit 1) n)
+          (when (and part (not (= part 0))) (put! span :nanoseconds part))
+          (read-units units))))
+    (read-units dates)
+    (when (accept! in [#\T]) (read-units times))
+    span))
+
+(def- (friendly-span in)
+  (let ((span {}))
+    (while (peek-at in)
+      (let ((n (number-in-span! in))
+            (_ (accept! in [#\space]))
+            (word (word! in))
+            (named (find (fn (names) (contains? (names 1) word)) NAMES)))
+        (add-unit! in span (and named (named 0)) n)
+        (while (accept! in [#\space #\,]) nil)))
+    span))
+
+(def (parse-span text)
+  "Read a span as people write it, 1h 30m, 90 minutes or 2 days, 4 hours, or in ISO 8601, PT1H30M. A - in front turns it around."
+  (let ((in (open (string-trim text)))
+        (negative? (accept! in [#\-]))
+        (span (if (accept! in [#\P])
+                  (iso-span in)
+                  (friendly-span in))))
+    (when (or (peek-at in) (empty? (keys span))) (unreadable-span in))
+    (if negative?
+        (negate span)
+        span)))
+
+(def- (counted n unit)
+  (let ((name (keyword->string unit)))
+    (str n
+         " "
+         (if (= n 1)
+             (substring name 0 (- (string-length name) 1))
+             name))))
+
+(def (describe-span span)
+  "A span in words: 1 hour, 30 minutes."
+  (check-span span)
+  (let ((parts (for ((unit :in (map (fn (names) (names 0)) NAMES))
+                     (out :collect-array (counted (span unit) unit) :when (not (= 0 (get span unit 0)))))
+                 => out)))
+    (if (empty? parts)
+        "0 seconds"
+        (string-join ", " parts))))
+
+(def (relative x
+               &optional
+               (base (if (date? x)
+                         (today)
+                         (now))))
+  "How far x is from base, the present unless it is given, as people say it: just now, 5 minutes ago, in 3 hours, yesterday, in 2 weeks. It is rounded down. From a day on it counts days in the calendar."
+  (let ((moment? (not (date? x)))
+        (x (if (and (instant? x) (zoned? base))
+               (in-zone x (base :zone))
+               x))
+        (order (compare x base))
+        (say (fn (n unit)
+               (let ((text (counted n unit)))
+                 (if (> order 0)
+                     (str "in " text)
+                     (str text " ago")))))
+        (size (fn (unit) (abs ((until base x unit) unit))))
+        (whole (fn (unit) (abs ((until (to-date base) (to-date x) unit) unit)))))
+    (cond
+      ((and moment? (< (size :minutes) 1)) "just now")
+      ((and moment? (< (size :minutes) 60)) (say (size :minutes) :minutes))
+      ((and moment? (< (size :hours) 24)) (say (size :hours) :hours))
+      (else (let ((x (if (zoned? x)
+                         (in-zone x (base :zone))
+                         x))
+                  (days (abs (- (days-of x) (days-of base)))))
+              (cond
+                ((= days 0) "today")
+                ((= days 1)
+                 (if (> order 0)
+                     "tomorrow"
+                     "yesterday"))
+                ((< days 7) (say days :days))
+                ((= 0 (whole :months)) (say (quotient days 7) :weeks))
+                ((= 0 (whole :years)) (say (whole :months) :months))
+                (else (say (whole :years) :years))))))))

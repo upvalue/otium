@@ -3,7 +3,8 @@
 ;; fallback. Run from the repository root: ./otium -L . manse/tests/text-render.ot
 (require manse.apps.terminal)
 (ns manse.apps.terminal)
-(require otium.process :as process)
+(require otium.file :as file)
+(require otium.path :as path)
 (require otium.ui.gpu :as gpu)
 (require otium.sdl :as sdl)
 (require otium.test :refer (check report))
@@ -30,12 +31,14 @@
 
 (ui/set-view! w view)
 
-(def capture (str (or (process/getenv "TMPDIR") "/tmp/") "/manse-text-render.bmp"))
+(def capture (path/join (file/temporary-directory) "manse-text-render.bmp"))
 
 ;; A BMP capture as width, height and a function from x, y to packed RGB.
 (def (read-bmp path)
   (let ((bytes (let ((port (open-binary-input-file path)))
-                 (defer (read-bytevector 67108864 port) (close-port port)))))
+                 (defer
+                   (read-bytevector 67108864 port)
+                   (close-port port)))))
     (def (u16 at)
       (+ (bytevector-u8-ref bytes at) (* 256 (bytevector-u8-ref bytes (+ at 1)))))
     (def (u32 at)
@@ -101,7 +104,10 @@
 (def (brightest col row)
   (reduce (fn (top line)
             (reduce (fn (top p)
-                      (max top (bitwise-and p 255) (bitwise-and (bitwise-arithmetic-shift p -8) 255) (bitwise-arithmetic-shift p -16)))
+                      (max top
+                           (bitwise-and p 255)
+                           (bitwise-and (bitwise-arithmetic-shift p -8) 255)
+                           (bitwise-arithmetic-shift p -16)))
                     top
                     line))
           0
@@ -111,10 +117,12 @@
 (frame! "┌──┐\r\n│  │\r\n└──┘")
 
 (def (column-ink-every-row? col y0 y1)
-  (for-all (fn (y) (exists (fn (dx) (ink? (+ (cell-x col) dx) y)) (array-to-list (range cw)))) (array-to-list (range y0 y1))))
+  (for-all (fn (y) (exists (fn (dx) (ink? (+ (cell-x col) dx) y)) (array-to-list (range cw))))
+           (array-to-list (range y0 y1))))
 
 (def (row-ink-every-column? row x0 x1)
-  (for-all (fn (x) (exists (fn (dy) (ink? x (+ (cell-y row) dy))) (array-to-list (range ch)))) (array-to-list (range x0 x1))))
+  (for-all (fn (x) (exists (fn (dy) (ink? x (+ (cell-y row) dy))) (array-to-list (range ch))))
+           (array-to-list (range x0 x1))))
 
 (check "vertical box line has no gaps between rows"
        #t

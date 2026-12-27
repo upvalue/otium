@@ -1,0 +1,283 @@
+;; An agent that takes over the terminal's screen:
+;;   ./otium -L . agent/tui.ot -- --model MODEL [MESSAGE]
+;; agent/setup.ot says where models come from.
+;;
+;; Return sends, and Shift+Return or Ctrl+J starts a new line. ^C stops what
+;; the agent is doing, then clears the message, then quits. PageUp, PageDown
+;; and the wheel scroll, and Ctrl+O shows all of the commands' output.
+
+(ns agent.tui)
+
+(require agent.core :as agent)
+(require agent.setup :as setup)
+(require otium.cli :as cli)
+(require otium.thread :as thread)
+(require otium.ui :as ui)
+(require tui.core :as tui)
+
+;; :agent, :model
+;; :items    what has been said and done, oldest first, as tables with an :id
+;;           and a :kind: :user :text :reasoning :tool or :note
+;; :draft    the message being written
+;; :sent     messages sent before, and :back, how far back in them Up has gone
+;; :busy?    whether a turn is going on, since :started
+;; :stopped? whether it has been asked to stop
+;; :asking   the :approval event to be answered, and :asked-at
+;; :status   the last :status event
+;; :all?     whether to show all of the commands' output
+(defonce model {:items [] :draft "" :sent [] :back 0 :busy? #f :stopped? #f :all? #f})
+
+(def- (now)
+  (/ (current-jiffy) (jiffies-per-second) 1.0))
+
+(def- (add-item! kind text)
+  (let ((item {:id (length (model :items)) :kind kind :text text}))
+    (push! (model :items) item)
+    item))
+
+(def- (last-item kind)
+  (let ((item (and (not (empty? (model :items))) (last (model :items))))) (and item (eq? (item :kind) kind) item)))
+
+;; --- Events -----------------------------------------------------------------
+
+;; Add streamed text to the item it continues.
+(def- (stream! kind text)
+  (let ((item (or (last-item kind) (add-item! kind "")))) (put! item :text (str (item :text) (setup/visible text)))))
+
+(def- (tool-item id)
+  (or (find (fn (item) (equal? (item :call) id)) (reverse (model :items))) {}))
+
+;; Tools that print a lot are cut in what the model gets, and more so here.
+(def- KEPT 50000)
+
+(def- (add-output! item text)
+  (let ((all (str (or (item :output) "") (setup/visible text)))
+        (extra (- (string-length all) KEPT)))
+    (put! item
+          :output (if (> extra KEPT)
+                      (substring all extra)
+                      all))))
+
+(def- (tick!)
+  (when (model :busy?) (thread/send-after 1 (thread/self) {:tick #t})))
+
+(def- (on-event event)
+  (case (event :type)
+    ((:start)
+     (put! model :busy? #t :stopped? #f :started (now))
+     (for-each (fn (item) (put! item :waiting? nil)) (model :items))
+     (tick!))
+    ((:text :reasoning) (stream! (event :type) (event :text)))
+    ((:retry)
+     (add-item! :note (str (condition-message (event :error))
+                           "; trying again in "
+                           (exact (ceiling (event :seconds)))
+                           " s")))
+    ((:approval) (put! model :asking event :asked-at (now)))
+    ((:tool) (put! (add-item! :tool (setup/visible (setup/describe-call event))) :call (event :id)))
+    ((:output) (add-output! (tool-item (event :id)) (event :text)))
+    ((:result)
+     (let ((item (tool-item (event :id)))
+           (ending (setup/visible (setup/result-ending (event :text)))))
+       (if (and (item :id) (not (item :ending)))
+           (put! item :ending ending)
+           (add-item! :note ending))))
+    ((:status) (put! model :status event))
+    ((:done)
+     (put! model :busy? #f :asking nil)
+     (case (event :reason)
+       ((:stopped) (take-back!) (add-item! :note "stopped"))
+       ((:limit) (add-item! :note "stopped: too many requests in one turn"))
+       ((:cut-off) (add-item! :note "the answer was too long and is cut short"))
+       ((:error) (add-item! :note (setup/visible (condition-message (event :error)))))
+       (else nil)))
+    (else nil)))
+
+;; Messages that were waiting for a turn that was stopped can be sent again.
+(def- (take-back!)
+  (let ((waiting (filter (fn (item) (item :waiting?)) (model :items))))
+    (unless (empty? waiting)
+      (put! model :items (filter (fn (item) (not (item :waiting?))) (model :items)))
+      (when (equal? (model :draft) "") (put! model :draft (string-join "\n" (map (fn (item) (item :text)) waiting)))))))
+
+(def- (on-message message)
+  (match message
+    ({:event event} (on-event event))
+    ({:tick _} (tick!))
+    ({:exit _ :reason reason} (error (str "the agent ended: " reason)))
+    (_ nil)))
+
+;; --- Actions ----------------------------------------------------------------
+
+(def (say! text)
+  (unless (equal? (string-trim text) "")
+    (let ((item (add-item! :user text))) (when (model :busy?) (put! item :waiting? #t)))
+    (push! (model :sent) text)
+    (put! model :draft "" :back 0 :busy? #t)
+    (unless (model :started) (put! model :started (now)))
+    (agent/say! (model :agent) text)))
+
+;; Keys pressed as the question appears were meant for something else.
+(def- PAUSE 0.5)
+
+(def- (answer! answer)
+  (when (and (model :asking) (> (- (now) (model :asked-at)) PAUSE))
+    (agent/answer! (model :agent) ((model :asking) :id) answer)
+    (put! model :asking nil)))
+
+(def- (recall! step)
+  (let ((sent (model :sent))
+        (back (clamp (+ (model :back) step) 0 (length sent))))
+    (unless (= back (model :back))
+      (put! model
+            :back back
+            :draft (if (= back 0)
+                       ""
+                       (sent (- (length sent) back)))))))
+
+(def (act! action)
+  (case action
+    ((:interrupt)
+     (cond
+       ((and (model :busy?) (not (model :stopped?))) (put! model :stopped? #t :asking nil) (agent/stop! (model :agent)))
+       ((model :busy?) (tui/quit!))
+       ((not (equal? (model :draft) "")) (put! model :draft ""))
+       (else (tui/quit!))))
+    ((:page-up) (tui/scroll-page! (scrolling) -1))
+    ((:page-down) (tui/scroll-page! (scrolling) 1))
+    ((:all) (put! model :all? (not (model :all?))))
+    ((:yes :no :always) (answer! action)))
+  :handled)
+
+(def- (scrolling)
+  (if (model :asking)
+      :command
+      :history))
+
+(def- keymap {"Ctrl+C" :interrupt "PageUp" :page-up "PageDown" :page-down "Ctrl+O" :all})
+
+(def- question-keymap
+  (let ((all (copy keymap)))
+    (put! all "Y" :yes "N" :no "A" :always)
+    all))
+
+;; --- View -------------------------------------------------------------------
+
+;; How many of the last lines of a command's output to show.
+(def- LINES 8)
+
+;; What (f text) returned for an item, until the text or how is another one. A
+;; string that stays the same doesn't have to be laid out again.
+(def- (shown item text how f)
+  (unless (and (eq? text (item :shown-text)) (eq? how (item :shown-how)))
+    (put! item :shown-text text :shown-how how :shown (f text)))
+  (item :shown))
+
+(def- (without-last-breaks text)
+  (let loop ((end (string-length text)))
+    (if (and (> end 0) (char-whitespace? (string-ref text (- end 1))))
+        (loop (- end 1))
+        (substring text 0 end))))
+
+(def- (last-lines text)
+  (let ((text (without-last-breaks text))
+        (lines (string-split text "\n"))
+        (hidden (- (length lines) LINES)))
+    (if (<= hidden 0)
+        text
+        (str "... " hidden " more lines, Ctrl+O shows them\n" (string-join "\n" (drop hidden lines))))))
+
+(def- (output-view item)
+  (when (item :output)
+    (tui/text {:style (tui/style :dim)}
+              (shown item
+                     (item :output)
+                     (model :all?)
+                     (if (model :all?)
+                         without-last-breaks
+                         last-lines)))))
+
+(def- (item-view item)
+  (case (item :kind)
+    ((:user)
+     (ui/row {:key (item :id) :gap 1}
+             (tui/text {:style (tui/style :bold :cyan)} ">")
+             (tui/text {:grow 1
+                        :style (if (item :waiting?)
+                                   (tui/style :dim)
+                                   (tui/style :bold))}
+                       (item :text))))
+    ((:text) (tui/text {:key (item :id)} (shown item (item :text) nil without-last-breaks)))
+    ((:reasoning)
+     (tui/text {:key (item :id) :style (tui/style :dim :italic)} (shown item (item :text) nil string-trim)))
+    ((:tool)
+     (ui/column {:key (item :id)}
+                (tui/text {:style (tui/style :yellow)} (item :text))
+                (ui/column {:padding-x 2 :padding-y 0}
+                           (output-view item)
+                           (when (item :ending) (tui/text {:style (tui/style :dim)} (item :ending))))))
+    (else (tui/text {:key (item :id) :style (tui/style :magenta)} (item :text)))))
+
+(def- (question-view event)
+  (ui/column {:key :question :modal #t :keymap question-keymap :on-action act! :border :yellow :radius 1 :padding-x 1}
+             ;; All of the command can be seen, by scrolling if it is long.
+             (ui/scroll {:key :command} (tui/text {} (setup/visible (setup/describe-call event))))
+             (ui/row {:gap 1}
+                     (tui/text {:style (tui/style :bold)} "Run this?")
+                     (ui/button {:key :yes :on-press (fn () (answer! :yes))} "Yes")
+                     (ui/button {:key :no :on-press (fn () (answer! :no))} "No")
+                     (ui/button {:key :always :on-press (fn () (answer! :always))} "Always this session"))
+             (tui/text {:style (tui/style :dim)} "Y, N or A. PageUp and PageDown scroll a long command.")))
+
+(def- (status-view)
+  (ui/row {:gap 2 :padding-x 1}
+          (tui/text {:style (if (model :busy?)
+                                (tui/style :green)
+                                (tui/style :dim))}
+                    (cond
+                      ((model :asking) "waiting for you")
+                      ((and (model :busy?) (model :stopped?)) "stopping")
+                      ((model :busy?) (str "working, " (exact (floor (- (now) (model :started)))) " s"))
+                      (else "ready")))
+          (tui/text {:grow 1 :wrap #f :style (tui/style :dim)} (model :model))
+          (when (model :status)
+            (tui/text {:wrap #f :style (tui/style :dim)}
+                      (str ((model :status) :context)
+                           " tokens"
+                           (if ((model :status) :cost)
+                               (str ", " (agent/dollars ((model :status) :cost)))
+                               ""))))))
+
+(def (view)
+  (ui/column {:grow 1 :keymap keymap :on-action act!}
+             (ui/scroll {:key :history :grow 1 :gap 1 :stick-to-bottom #t} (map item-view (model :items)))
+             (when (model :asking) (question-view (model :asking)))
+             (ui/row {:key :input :border :muted :radius 1 :padding-x 1 :gap 1}
+                     (tui/text {:style (tui/style :cyan)} ">")
+                     (tui/text-area {:key :draft
+                                     :grow 1
+                                     ;; Turning on again after a question takes the focus back.
+                                     :focus (not (model :asking))
+                                     :value (model :draft)
+                                     :placeholder (if (model :busy?)
+                                                      "Say what to do next, or ^C to stop"
+                                                      "What should it do?")
+                                     :on-change (fn (text) (put! model :draft text))
+                                     :on-submit (fn (text) (say! text))
+                                     :on-up (fn () (recall! 1))
+                                     :on-down (fn () (recall! -1))}))
+             (status-view)))
+
+;; --- Starting ---------------------------------------------------------------
+
+(def- (main arguments)
+  (let ((started (setup/start arguments)))
+    (put! model :agent started :model ((started :request) :model))
+    (thread/monitor (started :thread))
+    (when (cli/ref arguments 'message) (say! (cli/ref arguments 'message)))
+    (defer
+      (tui/run {:view (fn () (view)) :on-message (fn (message) (on-message message))})
+      (agent/close! started))
+    0))
+
+(cli/run setup/command main)

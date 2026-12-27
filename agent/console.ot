@@ -4,15 +4,12 @@
 ;; message from each line. The model's answers go to standard output, and
 ;; everything else to standard error.
 ;;
-;; It uses OPENROUTER_API_KEY, or the server in LLM_URL, such as
-;; http://localhost:11434/v1, with LLM_KEY if that needs one.
+;; agent/setup.ot says where models come from.
 
 (ns agent.console)
 
 (require agent.core :as agent)
-(require agent.prompt :as prompt)
-(require agent.shell :as shell)
-(require llm.chat :as llm)
+(require agent.setup :as setup)
 (require otium.cli :as cli)
 (require otium.ffi :as ffi)
 (require otium.process :as process)
@@ -32,38 +29,6 @@
 ;; :after    what was shown last: :text, :note, or nil at the start of a line
 ;; :lines    how many lines of the running tool's output have been shown
 (defonce state {:lines 0})
-
-;; The code of a character as it is usually written, in base 16.
-(def- (code-of c)
-  (let loop ((n (char->integer c))
-             (text ""))
-    (let ((more (str (string-ref "0123456789abcdef" (modulo n 16)) text)))
-      (if (< n 16)
-          more
-          (loop (quotient n 16) more)))))
-
-;; Characters that could move the cursor, or show text in another order than it
-;; has. A command has to look like what it is when someone is asked to allow it.
-(def- (unsafe? c)
-  (let ((n (char->integer c)))
-    (or (and (< n 32) (not (= n 10)) (not (= n 9)))
-        (<= 127 n 159)
-        (<= 8202 n 8207)
-        (<= 8232 n 8238)
-        (<= 8288 n 8303)
-        (= n 65279))))
-
-(def (visible text)
-  "Text with its control characters written out."
-  (if (find unsafe? (string->list text))
-      (apply str
-             (map (fn (c)
-                    (cond
-                      ((not (unsafe? c)) (string c))
-                      ((eq? c #\return) "")
-                      (else (str "<" (code-of c) ">"))))
-                  (string->list text)))
-      text))
 
 (def- (ends-line? text)
   (string-ends-with? text "\n"))
@@ -89,14 +54,14 @@
       text))
 
 (def- (note text)
-  (show :note (str (dim (visible text)) "\n") (current-error-port)))
+  (show :note (str (dim (setup/visible text)) "\n") (current-error-port)))
 
 ;; How much of a tool's output to show. The model gets more.
 (def- LINES 20)
 
 (def- (show-output text)
   (let ((left (- LINES (state :lines)))
-        (lines (string-split (visible text) "\n"))
+        (lines (string-split (setup/visible text) "\n"))
         (breaks (- (length lines) 1)))
     (put! state :lines (+ (state :lines) breaks))
     (when (> left 0)
@@ -106,22 +71,6 @@
                                "\n"
                                ""))
               (current-error-port))))))
-
-(def- (describe-call event)
-  (let ((arguments (event :arguments)))
-    (if (equal? (event :name) "shell")
-        (str "# " (arguments "description") "\n$ " (arguments "command"))
-        (str (event :name) " " arguments))))
-
-(def- (status-text event)
-  (str (event :context)
-       " tokens"
-       (if (event :cost)
-           (str ", " (agent/dollars (event :cost)))
-           "")
-       ", "
-       (event :seconds)
-       " s"))
 
 ;; --- Input ------------------------------------------------------------------
 
@@ -195,34 +144,32 @@
 ;; Show an event. Returns the status to exit with, or nil to go on.
 (def- (on-event event)
   (case (event :type)
-    ((:text) (show :text (visible (event :text)) (current-output-port)) nil)
-    ((:reasoning) (show :reasoning (dim (visible (event :text))) (current-error-port)) nil)
+    ((:text) (show :text (setup/visible (event :text)) (current-output-port)) nil)
+    ((:reasoning) (show :reasoning (dim (setup/visible (event :text))) (current-error-port)) nil)
     ((:retry)
      (note (str (condition-message (event :error)) "; trying again in " (exact (ceiling (event :seconds))) " s"))
      nil)
     ((:approval)
-     (note (describe-call event))
+     (note (setup/describe-call event))
      (put! state :asking (event :id))
      (put! state :described (event :id))
      (ask-line! QUESTION)
      nil)
-    ((:tool) (unless (equal? (state :described) (event :id)) (note (describe-call event))) (put! state :lines 0) nil)
+    ((:tool)
+     (unless (equal? (state :described) (event :id)) (note (setup/describe-call event)))
+     (put! state :lines 0)
+     nil)
     ((:output) (show-output (event :text)) nil)
     ((:result)
      (let ((hidden (- (state :lines) LINES))) (when (> hidden 0) (note (str "... " hidden " more lines"))))
      (put! state :lines 0)
      ;; The last line of a result that has none of its own to show, such as a
      ;; refusal or a status.
-     (note (result-note (event :text)))
+     (note (setup/result-ending (event :text)))
      nil)
-    ((:status) (note (status-text event)) nil)
+    ((:status) (note (setup/status-text event)) nil)
     ((:done) (on-done event))
     (else nil)))
-
-;; How a command ended, which follows its output, or why nothing ran.
-(def- (result-note text)
-  (let ((lines (filter (fn (line) (not (string-starts-with? line "[request "))) (string-split text "\n"))))
-    (or (last lines) "")))
 
 (def- (run)
   (let ((status (receive ({:event event} (on-event event))
@@ -240,58 +187,13 @@
         #f)
       #t))
 
-;; --- Starting ---------------------------------------------------------------
-
-(def- command
-  (cli/compile
-    '(command agent
-              (summary "Give a model a task, with a shell to do it in.")
-              (argument message (required #f) (help "What to do; without it, each line of input is a message"))
-              (option model (names "-m" "--model") (metavar "NAME") (help "The model to use; AGENT_MODEL if left out"))
-              (flag yes (names "-y" "--yes") (help "Run commands without asking")))))
-
-;; Say what is missing, and exit.
-(def- (refuse message)
-  (process/write-error (str "agent: " message "\n"))
-  (exit 2))
-
-;; Take a variable out of the environment, where commands could see it.
-(def- (take-variable! name)
-  (let ((value (process/getenv name)))
-    (process/setenv! name nil)
-    value))
-
-(def- (provider)
-  (let ((url (process/getenv "LLM_URL"))
-        (key (take-variable! "LLM_KEY"))
-        (openrouter-key (take-variable! "OPENROUTER_API_KEY")))
-    (cond
-      (url (llm/provider url key))
-      (openrouter-key (llm/openrouter openrouter-key))
-      (else (refuse "set OPENROUTER_API_KEY, or LLM_URL for another server")))))
-
-;; Claude models on OpenRouter reuse earlier work only when asked to. Others do
-;; it by themselves.
-(def- (request-for model)
-  (if (and (string-starts-with? model "anthropic/") (not (process/getenv "LLM_URL")))
-      {:cache-control {"type" "ephemeral"}}
-      {}))
-
 (def- (main arguments)
-  (let ((model (or (cli/ref arguments 'model) (process/getenv "AGENT_MODEL")))
-        (message (cli/ref arguments 'message)))
-    (unless model (refuse "say which model to use, with --model or AGENT_MODEL"))
+  (let ((message (cli/ref arguments 'message)))
     (%load! '("/usr/lib/libSystem.B.dylib" "libc.so.6"))
     (put! state :main (self))
     (put! state :once? (and message #t))
     (put! state :color? (and (= 1 (%isatty 2)) (not (process/getenv "NO_COLOR"))))
-    (put! state
-          :agent (agent/start {:provider (provider)
-                               :model model
-                               :system (prompt/text)
-                               :tools [shell/tool]
-                               :ask? (not (cli/ref arguments 'yes))
-                               :request (request-for model)}))
+    (put! state :agent (setup/start arguments))
     (thread/monitor ((state :agent) :thread))
     (process/on-interrupt! 'agent.console/interrupted)
     (defer
@@ -302,4 +204,4 @@
         (run))
       (agent/close! (state :agent)))))
 
-(cli/run command main)
+(cli/run setup/command main)

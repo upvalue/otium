@@ -257,3 +257,12 @@ def interrupt(t):
     process.communicate(timeout=20)
     t.check(process.returncode == 130, process.returncode)
     t.check(gone(int(mark.read_text())), 'the command is still running')
+
+
+@option('agent tui')
+def tui(t):
+    model = Model(t, runs(sh('seq 1 30')), says('All **done**.'), runs(sh('echo never')), says('Fine.'),
+                  runs(sh('echo started; sleep 30')))
+    result = t.run(t.command('-L', '.', 'agent/tests/tui.ot'), env=model.env)
+    t.expect(result, contains=['checks passed'])
+    t.check(len(model.requests) == 5, len(model.requests))

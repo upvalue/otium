@@ -532,5 +532,25 @@
     "explanation": "Runtime rest parameters collect extra arguments into a list. In frequently called functions this creates avoidable allocation. Use &optional (name default) for a bounded set of positional arguments. Keep genuinely variadic APIs with a documented lint suppression. This rule checks fn, def and def- in dotted, & and single-symbol forms; macro parameter lists are exempt.",
     "example": "(def (paint node . colors) (draw node (if (null? colors) :white (car colors))))",
     "fixed": "(def (paint node &optional (color :white)) (draw node color))"
+  },
+  "L0501": {
+    "name": "unused-definition",
+    "group": "program",
+    "level": "warn",
+    "title": "nothing uses a definition",
+    "message": "nothing uses `{name}`",
+    "explanation": "No code that `otium unused` read can reach this definition: nothing mentions it, or only definitions that are unused themselves do. Remove it. If it is reached some other way, such as from C, by a name put together at run time or by hand in a live program, say so in a suppression. Public names in directories given with `--api` count as used, because other programs may call them.",
+    "example": "(def- (twice x) (* 2 x))\n(println 4)",
+    "fixed": "(println 4)"
+  },
+  "L0502": {
+    "name": "test-only-definition",
+    "group": "program",
+    "level": "warn",
+    "title": "only tests use a definition",
+    "message": "only tests and benchmarks use `{name}`",
+    "explanation": "The program never reaches this definition; only files in a `tests` directory or whose names start with `bench` do. Usually the definition has been left behind along with its test, and both can go. If tests need it, move it into the tests, or keep it with a suppression that says why. Reported by `otium unused`.",
+    "example": ";; worker.ot\n(ns worker)\n(def (reset!) nil)\n\n;; tests/worker.ot\n(require worker)\n(worker/reset!)",
+    "fixed": ";; tests/worker.ot\n(def (reset!) nil)\n(reset!)"
   }
 }

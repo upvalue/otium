@@ -106,8 +106,6 @@
 
 (def- op-cons 43)
 
-(def- op-br-lt 49)
-
 (def- op-br-numeq 53)
 
 (def- op-br-eq 54)

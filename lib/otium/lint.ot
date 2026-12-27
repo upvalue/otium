@@ -419,11 +419,17 @@
               (context :directives))
     hit))
 
-(def- (unused-directives! context)
+;; Rules in the program group need the whole program, so otium.unused reports
+;; them, and only it can tell whether they were suppressed for nothing.
+(def- (program-rule? name)
+  (eq? ((rule-named name) :group) :program))
+
+(def- (unused-directives! context program?)
   (for-each (fn (directive)
               (for-each (fn (name)
                           (when (and (not (get directive :malformed))
                                      (rule-named name)
+                                     (eq? (program-rule? name) program?)
                                      (not (get (directive :used) name)))
                             (report! context "unused-suppression" (directive :node) {:rule name})))
                         (directive :names)))
@@ -972,5 +978,23 @@ the path to report and an options table of :levels, rule names mapped to
     (check-directives! context)
     (let ((kept (filter (fn (d) (not (suppressed? context d))) (array-to-list (context :found)))))
       (put! context :found [])
-      (unused-directives! context)
+      (unused-directives! context #f)
       (sort-by (fn (d) ((d :span) :start)) (append kept (array-to-list (context :found)))))))
+
+;; What otium.unused needs to report rules about the whole program.
+
+(def (program-context text path levels)
+  "A file's context for allowed? and program-findings."
+  (let ((context (make-context text path {:levels levels})))
+    (collect-directives! context (syntax/parse text) '())
+    context))
+
+(def (allowed? context name node)
+  "Whether the file suppresses rule name at node."
+  (suppressed? context {:rule name :span (node-span context node)}))
+
+(def (program-findings context found)
+  "Diagnostics for tables of :rule, :name and :node, then suppressions that allowed? never needed."
+  (for-each (fn (item) (report! context (item :rule) (item :node) {:name (item :name)})) found)
+  (unused-directives! context #t)
+  (sort-by (fn (d) ((d :span) :start)) (array-to-list (context :found))))

@@ -43,7 +43,8 @@ def catalog(t):
     checks = (ROOT / 'tests/diagnostics/codes.ot').read_text()
     untested = [code for code in entries if code.startswith('E') and f'"{code}"' not in checks]
     t.check(not untested, 'error codes without a check in tests/diagnostics:', untested)
-    fixtures = ''.join(p.read_text() for p in ROOT.glob('tests/lint/fixtures/*.ot'))
+    # Rules about a whole program are checked in unused.ot.
+    fixtures = ''.join(p.read_text() for p in [*ROOT.glob('tests/lint/fixtures/*.ot'), ROOT / 'tests/lint/unused.ot'])
     untested = [code for code in entries if code.startswith('L') and code not in fixtures]
     t.check(not untested, 'lint codes without a fixture in tests/lint/fixtures:', untested)
     for code, entry in entries.items():

@@ -1,0 +1,46 @@
+(require otium.lint :as lint)
+(require otium.test :refer (check report))
+(require otium.unused :as unused)
+
+;; lint: allow(rest-arguments) reads better than a list of lists
+(def (found . files)
+  "What is reported for files, given as lists of a path, its text and perhaps :api, as (name code) lists."
+  (map (fn (d) (list (get (string-split (d :message) "`") 1) (d :code)))
+       (unused/find-unused (map (fn (file) {:path (car file) :text (cadr file) :api? (pair? (cddr file))})
+                                (apply array files)))))
+
+(def (names text)
+  (map car (found (list "app.ot" text))))
+
+(check "unused function" '("f") (names "(def (f) 1)"))
+(check "a call uses it" '() (names "(def (f) 1) (f)"))
+(check "a value that runs on load uses what it calls" '("x") (names "(def (f) 1) (def x (f))"))
+(check "using itself doesn't count" '("f") (names "(def (f) (f))"))
+(check "unused functions that use each other" '("f" "g") (names "(def (f) (g)) (def (g) (f))"))
+(check "a local of the same name" '("f") (names "(def (f) 1) (def (g f) (f)) (g 2)"))
+(check "let sees earlier bindings only" '() (names "(def (f) 1) (let ((f (f))) f)"))
+(check "quoted code" '() (names "(def (f) 1) (eval '(f))"))
+(check "templates" '() (names "(def (f) 1) (defmacro m () `(f)) (m)"))
+(check "methods come with their generic"
+       '("only-g" "g")
+       (names "(def (only-g) 1) (def (h) 1) (defgeneric (g x)) (defgeneric (k x)) (defmethod (g (x T)) (only-g)) (defmethod (k (x T)) (h)) (k 1)"))
+(check "leading underscore" '() (names "(def (_f) 1)"))
+(check "allowed, with what it uses"
+       '()
+       (names ";; lint: allow(unused-definition) called from the REPL\n(def (f) (g))\n(def (g) 1)"))
+
+(def library (list "lib.ot" "(ns lib) (def (public) (inner)) (def- (inner) 1) (def- (dead) 1)"))
+
+(check "an unused library" '("public" "inner" "dead") (map car (found library)))
+(check "a library's public names" '("dead") (map car (found (append library '(:api)))))
+(check "through an alias" '("dead") (map car (found library '("app.ot" "(ns app) (require lib :as l) (l/public)"))))
+(check "through refer" '("dead") (map car (found library '("app.ot" "(require lib :refer (public)) (public)"))))
+(check "through a quoted require" '("dead") (map car (found library '("app.ot" "(require '(lib :as l)) (l/public)"))))
+(check "a file without a namespace"
+       '("g")
+       (map car (found '("a/b.ot" "(def (f) 1) (def (g) 1)") '("app.ot" "(require a.b :as b) (b/f)"))))
+(check "used only by a test"
+       '(("public" "L0502") ("inner" "L0502") ("dead" "L0501"))
+       (found library '("tests/lib.ot" "(require lib :as l) (l/public)")))
+(check "a test's own helpers" '() (found '("tests/t.ot" "(def (helper) 1) (helper)")))
+(report "unused")

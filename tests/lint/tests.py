@@ -4,6 +4,7 @@ import re
 from harness import ROOT, case, test
 
 case('lint checks', 'tests/lint/checks.ot')
+case('lint unused', 'tests/lint/unused.ot')
 
 @test('lint fixtures')
 def fixtures(t):
@@ -45,3 +46,18 @@ def cli(t):
     path.write_text('(def broken\n')
     result = t.expect(t.run([ROOT / 'otium', 'lint', '--format=json', path]), status=1)
     t.check(json.loads(result.stdout)['code'] == 'E0001', result)
+
+@test('lint unused cli')
+def unused_cli(t):
+    path = t.scratch / 'example.ot'
+    path.write_text('(ns example)\n(def (used) 1)\n(def (dead) 2)\n(used)\n')
+    (t.scratch / 'broken.ot').write_text('(def broken\n')
+    for options, status in [((), 0), (('--deny-warnings',), 1), (('--deny', 'unused-definition'), 1)]:
+        result = t.expect(t.run([ROOT / 'otium', 'unused', '--format=json', *options, path]), status=status)
+        found = [json.loads(line) for line in result.stdout.splitlines()]
+        t.check([(d['code'], d['line']) for d in found] == [('L0501', 3)], result)
+    t.expect(t.run([ROOT / 'otium', 'unused', '--allow', 'unused-definition', path]), stdout='')
+    t.expect(t.run([ROOT / 'otium', 'unused', '--api', path]), stdout='')
+    t.expect(t.run([ROOT / 'otium', 'unused', '--format=short', t.scratch]), contains=['nothing uses `dead`'])
+    for bad in [(), ('--oops', path), ('--deny', 'unknown', path), (t.scratch / 'missing.ot',)]:
+        t.expect(t.run([ROOT / 'otium', 'unused', *bad]), status=2)

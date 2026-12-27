@@ -1,0 +1,409 @@
+(ns otium.unused)
+(require (otium.lint :as lint) (otium.path :as path) (otium.syntax :as syntax))
+
+;; Finds definitions that a program never uses. It reads source without loading
+;; it, so it goes by names. Every top-level form either runs when its file
+;; loads, such as a call, or waits to be used, such as a function. What the
+;; first kind mentions is used, and so is what a used definition mentions.
+;;
+;; Where it can't tell, it takes a name as used: in quoted code, in templates,
+;; and in patterns, whose names it doesn't tell from locals.
+
+(def- (test-file? file)
+  "Whether a file is a test or benchmark: it is in a tests directory, or its name starts with bench."
+  (let ((parts (string-split file "/")))
+    (or (contains? (array-to-list parts) "tests") (string-starts-with? (path/name file) "bench"))))
+
+;; --- Namespaces -------------------------------------------------------------
+
+;; Tests often enter the namespace they test, so aliases are kept by namespace
+;; and not by file.
+(def- (namespace! program name)
+  (unless (get (program :namespaces) name) (put! (program :namespaces) name {:aliases {} :refers {}}))
+  ((program :namespaces) name))
+
+(def- (note-require! space parts)
+  "Record one required namespace, given the nodes of its name and options."
+  (when (and (pair? parts) (eq? ((car parts) :kind) :atom))
+    (let ((name ((car parts) :text)))
+      (let loop ((options (cdr parts)))
+        (when (and (pair? options) (pair? (cdr options)))
+          (let ((value (cadr options)))
+            (cond
+              ((equal? ((car options) :text) ":as") (put! (space :aliases) (value :text) name) (loop (cddr options)))
+              ((equal? ((car options) :text) ":refer")
+               (when (get value :children)
+                 (for-each (fn (node) (put! (space :refers) (node :text) name)) (syntax/forms value)))
+               (loop (cddr options)))
+              (else (loop (cdr options))))))))))
+
+(def- (note-requires! space nodes)
+  "Record the arguments of a require: a name with options, or lists of them, which may be quoted."
+  (let ((nodes (map (fn (node)
+                      (if (eq? (node :kind) :prefix)
+                          (node :child)
+                          node))
+                    nodes)))
+    (note-unquoted! space nodes)))
+
+(def- (note-unquoted! space nodes)
+  (if (and (pair? nodes) (eq? ((car nodes) :kind) :atom))
+      (begin
+        (note-require! space nodes)
+        ;; (require a b), or (require a (b :as c)).
+        (for-each (fn (node) (when (eq? (node :kind) :list) (note-require! space (syntax/forms node))))
+                  (if (exists (fn (node) (equal? (node :text) ":refer")) nodes)
+                      '()
+                      (cdr nodes))))
+      (for-each (fn (node) (when (eq? (node :kind) :list) (note-require! space (syntax/forms node)))) nodes)))
+
+(def- (note-module! program path)
+  "Record the names that a file could be required by, for one with no ns form."
+  (let loop ((parts (array-to-list (string-split (path/with-extension path "") "/"))))
+    (when (pair? parts)
+      (put! (program :modules) (string-join "." parts) path)
+      (loop (cdr parts)))))
+
+(def- (resolve program space-name name)
+  "The definition that name means in a namespace, or nil."
+  (let ((space (namespace! program space-name))
+        (slash (and (> (string-length name) 1) (string-index name "/")))
+        (known (fn (space name)
+                 (let ((definitions (program :definitions)))
+                   (or (get definitions (str space "/" name))
+                       (get definitions (str (get (program :modules) space) "/" name)))))))
+    (if (and slash (> slash 0))
+        (let ((prefix (substring name 0 slash)))
+          (known (get (space :aliases) prefix prefix) (substring name (+ slash 1) (string-length name))))
+        (let ((from (get (space :refers) name)))
+          (or (and from (known from name)) (known space-name name) (known "otium.core" name))))))
+
+;; --- Definitions ------------------------------------------------------------
+
+(def- definition-heads
+  '("def" "def-" "defonce" "defparam" "defmacro" "defgeneric" "defclass" "defrecord" "defabstract"))
+
+(def- (kebab name)
+  "LayoutStyle as layout-style, as defrecord writes it."
+  (let ((out (buffer)))
+    (for ((c :in name) (i :range 0 (string-length name)))
+      (when (and (> i 0) (not (equal? (str c) (string-downcase (str c))))) (buffer-push! out "-"))
+      (buffer-push! out (string-downcase (str c))))
+    (buffer->string out)))
+
+(def- (record-names parts)
+  "The functions that a defrecord form defines."
+  (let ((name ((cadr parts) :text))
+        (base (kebab name))
+        (options (cddr parts))
+        (prefix (let ((after (memq (find (fn (node) (equal? (node :text) ":prefix")) options) options)))
+                  (if (and after (pair? (cdr after)))
+                      ((cadr after) :text)
+                      base)))
+        (fields (if (and (pair? options) (get (car options) :children))
+                    (map :text (syntax/forms (car options)))
+                    '())))
+    (append (list (str "make-" base) (str "make-" prefix) (str base "?") (str prefix "?"))
+            (apply append (map (fn (field) (list (str prefix "-" field) (str "set-" prefix "-" field "!"))) fields)))))
+
+(def- (name-node target)
+  "The node naming a definition, given what follows its head."
+  (if (eq? (target :kind) :list)
+      (syntax/head target)
+      target))
+
+(def- (define! program file space node private?)
+  (let ((name (node :text))
+        (key (str space "/" name))
+        (before (get (program :definitions) key))
+        (d {:name name :node node :file file :space space :private? private? :uses {}}))
+    ;; A test that redefines something of the program's stands in for it.
+    (cond
+      ((and before (not (before :test?)) (file :test?)) nil)
+      (else (put! d :test? (file :test?)) (put! (program :definitions) key d) (push! (program :order) d) d))))
+
+(def- (runs-on-load? parts)
+  "Whether a definition's value is a call, which happens when the file loads."
+  (let ((value (last parts)))
+    (and (eq? ((cadr parts) :kind) :atom) (syntax/head-name value) (not (equal? (syntax/head-name value) "fn")))))
+
+(def- (add-definition! program file space head parts)
+  (let ((node (name-node (cadr parts))))
+    (when (and node (eq? (node :kind) :atom))
+      (let ((d (define! program file space node (equal? head "def-"))))
+        (when (and d (equal? head "defrecord"))
+          (for-each (fn (name) (put! (program :definitions) (str space "/" name) d)) (record-names parts)))
+        (push! (program :pending)
+               {:space space
+                :test? (file :test?)
+                :owner (if (and (not (contains? '("defmacro" "defgeneric" "defclass" "defrecord" "defabstract") head))
+                                (runs-on-load? parts))
+                           nil
+                           d)
+                :nodes (if (contains? '("defgeneric" "defabstract") head)
+                           '()
+                           parts)
+                :definition? #t})))))
+
+(def- (add-bindings! program file space parts)
+  "Add the functions that (ffi/defbindings library loader (name symbol ...) ...) defines."
+  (for-each (fn (declaration)
+              (when (eq? (declaration :kind) :list)
+                (let ((name (car (syntax/forms declaration)))
+                      (private? (eq? (name :kind) :list)))
+                  (define! program
+                           file
+                           space
+                           (if private?
+                               (cadr (syntax/forms name))
+                               name)
+                           private?))))
+            (cddr parts)))
+
+(def- (add-form! program file space node)
+  "Record a top-level form. Returns the namespace that the next one is in."
+  (let ((head (syntax/head-name node))
+        (parts (if head
+                   (syntax/forms node)
+                   '()))
+        (arguments (if (pair? parts)
+                       (cdr parts)
+                       '())))
+    (cond
+      ((and (equal? head "ns") (pair? arguments))
+       (let ((name ((car arguments) :text)))
+         (for-each (fn (clause)
+                     (when (equal? (syntax/head-name clause) ":require")
+                       (note-requires! (namespace! program name) (cdr (syntax/forms clause)))))
+                   (cdr arguments))
+         name))
+      ((equal? head "require") (note-requires! (namespace! program space) arguments) space)
+      ((equal? head "begin") (reduce (fn (space node) (add-form! program file space node)) space arguments))
+      ((and head (contains? definition-heads head) (pair? arguments))
+       (add-definition! program file space head parts)
+       space)
+      ((and head (string-ends-with? head "defbindings") (> (length arguments) 1))
+       (add-bindings! program file space arguments)
+       space)
+      (else (push! (program :pending)
+                   {:space space
+                    :test? (file :test?)
+                    :nodes (list node)
+                    :method (and (equal? head "defmethod") (method-parts arguments))})
+            space))))
+
+(def- (method-parts arguments)
+  "The name of the generic a defmethod is for, its signature and its body."
+  (let ((rest (if (and (pair? arguments) (string-starts-with? (get (car arguments) :text "") ":"))
+                  (cdr arguments)
+                  arguments)))
+    (and (pair? rest)
+         (syntax/head-name (car rest))
+         {:name (syntax/head-name (car rest)) :signature (car rest) :body (cdr rest)})))
+
+;; --- Mentions ---------------------------------------------------------------
+
+;; Names bound so far are a list of strings.
+
+(def- (parameter-names nodes)
+  (for ((node :in nodes)
+        (names :collect ((if (eq? (node :kind) :list)
+                             (car (syntax/forms node))
+                             node)
+                         :text)
+               :when (or (eq? (node :kind) :atom) (and (eq? (node :kind) :list) (pair? (syntax/forms node))))))
+    => names))
+
+(def- (walk-function parameters body scope visit)
+  "Walk a function: parameters is the node of its parameter list, or a list of nodes."
+  (let ((nodes (cond
+                 ((pair? parameters) parameters)
+                 ((null? parameters) '())
+                 ((get parameters :children) (syntax/forms parameters))
+                 (else (list parameters))))
+        (inner (append (parameter-names nodes) scope)))
+    ;; Defaults of optional parameters.
+    (for-each (fn (node) (when (eq? (node :kind) :list) (walk-all (cdr (syntax/forms node)) inner visit))) nodes)
+    (walk-body body inner visit)))
+
+(def- (walk-body nodes scope visit)
+  "Walk forms that can include definitions, which the whole body sees."
+  (let ((names (for ((node :in nodes)
+                     (names :collect ((name-node (cadr (syntax/forms node))) :text) :when (local-definition? node)))
+                 => names)))
+    (walk-all nodes (append names scope) visit)))
+
+(def- (local-definition? node)
+  (and (contains? '("def" "def-") (syntax/head-name node))
+       (pair? (cdr (syntax/forms node)))
+       (name-node (cadr (syntax/forms node)))))
+
+(def- (walk-all nodes scope visit)
+  (for-each (fn (node) (walk node scope visit)) nodes))
+
+(def- (walk-let arguments scope visit)
+  (let ((named? (eq? ((car arguments) :kind) :atom))
+        (rest (if named?
+                  (cdr arguments)
+                  arguments)))
+    (if (or (null? rest) (not (get (car rest) :children)))
+        (walk-all arguments scope visit)
+        (let ((inner scope))
+          (for-each (fn (binding)
+                      (if (and (eq? (binding :kind) :list) (pair? (syntax/forms binding)))
+                          (let ((parts (syntax/forms binding)))
+                            (walk-all (cdr parts) inner visit)
+                            (set! inner (cons ((car parts) :text) inner)))
+                          (walk binding inner visit)))
+                    (syntax/forms (car rest)))
+          (walk-body (cdr rest)
+                     (if named?
+                         (cons ((car arguments) :text) inner)
+                         inner)
+                     visit)))))
+
+(def- (walk-for arguments scope visit)
+  (let ((named? (eq? ((car arguments) :kind) :atom))
+        (rest (if named?
+                  (cdr arguments)
+                  arguments))
+        (clauses (if (and (pair? rest) (get (car rest) :children))
+                     (filter (fn (node) (eq? (node :kind) :list)) (syntax/forms (car rest)))
+                     '()))
+        (inner (if named?
+                   (cons ((car arguments) :text) scope)
+                   scope)))
+    ;; A clause starts with the names it binds, up to a keyword.
+    (for-each (fn (clause)
+                (let loop ((parts (syntax/forms clause)))
+                  (when (and (pair? parts) (not (string-starts-with? (get (car parts) :text "") ":")))
+                    (set! inner (cons ((car parts) :text) inner))
+                    (loop (cdr parts)))))
+              clauses)
+    (for-each (fn (clause) (walk-all (syntax/forms clause) inner visit)) clauses)
+    (when (pair? rest) (walk-body (cdr rest) inner visit))))
+
+(def- (walk node scope visit)
+  "Call visit with each name node mentions that isn't a local variable."
+  (case (node :kind)
+    ((:atom) (unless (contains? scope (node :text)) (visit (node :text))))
+    ;; Quoted code and templates are run elsewhere, without these locals.
+    ((:prefix)
+     (walk (node :child)
+           (if (contains? '("," ",@") (node :text))
+               scope
+               '())
+           visit))
+    (else (when (get node :children)
+            (let ((head (syntax/head-name node))
+                  (parts (syntax/forms node))
+                  (arguments (if (pair? parts)
+                                 (cdr parts)
+                                 '())))
+              (cond
+                ((or (not head) (contains? scope head) (null? arguments)) (walk-all parts scope visit))
+                ((equal? head "fn") (walk-function (car arguments) (cdr arguments) scope visit))
+                ((local-definition? node)
+                 (if (eq? ((car arguments) :kind) :list)
+                     (walk-function (cdr (syntax/forms (car arguments))) (cdr arguments) scope visit)
+                     (walk-all (cdr arguments) scope visit)))
+                ((equal? head "let") (walk-let arguments scope visit))
+                ((equal? head "for") (walk-for arguments scope visit))
+                ((and (equal? head "dotimes") (get (car arguments) :children))
+                 (let ((clause (syntax/forms (car arguments))))
+                   (walk-all (cdr clause) scope visit)
+                   (walk-body (cdr arguments) (cons ((car clause) :text) scope) visit)))
+                ((and (equal? head "catch") (eq? ((car arguments) :kind) :atom))
+                 (walk-body (cdr arguments) (cons ((car arguments) :text) scope) visit))
+                (else (visit head) (walk-all arguments scope visit))))))))
+
+(def- (walk-definition nodes visit)
+  "Walk a top-level definition, given its parts from its head on."
+  (let ((target (cadr nodes)))
+    (cond
+      ((equal? ((car nodes) :text) "defmacro") (walk-function (caddr nodes) (cdddr nodes) '() visit))
+      ((eq? (target :kind) :list) (walk-function (cdr (syntax/forms target)) (cddr nodes) '() visit))
+      (else (walk-all (cddr nodes) '() visit)))))
+
+;; --- Reaching ---------------------------------------------------------------
+
+(def- (connect! program)
+  "Work out what each form mentions, now that every definition is known."
+  (for-each (fn (form)
+              (let ((space (form :space))
+                    (generic (and (form :method) (resolve program space ((form :method) :name))))
+                    (owner (or (get form :owner) generic))
+                    (note! (fn (name)
+                             (let ((used (resolve program space name)))
+                               (when (and used (not (eq? used owner)))
+                                 (if owner
+                                     (push! (program :links) [owner used (form :test?)])
+                                     (push! (program :roots) [used (form :test?)])))))))
+                (cond
+                  ((null? (form :nodes)) nil)
+                  ((form :definition?) (walk-definition (form :nodes) note!))
+                  ((form :method)
+                   (let ((names (parameter-names (cdr (syntax/forms ((form :method) :signature))))))
+                     (walk-body ((form :method) :body) names note!)))
+                  (else (walk-all (form :nodes) '() note!)))))
+            (program :pending)))
+
+(def- (key d)
+  (str (d :space) "/" (d :name)))
+
+(def- (reach program tests?)
+  "The definitions in use, in a table by namespace and name. tests? counts what tests use."
+  (let ((reached {})
+        (links {}))
+    (for ((link :in (program :links)))
+      (when (or tests? (not (link 2)))
+        (let ((from (key (link 0))))
+          (unless (get links from) (put! links from []))
+          (push! (links from) (link 1)))))
+    (let ((waiting []))
+      (def (mark! d)
+        (unless (get reached (key d))
+          (put! reached (key d) #t)
+          (push! waiting d)))
+      (for ((root :in (program :roots)))
+        (when (or tests? (not (root 1))) (mark! (root 0))))
+      (while (not (empty? waiting)) (for-each mark! (get links (key (pop! waiting)) [])))
+      reached)))
+
+(def (find-unused files &optional (levels {}))
+  "Findings, as lint/lint-text gives them, for definitions the program never uses.
+files are tables of :path and :text, with :api? when other programs may use a
+file's public names, and must be the whole program. levels maps rule names to
+:deny, :warn or :allow."
+  (let ((program {:namespaces {} :modules {} :definitions {} :order [] :pending [] :links [] :roots []})
+        (files (map (fn (file) (put file :test? (test-file? (file :path)))) files)))
+    (for-each (fn (file)
+                (put! file :found [] :context (lint/program-context (file :text) (file :path) levels))
+                (reduce (fn (space node) (add-form! program file space node))
+                        ;; A file with no ns form shares no names with others.
+                        (file :path)
+                        (filter (fn (node) (not (syntax/comment? node))) (array-to-list (syntax/parse (file :text))))))
+              files)
+    (for-each (fn (file) (note-module! program (file :path))) files)
+    (connect! program)
+    (for-each (fn (d) (when (and ((d :file) :api?) (not (d :private?))) (push! (program :roots) [d (d :test?)])))
+              (program :order))
+    ;; What is kept on purpose keeps what it uses.
+    (let ((used (reach program #f))
+          (tested (reach program #t)))
+      (for ((d :in (program :order)))
+        (unless (get used (key d))
+          (let ((rule (if (get tested (key d))
+                          "test-only-definition"
+                          "unused-definition")))
+            (when (lint/allowed? ((d :file) :context) rule (d :node)) (push! (program :roots) [d (d :test?)]))))))
+    (let ((used (reach program #f))
+          (tested (reach program #t)))
+      (for ((d :in (program :order)))
+        (let ((rule (cond
+                      ((not (get tested (key d))) "unused-definition")
+                      ((not (or (get used (key d)) (d :test?))) "test-only-definition")
+                      (else nil))))
+          (when (and rule (not (string-starts-with? (d :name) "_")))
+            (push! ((d :file) :found) {:rule rule :node (d :node) :name (d :name)})))))
+    (apply append (map (fn (file) (lint/program-findings (file :context) (file :found))) (array-to-list files)))))

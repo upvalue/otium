@@ -1,0 +1,80 @@
+;; otium unused [options] PATH...
+;; Report definitions that a program never uses. PATHs are the whole program,
+;; its tests included. Exit status 1 when a deny-level rule fires, or any rule
+;; with --deny-warnings.
+(require otium.process
+         (otium.diagnostics :as diagnostics)
+         (otium.lint :as lint)
+         (otium.syntax :as syntax)
+         (otium.tools.files :as files)
+         (otium.unused :as unused))
+
+(def usage
+  "usage: otium unused [--format=human|short|json] [--deny-warnings] [--allow RULE] [--warn RULE]
+                    [--deny RULE] [--api PATH]... PATH...
+
+PATHs are the whole program with its tests. Give libraries that other programs
+use with --api: their public names count as used.
+")
+
+(def- (fail! message)
+  (otium.process/write-error (str "otium unused: " message "\n"))
+  (exit 2))
+
+(def- (render format d)
+  (cond
+    ((equal? format "short") (diagnostics/render-short d))
+    ((equal? format "json") (diagnostics/render-json d))
+    (else (str (diagnostics/render d) "\n"))))
+
+(def (main arguments)
+  (let ((format "human")
+        (deny-warnings? #f)
+        (levels {})
+        (sources []))
+    (def (add! path api?)
+      (unless (or (file-exists? path) (file-directory? path)) (fail! (str "no such file: " path)))
+      (for-each (fn (file)
+                  (let ((text (read-file file)))
+                    ;; Tests keep broken files on purpose.
+                    (try
+                      (begin
+                        (syntax/parse text)
+                        (push! sources {:path file :text text :api? api?}))
+                      (catch (error? problem)
+                        (otium.process/write-error (str "otium unused: skipped "
+                                                        file
+                                                        ": "
+                                                        (condition-message problem)
+                                                        "\n"))))))
+                (files/source-files (list path))))
+    (let loop ((rest arguments))
+      (when (pair? rest)
+        (let ((argument (car rest))
+              (value (fn ()
+                       (when (null? (cdr rest)) (fail! (str argument " requires a value")))
+                       (cadr rest))))
+          (cond
+            ((string-starts-with? argument "--format=")
+             (set! format (substring argument 9))
+             (unless (member format '("human" "short" "json")) (fail! (str "unknown format " format)))
+             (loop (cdr rest)))
+            ((equal? argument "--deny-warnings") (set! deny-warnings? #t) (loop (cdr rest)))
+            ((equal? argument "--api") (add! (value) #t) (loop (cddr rest)))
+            ((member argument '("--allow" "--warn" "--deny"))
+             (unless (lint/rule-named (value)) (fail! (str "no lint rule named " (value))))
+             (put! levels (value) (keyword (substring argument 2)))
+             (loop (cddr rest)))
+            ((member argument '("-h" "--help")) (print usage) (exit 0))
+            ((string-starts-with? argument "--") (fail! (str "unknown option " argument "\n" usage)))
+            (else (add! argument #f) (loop (cdr rest)))))))
+    (when (empty? sources) (fail! (str "no paths\n" usage)))
+    (let ((found (unused/find-unused sources levels)))
+      (for-each (fn (d) (print (render format d))) found)
+      (when (and (equal? format "human") (pair? found))
+        (otium.process/write-error (str "unused: " (length found) " findings\n")))
+      (if (or (exists (fn (d) (eq? (d :severity) :error)) found) (and deny-warnings? (pair? found)))
+          1
+          0))))
+
+(exit (main (otium.process/arguments)))

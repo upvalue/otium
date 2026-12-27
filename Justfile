@@ -67,6 +67,10 @@ fmt *args:
 lint *args:
     @if [ "$#" -eq 0 ]; then set -- lib examples benchmarks manse llm agent tui; fi; OTIUM_PATH="{{justfile_directory()}}${OTIUM_PATH:+:$OTIUM_PATH}" ./otium lint "$@"
 
+# Find definitions that nothing in the libraries and programs uses
+unused *args:
+    @./otium unused {{args}} --api lib --api llm --api tui manse agent tests/agent
+
 # Format C sources with clang-format, or check with --check
 format-c *args:
     c/tools/format-c {{args}}

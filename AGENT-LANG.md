@@ -106,8 +106,8 @@ Prefer expressing features in Otium over adding runtime escape hatches.
   namespace must match the requested module name.
 - The library has two namespaces, always on the load path. `otium.*` works with
   nothing else installed, apart from the operating system. `ext.*`, in `lib/ext/`,
-  may need another library: SDL, SQLite, Mbed TLS (for `ext.http`, and `ext.llm`
-  on top of it). `ext` may require `otium`, never the reverse. `otium.ui` has
+  may need another library: SDL, SQLite, libghostty-vt (`ext.ghostty`), or Mbed
+  TLS (`ext.http`, and `ext.llm` on top of it). `ext` may require `otium`, never the reverse. `otium.ui` has
   widgets, `ext.ui.window` shows them in windows, and `otium.tui` in a terminal.
 - `:refer (name ...)` imports selected names; aliases keep dependencies explicit.
   Grouped requires and `(ns app.worker (:require (app.tools :as tools)))` also work.

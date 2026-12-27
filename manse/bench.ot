@@ -15,7 +15,7 @@
 (require (manse.strip :as strip))
 (require (manse.backend :as backend))
 (require (manse.workspaces :as groups))
-(require (manse.pty :as pty))
+(require (ext.pty :as pty))
 (require (manse.apps :as apps))
 
 (def frames 120)

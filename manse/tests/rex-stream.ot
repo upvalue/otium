@@ -1,8 +1,9 @@
 ;; Rex's terminal stream however the connection splits it: a snapshot, then
 ;; output with Rex's own messages in it.
 (require manse.backend :as backend)
-(require manse.ghostty :as g)
-(require manse.pty :as pty)
+(require ext.ghostty :as g)
+(require ext.pty :as pty)
+(require manse.websocket :as websocket)
 (require manse.rex :as rex)
 (require otium.ffi :as ffi)
 (require otium.test :refer (check report))
@@ -24,7 +25,7 @@
       (ffi/free! out)
       (ffi/free! size))))
 
-(rex/%load! (pty/native-candidates))
+(rex/%load! (websocket/native-candidates))
 
 (def first-term (g/new 80 24))
 

@@ -7,7 +7,7 @@
 
 ;; Terminals take the theme's default colours, and follow it when it changes.
 (require manse.apps.terminal :as terminal)
-(require manse.ghostty :as g)
+(require ext.ghostty :as g)
 
 (def app (make terminal/TerminalApp :backend nil :term (g/new 4 2)))
 

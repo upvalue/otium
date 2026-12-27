@@ -6,7 +6,7 @@
 (require otium.process :as process)
 (require manse.apps :as apps)
 (require manse.backend :as backend)
-(require manse.ghostty :as g)
+(require ext.ghostty :as g)
 (require manse.settings :as settings)
 (require manse.fonts :as fonts)
 (require manse.keyboard :as keyboard)
@@ -14,7 +14,7 @@
 
 (defclass TerminalApp
   :is apps/App
-  ;; What runs the program, a manse.backend/Backend, and the manse.ghostty
+  ;; What runs the program, a manse.backend/Backend, and the ext.ghostty
   ;; terminal showing its output. The app owns both.
   backend
   term

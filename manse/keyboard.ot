@@ -1,5 +1,5 @@
 (ns manse.keyboard)
-(require manse.ghostty :as g)
+(require ext.ghostty :as g)
 
 ;; SDL key names and the GhosttyKey each one sends.
 (def special-keys

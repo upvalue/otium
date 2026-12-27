@@ -11,8 +11,8 @@
 (require otium.ffi :as ffi)
 (require otium.json :as json)
 (require manse.backend :as backend)
-(require manse.ghostty :as g)
-(require manse.pty :as pty)
+(require ext.ghostty :as g)
+(require ext.pty :as pty)
 (require manse.websocket :as websocket)
 
 (ffi/defbindings native
@@ -66,7 +66,7 @@
 (def (connect! address)
   "Connect to the Rex server at address, a unix:// URL. There is no default, so that a test never reaches the server someone is working in."
   (disconnect!)
-  (unless native (%load! (pty/native-candidates)))
+  (unless native (%load! (websocket/native-candidates)))
   (let ((path (socket-path address))
         (chunks [])
         (connection {:path path

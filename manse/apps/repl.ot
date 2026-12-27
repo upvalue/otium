@@ -1,7 +1,7 @@
 (ns manse.apps.repl)
 (require manse.apps :as apps)
 (require manse.apps.terminal :as terminal)
-(require manse.ghostty :as ghostty)
+(require ext.ghostty :as ghostty)
 (require manse.program :as program)
 (require otium.dev :as dev)
 (require manse.apps.browser.inspect :as inspect)

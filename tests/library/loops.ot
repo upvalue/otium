@@ -102,7 +102,7 @@
              :found-b
              (next))))
 
-;; Reading a C-style iterator, like manse/ghostty.ot's row walk.
+;; Reading a C-style iterator, like ext/ghostty.ot's row walk.
 (let ((rows [:r0 :r1 :r2])
       (cursor 0))
   (check "a loop with no driver that ends"

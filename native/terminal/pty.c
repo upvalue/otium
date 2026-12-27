@@ -1,9 +1,9 @@
-// Process and terminal operations manse cannot do through the FFI.
+// Process and terminal operations ext.pty cannot do through the FFI.
 //
 // Starting a child on a PTY needs setsid and TIOCSCTTY between fork and exec,
 // where only async-signal-safe calls are allowed; macOS's posix_spawn has no
 // file action for a controlling terminal. Everything else about PTYs lives in
-// manse/pty.ot.
+// ext/pty.ot.
 
 // NSIG is a BSD name glibc hides in strict C.
 #ifndef _DEFAULT_SOURCE
@@ -22,16 +22,15 @@ extern char** environ;
 // Platform values the FFI side would otherwise hard-code: the flags for opening
 // either end of a PTY, and the process environment (macOS has no environ symbol
 // for dlsym, only _NSGetEnviron; Linux has no _NSGetEnviron).
-int manse_pty_open_flags(void) { return O_RDWR | O_NOCTTY; }
+int ot_pty_open_flags(void) { return O_RDWR | O_NOCTTY; }
 
-char** manse_pty_environ(void) { return environ; }
+char** ot_pty_environ(void) { return environ; }
 
 // Fork, give the child tty_path as its controlling terminal and standard
 // streams, and exec path. Returns the child's pid, or -errno if fork fails.
 // A failure in the child after fork exits it with status 126, or 127 if exec
 // fails; the parent sees that through waitpid.
-int manse_pty_spawn(const char* path, char* const argv[], char* const envp[],
-                    const char* tty_path) {
+int ot_pty_spawn(const char* path, char* const argv[], char* const envp[], const char* tty_path) {
   pid_t pid = fork();
   if (pid < 0) return -errno;
   if (pid > 0) return pid;
@@ -63,7 +62,7 @@ int manse_pty_spawn(const char* path, char* const argv[], char* const envp[],
 }
 
 // Set the PTY's size in cells and pixels. Returns 0 or -errno.
-int manse_pty_resize(int fd, int cols, int rows, int width, int height) {
+int ot_pty_resize(int fd, int cols, int rows, int width, int height) {
   struct winsize size = {
       .ws_row = (unsigned short)rows,
       .ws_col = (unsigned short)cols,
@@ -74,14 +73,14 @@ int manse_pty_resize(int fd, int cols, int rows, int width, int height) {
 }
 
 // Whether the PTY turns its interrupt character into a signal: 1, 0, or -errno.
-int manse_pty_signals(int fd) {
+int ot_pty_signals(int fd) {
   struct termios t;
   if (tcgetattr(fd, &t) < 0) return -errno;
   return (t.c_lflag & ISIG) ? 1 : 0;
 }
 
 // Preserve errno before returning through the FFI.
-long manse_pty_write(int fd, const void* data, size_t size) {
+long ot_pty_write(int fd, const void* data, size_t size) {
   ssize_t n;
   do {
     n = write(fd, data, size);
@@ -89,7 +88,7 @@ long manse_pty_write(int fd, const void* data, size_t size) {
   return n < 0 ? -errno : n;
 }
 
-int manse_pty_waitpid(int pid, int* status, int flags) {
+int ot_pty_waitpid(int pid, int* status, int flags) {
   int result;
   do {
     result = waitpid(pid, status, flags);

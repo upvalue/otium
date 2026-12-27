@@ -1,7 +1,7 @@
 (ns manse.websocket)
 
 ;; A WebSocket client for servers on Unix sockets. Input is read on a thread
-;; in manse/native/reader.c and parsed here by pump!, on the UI thread, so
+;; in native/terminal/reader.c and parsed here by pump!, on the UI thread, so
 ;; nothing waits. There is no TLS or compression, which local servers don't
 ;; need. Handlers are called from pump!:
 ;;
@@ -12,12 +12,16 @@
 
 (require otium.ffi :as ffi)
 (require otium.time :as time)
-(require manse.pty :as pty)
+(require ext.pty :as pty)
 
 (ffi/defbindings native
                  %load!
                  ((private %connect) "manse_socket_connect" (utf8) int #t)
                  ((private %send) "manse_socket_send" (int pointer size-t) int #t))
+
+(def (native-candidates)
+  "Where Manse's own native library is, built along with Otium."
+  (ffi/built-library "manse/native/manse-native"))
 
 (def- TEXT 1)
 
@@ -34,7 +38,7 @@
 
 (def (open! path target protocol handlers)
   "Connect to target, such as /api/control, on the server at the socket path."
-  (unless native (%load! (pty/native-candidates)))
+  (unless native (%load! (native-candidates)))
   (let ((fd (%connect path)))
     (when (< fd 0) (error (str "websocket: cannot connect to " path) fd))
     (let ((ws {:source (pty/read-descriptor fd)

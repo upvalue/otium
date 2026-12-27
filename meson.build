@@ -188,6 +188,9 @@ subdir('manse/native')
 # The terminal UI library.
 subdir('native/tui')
 
+# Terminals for programs to run in.
+subdir('native/terminal')
+
 # Tests. tests/run lists the tests defined in tests.py files, and each runs as
 # tests/run NAME from the source root; the launcher finds this build through
 # OTIUM_BUILD.

@@ -1,5 +1,5 @@
 ;; libghostty-vt bindings: layouts, text, colours, cursor and write_pty replies.
-(require manse.ghostty :as g)
+(require ext.ghostty :as g)
 (require otium.test :refer (check report))
 
 (g/load!)

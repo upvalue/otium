@@ -44,7 +44,7 @@ typedef struct {
   // The errno that ended the stream, or 0 for an ordinary end.
   int error;
   Uint32 wake_event;
-} manse_reader;
+} ot_reader;
 
 static int64_t now_ns(void) {
   struct timespec t;
@@ -52,7 +52,7 @@ static int64_t now_ns(void) {
   return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
-static void push_wake(manse_reader* r) {
+static void push_wake(ot_reader* r) {
   if (!r->wake_event) return;
   SDL_Event event;
   SDL_zero(event);
@@ -61,7 +61,7 @@ static void push_wake(manse_reader* r) {
 }
 
 // 1 when the PTY is readable or hung up, 0 on timeout, -1 when asked to quit.
-static int wait_readable(manse_reader* r, int timeout_ms) {
+static int wait_readable(ot_reader* r, int timeout_ms) {
   struct pollfd fds[2] = {{.fd = r->fd, .events = POLLIN}, {.fd = r->quit[0], .events = POLLIN}};
   for (;;) {
     int n = poll(fds, 2, timeout_ms);
@@ -74,7 +74,7 @@ static int wait_readable(manse_reader* r, int timeout_ms) {
 
 // Fill one batch. Returns its length, or -1 when asked to quit. Sets *error
 // to an errno, or 0, when the stream ends; leaves it at -1 otherwise.
-static long gather(manse_reader* r, uint8_t* batch, int* error) {
+static long gather(ot_reader* r, uint8_t* batch, int* error) {
   size_t total = 0;
   int64_t deadline = 0;
   for (;;) {
@@ -104,10 +104,11 @@ static long gather(manse_reader* r, uint8_t* batch, int* error) {
 }
 
 static void* run(void* arg) {
-  manse_reader* r = arg;
+  ot_reader* r = arg;
   for (;;) {
     pthread_mutex_lock(&r->mutex);
-    while (r->head - r->tail == BATCHES && !r->stopping) pthread_cond_wait(&r->slot_free, &r->mutex);
+    while (r->head - r->tail == BATCHES && !r->stopping)
+      pthread_cond_wait(&r->slot_free, &r->mutex);
     bool stopping = r->stopping;
     unsigned slot = r->head % BATCHES;
     pthread_mutex_unlock(&r->mutex);
@@ -135,7 +136,7 @@ static void* run(void* arg) {
   return NULL;
 }
 
-static void release(manse_reader* r) {
+static void release(ot_reader* r) {
   if (r->quit[0] >= 0) close(r->quit[0]);
   if (r->quit[1] >= 0) close(r->quit[1]);
   free(r->batches);
@@ -143,9 +144,9 @@ static void release(manse_reader* r) {
 }
 
 // Start reading fd. Returns NULL with errno set on failure.
-manse_reader* manse_reader_start(int fd) {
+ot_reader* ot_reader_start(int fd) {
   static SDL_AtomicU32 wake_event;
-  manse_reader* r = calloc(1, sizeof *r);
+  ot_reader* r = calloc(1, sizeof *r);
   if (!r) return NULL;
   r->fd = fd;
   r->quit[0] = r->quit[1] = -1;
@@ -188,7 +189,7 @@ manse_reader* manse_reader_start(int fd) {
 
 // The oldest unconsumed batch: its length, with its address in *data. 0 when
 // none is ready, -1 when the stream has ended and every batch is consumed.
-long manse_reader_peek(manse_reader* r, uint8_t** data) {
+long ot_reader_peek(ot_reader* r, uint8_t** data) {
   long n;
   pthread_mutex_lock(&r->mutex);
   if (r->head != r->tail) {
@@ -205,7 +206,7 @@ long manse_reader_peek(manse_reader* r, uint8_t** data) {
 }
 
 // Release the batch peek returned, for the thread to fill again.
-void manse_reader_consume(manse_reader* r) {
+void ot_reader_consume(ot_reader* r) {
   pthread_mutex_lock(&r->mutex);
   if (r->head != r->tail) {
     r->tail++;
@@ -215,7 +216,7 @@ void manse_reader_consume(manse_reader* r) {
 }
 
 // The errno that ended the stream, or 0.
-int manse_reader_error(manse_reader* r) {
+int ot_reader_error(ot_reader* r) {
   pthread_mutex_lock(&r->mutex);
   int error = r->error;
   pthread_mutex_unlock(&r->mutex);
@@ -223,12 +224,10 @@ int manse_reader_error(manse_reader* r) {
 }
 
 // Wake the UI loop again, for a caller that leaves batches unconsumed.
-void manse_reader_wake(manse_reader* r) {
-  push_wake(r);
-}
+void ot_reader_wake(ot_reader* r) { push_wake(r); }
 
 // Stop the thread and free the reader. Call before closing the fd.
-void manse_reader_stop(manse_reader* r) {
+void ot_reader_stop(ot_reader* r) {
   if (!r) return;
   pthread_mutex_lock(&r->mutex);
   r->stopping = true;

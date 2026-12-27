@@ -1,7 +1,7 @@
 (ns manse.backend)
 (require otium.time :as time)
-(require manse.ghostty :as g)
-(require manse.pty :as pty)
+(require ext.ghostty :as g)
+(require ext.pty :as pty)
 
 ;; The program at the other end of a terminal. PtyBackend is for one on the far
 ;; end of a PTY: Otium code on a green thread, through manse.program, or a child
@@ -47,7 +47,7 @@
   pty)
 
 (def (for-pty p)
-  "A backend for p, a manse.pty PTY, whatever runs on its far end."
+  "A backend for p, a ext.pty PTY, whatever runs on its far end."
   (make PtyBackend :pty p))
 
 ;; lint: allow(test-only-definition) tests and benchmarks drive terminals with real programs

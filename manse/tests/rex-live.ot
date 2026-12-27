@@ -2,7 +2,7 @@
 ;; tests/manse/tests.py starts a private one.
 (require manse.apps :as apps)
 (require manse.apps.terminal :as terminal)
-(require manse.ghostty :as g)
+(require ext.ghostty :as g)
 (require manse.rex :as rex)
 (require manse.backend :as backend)
 (require otium.memory :as memory)

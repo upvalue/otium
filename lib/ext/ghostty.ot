@@ -1,7 +1,10 @@
-(ns manse.ghostty)
+(ns ext.ghostty)
+"Ghostty's terminal engine, libghostty-vt: feed `write!` what a program prints
+and read back the screen. These are prototype bindings, and need libghostty-vt
+and SDL3."
 
-;; Prototype bindings to libghostty-vt: terminal state, the render state and
-;; its row/cell iterators, and the write_pty effect. Constants and signatures
+;; Terminal state, the render state and its row/cell iterators, and the
+;; write_pty effect. Constants and signatures
 ;; follow the installed libghostty-vt headers.
 
 (require otium.ffi :as ffi)
@@ -9,7 +12,7 @@
 (require otium.path :as path)
 (require otium.process :as process)
 (require otium.json :as json)
-(require manse.pty :as pty)
+(require ext.pty :as pty)
 
 ;; Constants from libghostty-vt's enums. enum records each under its C names
 ;; and returns it; check-enums! compares them with the library's own description.
@@ -111,11 +114,11 @@
 
 (def- CELL-FG-COLOR (enum "GhosttyRenderStateRowCellsData" "FG_COLOR" 6))
 
-;; manse/native/cells.c uses these; check-enums! covers them for it.
+;; native/terminal/cells.c uses these; check-enums! covers them for it.
 (enum "GhosttyRenderStateRowCellsData" "HAS_STYLING" 8)
 (enum "GhosttyRenderStateRowCellsData" "GRAPHEMES_UTF8" 9)
 
-;; GhosttyKey codes by C name, for the keys manse.keyboard sends.
+;; GhosttyKey codes by C name, for encode-key.
 (def- key-codes {})
 
 (for ((entry :in '(("BACKQUOTE" 1)
@@ -215,7 +218,7 @@
 
 (def GString (layout "GhosttyString" '((ptr pointer) (len size-t))))
 
-;; manse/native/cells.c uses this one.
+;; native/terminal/cells.c uses this one.
 (layout "GhosttyBuffer" '((ptr pointer) (cap size-t) (len size-t)))
 
 ;; Style's bool flags, bold to overline, sit in eight consecutive bytes: read
@@ -316,12 +319,12 @@
                  ((private %cells-next) "ghostty_render_state_row_cells_next" (pointer) bool #f)
                  ((private %cell-get) "ghostty_render_state_row_cells_get" (pointer int pointer) int #f))
 
-;; manse/native/cells.c walks a row of cells in one call.
+;; native/terminal/cells.c walks a row of cells in one call.
 (ffi/defbindings cells-library
                  %load-cells!
-                 ((private %cells-open) "manse_cells_open" (utf8) int #f)
+                 ((private %cells-open) "ot_cells_open" (utf8) int #f)
                  ((private %row-runs)
-                  "manse_row_runs"
+                  "ot_row_runs"
                   (pointer pointer u32 u32 pointer int pointer int pointer int pointer)
                   int
                   #f))
@@ -338,8 +341,8 @@
 (when library (by-value-bindings!))
 
 (def (library-candidates)
-  "MANSE_GHOSTTY_LIBRARY when set, with no fallback; otherwise loader names and Nix profiles."
-  (let ((override (process/getenv "MANSE_GHOSTTY_LIBRARY")))
+  "OTIUM_GHOSTTY_LIBRARY when set, with no fallback; otherwise loader names and Nix profiles."
+  (let ((override (process/getenv "OTIUM_GHOSTTY_LIBRARY")))
     (if override
         (list override)
         (let ((home (file/home)))
@@ -364,9 +367,9 @@
   (unless cells-library
     (%load-cells! (pty/native-candidates))
     (unless (exists (fn (name) (= 1 (%cells-open name))) (library-candidates))
-      (error "manse-native cannot use libghostty-vt")))
+      (error "terminal-native cannot use libghostty-vt")))
   (when (eq? (get (build-info) :optimize) :debug)
-    (process/write-error "manse: libghostty-vt is a debug build and will be slow\n"))
+    (process/write-error "ghostty: libghostty-vt is a debug build and will be slow\n"))
   library)
 
 (def- (read-gstring p)
@@ -767,7 +770,7 @@ program's queries, so this one no longer replies to them."
       (f y (ffi/ref scratch 'bool 0))
       (loop (+ y 1)))))
 
-;; Buffers for manse_row_runs: a row's UTF-8, and up to capacity runs and
+;; Buffers for ot_row_runs: a row's UTF-8, and up to capacity runs and
 ;; spans.
 (def- (runs-buffers! term capacity text-capacity)
   (for-each (fn (k) (when (term k) (ffi/free! (term k)))) '(:run-text :runs :spans :run-counts))

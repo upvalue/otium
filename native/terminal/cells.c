@@ -3,15 +3,16 @@
 //
 // Walking cells from Otium costs several FFI calls per cell: about 4.5 ms a
 // frame for a 200x60 grid that scrolls, most of the terminal's paint time.
-// This walks the row here and hands back what manse.apps.terminal/paint-row draws:
+// This walks the row here and hands back what a painter draws, as in
+// manse/apps/terminal.ot:
 // runs of cells sharing a foreground colour and style, their graphemes
 // separated by 0x1F so each can be placed in its own column, and spans of
 // cells sharing a background.
 //
-// libghostty-vt is found when Manse starts, and its headers are often not
+// libghostty-vt is found when the program starts, and its headers are often not
 // installed with it, so this looks its functions up and declares what it uses
-// of them. manse.ghostty declares the same layouts and values, and
-// manse/tests/ghostty.ot compares those with the library's own description.
+// of them. ext.ghostty declares the same layouts and values, and
+// tests/terminal/ghostty.ot compares those with the library's own description.
 
 #include <dlfcn.h>
 #include <stdbool.h>
@@ -19,7 +20,7 @@
 #include <stdint.h>
 #include <string.h>
 
-// Style flags, as manse.ghostty defines them.
+// Style flags, as ext.ghostty defines them.
 enum { BOLD = 1, ITALIC = 2, FAINT = 4, INVERSE = 8, INVISIBLE = 16, STRIKE = 32, UNDERLINE = 64 };
 
 // Flags that change how a run is drawn, so they end it.
@@ -71,7 +72,7 @@ static bool (*cells_next)(void* cells);
 static int (*cells_get)(void* cells, int key, void* out);
 
 // Look the functions up in the library at path. Returns whether it has them.
-int manse_cells_open(const char* path) {
+int ot_cells_open(const char* path) {
   void* library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
   if (!library) return 0;
   *(void**)&row_get = dlsym(library, "ghostty_render_state_row_get");
@@ -100,9 +101,9 @@ static uint32_t style_flags(const cell_style* s) {
 // codepoint count, RGBA, style flags) and spans with (first column, end
 // column, RGBA), and counts with the number of runs, spans and text bytes.
 // Returns 0, -2 when a buffer is too small and -3 when libghostty-vt fails.
-int manse_row_runs(void* rows, void* row_cells, uint32_t default_fg, uint32_t default_bg,
-                   uint8_t* text, int32_t text_cap, uint32_t* runs, int32_t run_cap,
-                   uint32_t* spans, int32_t span_cap, int32_t* counts) {
+int ot_row_runs(void* rows, void* row_cells, uint32_t default_fg, uint32_t default_bg,
+                uint8_t* text, int32_t text_cap, uint32_t* runs, int32_t run_cap, uint32_t* spans,
+                int32_t span_cap, int32_t* counts) {
   void* cells = row_cells;
   if (row_get(rows, ROW_CELLS, &cells) != SUCCESS) return -3;
   int32_t len = 0, codepoints = 0, run_count = 0, span_count = 0;

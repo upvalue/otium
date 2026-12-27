@@ -1,6 +1,6 @@
 (ns manse.program)
 (require otium.thread :as thread)
-(require manse.pty :as pty)
+(require ext.pty :as pty)
 (require manse.backend :as backend)
 
 ;; Programs that run inside Manse on a green thread, on the far end of a real

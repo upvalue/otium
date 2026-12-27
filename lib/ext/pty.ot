@@ -1,10 +1,12 @@
-(ns manse.pty)
+(ns ext.pty)
+"Pseudo-terminals: open a PTY, start a child on it, read and write the
+controlling side, resize, and reap. Needs SDL3, whose event loop is woken when
+output arrives."
 
-;; Pseudo-terminals: open a PTY, start a child on it, read and write the
-;; controlling side, resize, and reap. The far end can instead be Otium code
-;; on a green thread; see manse.program. Spawning, resizing and terminal modes
-;; go through manse/native/pty.c. Output is read on a thread in
-;; manse/native/reader.c and taken here in batches. Platform constants come
+;; The far end can instead be Otium code on a green thread, as manse/program.ot
+;; does. Spawning, resizing and terminal modes
+;; go through native/terminal/pty.c. Output is read on a thread in
+;; native/terminal/reader.c and taken here in batches. Platform constants come
 ;; from the native library.
 
 (require otium.ffi :as ffi)
@@ -22,23 +24,23 @@
 
 (ffi/defbindings native
                  %load-native!
-                 ((private %open-flags) "manse_pty_open_flags" () int #f)
-                 ((private %environ) "manse_pty_environ" () pointer #f)
-                 ((private %waitpid) "manse_pty_waitpid" (int pointer int) int #t)
-                 ((private %write) "manse_pty_write" (int pointer size-t) long #t)
-                 ((private %spawn) "manse_pty_spawn" (utf8 pointer pointer utf8) int #t)
-                 ((private %resize) "manse_pty_resize" (int int int int int) int #t)
-                 ((private %signals) "manse_pty_signals" (int) int #t)
-                 ((private %reader-start) "manse_reader_start" (int) pointer #t)
-                 ((private %reader-stop) "manse_reader_stop" (pointer) void #t)
-                 ((private %reader-peek) "manse_reader_peek" (pointer pointer) long #f)
-                 ((private %reader-consume) "manse_reader_consume" (pointer) void #f)
-                 ((private %reader-error) "manse_reader_error" (pointer) int #f)
-                 ((private %reader-wake) "manse_reader_wake" (pointer) void #f))
+                 ((private %open-flags) "ot_pty_open_flags" () int #f)
+                 ((private %environ) "ot_pty_environ" () pointer #f)
+                 ((private %waitpid) "ot_pty_waitpid" (int pointer int) int #t)
+                 ((private %write) "ot_pty_write" (int pointer size-t) long #t)
+                 ((private %spawn) "ot_pty_spawn" (utf8 pointer pointer utf8) int #t)
+                 ((private %resize) "ot_pty_resize" (int int int int int) int #t)
+                 ((private %signals) "ot_pty_signals" (int) int #t)
+                 ((private %reader-start) "ot_reader_start" (int) pointer #t)
+                 ((private %reader-stop) "ot_reader_stop" (pointer) void #t)
+                 ((private %reader-peek) "ot_reader_peek" (pointer pointer) long #f)
+                 ((private %reader-consume) "ot_reader_consume" (pointer) void #f)
+                 ((private %reader-error) "ot_reader_error" (pointer) int #f)
+                 ((private %reader-wake) "ot_reader_wake" (pointer) void #f))
 
 (def (native-candidates)
-  "MANSE_NATIVE_LIBRARY when set; otherwise the Meson build in OTIUM_BUILD, which ./otium sets."
-  (ffi/built-library "manse/native/manse-native" "MANSE_NATIVE_LIBRARY"))
+  "OTIUM_TERMINAL_LIBRARY when set; otherwise the Meson build in OTIUM_BUILD, which ./otium sets."
+  (ffi/built-library "native/terminal/terminal-native" "OTIUM_TERMINAL_LIBRARY"))
 
 (def (load!)
   (unless libc (%load! ffi/c-library))

@@ -88,7 +88,7 @@
 (put! (get (s :row-caches) 0) :id 1000000)
 (draw! "")
 (check "missing recording is rebuilt" 1 row-paints)
-(ns manse.ghostty)
+(ns ext.ghostty)
 
 ;; lint: allow(unbound-name) This test enters the already loaded Ghostty namespace.
 (def saved-colors colors)
@@ -100,7 +100,7 @@
 (check "default colour change paints every row" (term :rows) row-paints)
 (draw! "")
 (check "equal colours reuse rows" 0 row-paints)
-(ns manse.ghostty)
+(ns ext.ghostty)
 
 ;; lint: allow(unbound-name) Restore the loaded namespace binding.
 (set! colors saved-colors)

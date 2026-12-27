@@ -19,6 +19,7 @@
 (require llm.chat :as llm)
 (require otium.cli :as cli)
 (require otium.process :as process)
+(require otium.uuid :as uuid)
 
 ;; --- Words ------------------------------------------------------------------
 
@@ -136,11 +137,15 @@
       (else (refuse "set OPENROUTER_API_KEY, or LLM_URL for another server")))))
 
 ;; Claude models on OpenRouter reuse earlier work only when asked to. Others do
-;; it by themselves.
-(def- (request-for model)
-  (if (and (string-starts-with? model "anthropic/") (not (process/getenv "LLM_URL")))
-      {:cache-control {"type" "ephemeral"}}
-      {}))
+;; it by themselves. The id has OpenRouter send all of a conversation to the same
+;; place, where that work is. Other servers may not know these options.
+(def (request-for model id)
+  "The options for requests to a model, in the conversation with that id."
+  (let ((request {}))
+    (unless (process/getenv "LLM_URL")
+      (put! request :session-id id)
+      (when (string-starts-with? model "anthropic/") (put! request :cache-control {"type" "ephemeral"})))
+    request))
 
 (def- (start-plugins arguments settings)
   (try
@@ -157,7 +162,11 @@
   "Start an agent as the command line asks. Its events go to the calling thread."
   (let ((model (or (cli/ref arguments 'model) (process/getenv "AGENT_MODEL"))))
     (unless model (refuse "say which model to use, with --model or AGENT_MODEL"))
-    (let ((settings {:provider (provider) :model model :request (request-for model)}))
+    (let ((session (session-for arguments))
+          (id (if session
+                  (session :id)
+                  (uuid/v7)))
+          (settings {:provider (provider) :model model :request (request-for model id)}))
       (try
         (agent/start {:provider (settings :provider)
                       :model model
@@ -165,6 +174,6 @@
                       :tools [shell/tool]
                       :ask? (not (cli/ref arguments 'yes))
                       :plugins (start-plugins arguments settings)
-                      :session (session-for arguments)
+                      :session session
                       :request (settings :request)})
         (catch (error? c) (refuse (condition-message c)))))))

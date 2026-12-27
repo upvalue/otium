@@ -19,9 +19,12 @@
 (require otium.process :as process)
 (require otium.sqlite :as sql)
 (require otium.thread :as thread)
+(require otium.uuid :as uuid)
 
 (defclass Session
   path
+  ;; A UUID, for whoever the conversation has to be told apart for.
+  id
   ;; The open file, or nil. A new one is made with the first thing to save, so
   ;; that an agent nobody talks to leaves nothing behind.
   (db :init nil))
@@ -51,12 +54,21 @@
 (def- (place)
   (path/join (home) (string-replace (string-replace (current-directory) "%" "%25") "/" "%2F")))
 
-;; When a session was started is in its name, so that they sort by it.
+;; A session's name is when it was started, so that they sort by it, and its id.
 (def- STAMP "%Y-%m-%dT%H-%M-%S")
 
 (def (new-session)
   "A session for work in the current directory. Its file is made when there is something to save."
-  (make Session :path (path/join (place) (str (date/format (date/now) STAMP) "-" (process/id) ".sqlite"))))
+  (let ((id (uuid/v7)))
+    (make Session :id id :path (path/join (place) (str (date/format (date/now) STAMP) "-" id ".sqlite")))))
+
+;; The id in a name. Names used to have the number of a process there, and those
+;; sessions get a new id each time.
+(def- (id-in name)
+  (let ((text (substring (path/stem name) (min 20 (string-length (path/stem name))))))
+    (if (uuid/uuid? text)
+        text
+        (uuid/v7))))
 
 (def (latest-session)
   "The last session that was started in the current directory, or nil."
@@ -64,7 +76,7 @@
         (names (if (file-exists? directory)
                    (filter (fn (name) (equal? (path/extension name) ".sqlite")) (list-directory directory))
                    [])))
-    (unless (empty? names) (make Session :path (path/join directory (last names))))))
+    (unless (empty? names) (make Session :id (id-in (last names)) :path (path/join directory (last names))))))
 
 (def (saved? session)
   "Whether a session has anything in it."

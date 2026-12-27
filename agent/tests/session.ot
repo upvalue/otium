@@ -1,6 +1,9 @@
 ;; Run by tests/agent/tests.py, with AGENT_SESSIONS set to a directory of its own.
 (require agent.session :as session)
+(require agent.setup :as setup)
+(require otium.process :as process)
 (require otium.test :refer (check fails? report))
+(require otium.uuid :as uuid)
 
 (def (user text)
   {"role" "user" "content" text})
@@ -37,6 +40,8 @@
          (session/load! other)
          (catch (error? c) (condition-message c))))
 (session/close! s)
+(check "it has an id" #t (uuid/uuid? (s :id)))
+(check "which stays" (s :id) (other :id))
 
 (let ((saved (session/load! other)))
   (check "messages" ["a" "b" "c"] (texts (saved :messages)))
@@ -57,4 +62,12 @@
   (check "nothing waits" [] (saved :waiting))
   (check "the turn is over" #f ((saved :facts) "working")))
 (session/close! other)
+
+;; Only OpenRouter is told the id.
+(process/setenv! "LLM_URL" nil)
+(let ((request (setup/request-for "anthropic/x" "the id")))
+  (check "OpenRouter gets the id" "the id" (request :session-id))
+  (check "and is asked to cache" #t (table? (request :cache-control))))
+(process/setenv! "LLM_URL" "http://localhost")
+(check "others don't" "{}" (str (setup/request-for "anthropic/x" "the id")))
 (report "agent session")

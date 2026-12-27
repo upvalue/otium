@@ -1,6 +1,6 @@
 (require manse.layout :as layout)
 (require otium.test :refer (check fails? report))
-(require otium.sqlite :as sql)
+(require ext.sqlite :as sql)
 (require otium.process :as process)
 
 (def saved

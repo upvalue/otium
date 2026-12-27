@@ -1,6 +1,6 @@
 (ns ui.paint)
 (require (otium.ui :as ui))
-(require (otium.gfx :as gfx))
+(require (ext.gfx :as gfx))
 
 ;; Pixel probes cover ordered blending and clipping through the widget wrapper.
 (defclass Probe

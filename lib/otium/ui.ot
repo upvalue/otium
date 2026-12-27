@@ -1,12 +1,13 @@
 (ns otium.ui)
-"Widgets, retained trees, and window lifecycle for Otium applications.
+"Widgets and retained trees for Otium applications.
 
-Build views from widget descriptions, then use `open`, `set-view!`, and `run`
-to display them. `reconcile!` updates a retained tree while preserving matching
-widget instances. Widgets provide methods for measurement, painting, and events.
+Build views from widget descriptions. `reconcile!` updates a retained tree while
+preserving matching widget instances. Widgets provide methods for measurement,
+painting, and events.
 
-Layout and drawing are supplied by otium.ui.gpu. Native window and GPU support
-are loaded when needed; requiring this module alone does not open a window."
+Nothing here needs a library from outside Otium. To show a view in a window, use
+`open`, `run` and `close!` from ext.ui.window with `set-view!`; in a terminal, use
+otium.tui."
 
 ;; Base type for UI widgets. Specialize `build`, `measure`, `paint`, and
 ;; `handle-event` to define a widget. Abstract types cannot be instantiated.
@@ -827,17 +828,6 @@ smoothing. Within a quarter pixel, return target."
   "Return the open window handles, including their retained trees."
   open-windows)
 
-(def- (window-call name arguments)
-  (eval '(require otium.ui.window))
-  (apply (eval (string->symbol (str "otium.ui.window/" name))) arguments))
-
-(def (open options)
-  "Open a window. Call set-view! to install its view, then run."
-  (window-call "open" (list options)))
-
-(def (close! window)
-  (window-call "close!" (list window)))
-
 (defonce %wake {:woken? #f})
 
 (def (wake!)
@@ -855,10 +845,6 @@ smoothing. Within a quarter pixel, return target."
   (invalidate! window)
   (set! (window :view) view)
   window)
-
-(def (run)
-  "Service events and development requests until the last window closes."
-  (window-call "run" '()))
 
 (def (capture! window path)
   "Save the next successfully rendered frame as PNG or BMP."

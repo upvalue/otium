@@ -1,6 +1,6 @@
 (ns ui.interaction)
 (require (otium.ui :as ui))
-(require (otium.gfx :as gfx))
+(require (ext.gfx :as gfx))
 
 (defclass Tile
   :is ui/Widget

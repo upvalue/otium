@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
     "repo": ("All repository source and build scripts", ("",)),
     "core": ("Core library file", ("lib/otium/core.ot",)),
-    "lib": ("Otium standard library", ("lib/otium",)),
+    "lib": ("Otium standard library", ("lib/otium", "lib/ext")),
     "c": ("Runtime, without tests", ("c/src", "c/include")),
     "native": ("Native helpers and bindings", ("native",)),
     "manse": ("Manse application", ("manse",)),

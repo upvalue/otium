@@ -1,6 +1,6 @@
 (ns ui.renderer-contract)
-(require (otium.ui.native :as native))
-(require (otium.sdl :as sdl))
+(require (ext.ui.native :as native))
+(require (ext.sdl :as sdl))
 (require (ui.events :as events))
 (require (otium.process :as process))
 

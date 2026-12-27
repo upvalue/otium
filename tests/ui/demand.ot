@@ -1,9 +1,9 @@
 (require otium.ui :as ui)
-(require otium.ui.window :as window)
-(require otium.ui.native :as native)
-(require otium.ui.gpu :as gpu)
+(require ext.ui.window :as window)
+(require ext.ui.native :as native)
+(require ext.ui.gpu :as gpu)
 (require otium.ui.input :as input)
-(require otium.sdl :as sdl)
+(require ext.sdl :as sdl)
 (require otium.dev :as dev)
 (require otium.test :refer (check report))
 

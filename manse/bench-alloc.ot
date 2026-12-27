@@ -2,8 +2,9 @@
 ;; ./otium -L . manse/bench-alloc.ot
 (require otium.memory :as memory)
 (require otium.ui :as ui)
-(require otium.ui.gpu :as gpu)
-(require otium.ui.native :as native)
+(require ext.ui.window :as window)
+(require ext.ui.gpu :as gpu)
+(require ext.ui.native :as native)
 (require manse.workspace :as workspace)
 (require manse.backend :as backend)
 (require manse.apps.terminal :as terminal)
@@ -33,12 +34,12 @@
     (workspace/add-app! "Terminal" (terminal/open! (backend/spawn "/bin/sh" '("sh"))))
     (strip/focus-move! (workspace/active-strip) -2)
     (set! window
-          (ui/open {:title "Allocation benchmark"
-                    :width 900
-                    :height 800
-                    :headless #t
-                    :scale 2
-                    :background-color theme/BACKGROUND}))
+          (window/open {:title "Allocation benchmark"
+                        :width 900
+                        :height 800
+                        :headless #t
+                        :scale 2
+                        :background-color theme/BACKGROUND}))
     (put! workspace/workspace :window window)
     (ui/set-view! window (fn () (workspace/view (window :tree))))
     (dotimes (i 5)
@@ -52,5 +53,5 @@
                                (gpu/paint! (window :tree) (window :renderer) 900 800 theme/BACKGROUND)
                                (native/gpu-frame (window :renderer) ""))))
     (println :full-frame (average frame!)))
-  (when window (ui/close! window))
+  (when window (window/close! window))
   (for-each (fn (column) (workspace/close-app! (column :id))) (groups/columns (workspace/workspace :groups))))

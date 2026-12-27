@@ -2,5 +2,5 @@
 from harness import case
 
 for name in ('input', 'edit', 'views', 'ghostty', 'session'):
-    case('tui ' + name, f'tui/tests/{name}.ot', paths=['.'], needs=['ffi'],
+    case('tui ' + name, f'tests/tui/{name}.ot', paths=['.'], needs=['ffi'],
          contains=['checks passed'])

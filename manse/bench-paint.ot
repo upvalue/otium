@@ -5,13 +5,14 @@
 (ns manse.apps.terminal)
 (require otium.process :as process)
 (require otium.time :as time)
-(require (otium.ui.gpu :as gpu))
+(require (ext.ui.gpu :as gpu))
+(require (ext.ui.window :as window))
 
 (def width-px (string->number (process/getenv "W")))
 
 (def height-px (string->number (process/getenv "H")))
 
-(def w (ui/open {:title "paint" :width width-px :height height-px :headless #t :scale 2}))
+(def w (window/open {:title "paint" :width width-px :height height-px :headless #t :scale 2}))
 
 (def s (open! (backend/spawn "/bin/sh" (list "sh" "-c" "sleep 100"))))
 
@@ -80,4 +81,4 @@
 (g/write! term (str "\x1b;[" (term :rows) ";1H"))
 (run "scrolling    " :scroll)
 (apps/close! s)
-(ui/close! w)
+(window/close! w)

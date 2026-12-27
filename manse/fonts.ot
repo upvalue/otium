@@ -2,7 +2,7 @@
 (require otium.file :as file)
 (require otium.path :as path)
 (require otium.process :as process)
-(require otium.ui.native :as native)
+(require ext.ui.native :as native)
 
 (def (search-paths)
   "Standard macOS and Linux font directories. Missing directories are ignored during discovery."

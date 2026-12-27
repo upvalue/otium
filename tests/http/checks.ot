@@ -1,6 +1,6 @@
 ;; Run by tests/http/tests.py, which serves the paths used here.
-(require otium.http :as http)
-(require otium.http.connection :as connection)
+(require ext.http :as http)
+(require ext.http.connection :as connection)
 (require otium.ffi :as ffi)
 (require otium.json :as json)
 (require otium.process :as process)

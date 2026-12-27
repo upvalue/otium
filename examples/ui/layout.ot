@@ -1,6 +1,6 @@
 (ns ui.layout)
 (require (otium.ui :as ui))
-(require (otium.gfx :as gfx))
+(require (ext.gfx :as gfx))
 
 ;; A fixed-size custom widget: measure in Otium, lay out in Yoga, paint on SDL_GPU.
 (defclass Swatch

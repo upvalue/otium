@@ -1,0 +1,359 @@
+;; otium/tui/area.ot -- a text field of several lines.
+
+(ns otium.tui.area)
+
+(require otium.ui :as ui)
+(require otium.tui.edit :as edit)
+(require otium.tui.layout :as layout)
+(require otium.tui.screen :as screen)
+(require otium.tui.text :as text)
+
+;; Return submits; Shift+Return, Alt+Return and Ctrl+J start a new line. It
+;; grows with its text up to max-rows. on-up and on-down are called when the
+;; cursor is asked to leave by the top or the bottom, as for a history.
+;;
+;; Other keys are as in Emacs: otium/tui/edit.ot has them, in keymap. Alt with digits
+;; says how many times to do what comes next. Shortcuts of the program around
+;; it come first, except for the second key of two.
+(defclass TextArea
+  :is ui/Widget
+  (value :init "")
+  (placeholder :init "")
+  (on-change :init nil)
+  (on-submit :init nil)
+  (on-up :init nil)
+  (on-down :init nil)
+  (width :init -1)
+  (grow :init 0)
+  (max-rows :init 10)
+  ;; Where the cursor is, as a character of value.
+  (cursor :init 0 :state #t)
+  (seen :init nil :state #t)
+  ;; The first row that shows, and the column Up and Down try to keep to.
+  (top :init 0 :state #t)
+  (goal :init nil :state #t)
+  ;; The width it was last laid out in.
+  (columns :init 80 :state #t)
+  ;; For otium.tui.edit.
+  (mark :init nil :state #t)
+  (region? :init #f :state #t)
+  (undos :init [] :state #t)
+  (redos :init [] :state #t)
+  (last :init nil :state #t)
+  (now :init nil :state #t)
+  (yanked :init nil :state #t)
+  ;; What the next key belongs to: "Ctrl+X", or :zap for a character to look for.
+  (pending :init nil :state #t)
+  ;; How many times to do what comes next, or nil.
+  (count :init nil :state #t)
+  ;; Whether Shift with a key that moves made the region.
+  (shifted? :init #f :state #t)
+  ;; Whether the key that was pressed isn't for typing, so its text is dropped.
+  (drop-text? :init #f :state #t))
+
+(defmethod (ui/default-focusable? (w TextArea))
+  #t)
+
+(defmethod (ui/accepts-text? (w TextArea))
+  #t)
+
+(defmethod (ui/build (w TextArea))
+  (unless (equal? (w :seen) (w :value))
+    (if (w :seen)
+        (begin
+          (edit/replaced! w (w :seen))
+          (set! (w :pending) nil)
+          (set! (w :count) nil))
+        (set! (w :cursor) (string-length (w :value))))
+    (set! (w :seen) (w :value)))
+  nil)
+
+;; The rest of what a key began comes here first, unless it is to stop the program.
+(defmethod (ui/takes-key? (w TextArea) event)
+  (and (w :pending) (not (equal? (event :key) "Ctrl+C"))))
+
+(defmethod (ui/layout-style (w TextArea))
+  {:width (w :width) :grow (w :grow)})
+
+;; --- Rows -------------------------------------------------------------------
+
+;; Lay value out in rows, as [start end] characters. Unlike text/wrap this
+;; keeps every character, so that the cursor can be at any of them: spaces
+;; after a word hang over the edge.
+(def (rows-of value width)
+  (let ((rows [])
+        (at 0))
+    (for-each (fn (line)
+                (let ((start at)
+                      (column 0)
+                      ;; Where the last word begins, and in which column.
+                      (word at)
+                      (word-column 0))
+                  (text/each-cluster (string->list line)
+                                     (fn (cluster size)
+                                       (let ((space? (eq? cluster #\space)))
+                                         (when (and (not space?) (> (+ column size) width) (> at start))
+                                           (let ((break (if (> word start)
+                                                            word
+                                                            at)))
+                                             (push! rows [start break])
+                                             (set! column
+                                                   (if (> word start)
+                                                       (- column word-column)
+                                                       0))
+                                             (set! start break)
+                                             (set! word break)
+                                             (set! word-column 0)))
+                                         (set! column (+ column size))
+                                         (set! at
+                                               (+ at
+                                                  (if (string? cluster)
+                                                      (string-length cluster)
+                                                      1)))
+                                         (when space?
+                                           (set! word at)
+                                           (set! word-column column)))))
+                  (push! rows [start at])
+                  ;; The line break.
+                  (set! at (+ at 1))))
+              (string-split value "\n"))
+    rows))
+
+;; One column is kept for a cursor at the end of a row.
+(def- (rows w)
+  (rows-of (w :value) (max 1 (- (w :columns) 1))))
+
+(def- (row-at rows cursor)
+  (let loop ((i (- (length rows) 1)))
+    (if (or (= i 0) (<= ((rows i) 0) cursor))
+        i
+        (loop (- i 1)))))
+
+;; A place in row i, but not its very end when the row was broken for width,
+;; as that is also where the next one begins.
+(def- (within-row rows i at)
+  (let ((row (rows i)))
+    (if (and (= at (row 1)) (> at (row 0)) (< (+ i 1) (length rows)) (= at ((rows (+ i 1)) 0)))
+        (- at 1)
+        at)))
+
+;; The character of a row nearest to the left of a column.
+(def- (character-at value row column)
+  (let ((at (row 0))
+        (x 0)
+        (done? #f))
+    (text/each-cluster (string->list (substring value (row 0) (row 1)))
+                       (fn (cluster size)
+                         (if (or done? (> (+ x size) column))
+                             (set! done? #t)
+                             (begin
+                               (set! x (+ x size))
+                               (set! at
+                                     (+ at
+                                        (if (string? cluster)
+                                            (string-length cluster)
+                                            1)))))))
+    at))
+
+;; --- Keys -------------------------------------------------------------------
+
+;; Move up or down a row. At the edge, call leave, or :pass the key on if there is none.
+(def- (move-row! w step leave)
+  (let ((all (rows w))
+        (now (row-at all (w :cursor)))
+        (next (+ now step))
+        (goal (or (w :goal) (text/width (substring (w :value) ((all now) 0) (w :cursor))))))
+    (cond
+      ((< -1 next (length all))
+       (edit/move! w (within-row all next (character-at (w :value) (all next) goal)))
+       (set! (w :goal) goal))
+      (leave (leave))
+      (else :pass))))
+
+(def- (move-rows! w n step leave)
+  (let loop ((n n))
+    (let ((result (move-row! w step leave)))
+      (if (or (= n 1) (eq? result :pass))
+          result
+          (loop (- n 1))))))
+
+(def- (row-edge! w i)
+  (let ((all (rows w))
+        (now (row-at all (w :cursor))))
+    (edit/move! w (within-row all now ((all now) i)))))
+
+(def commands
+  "Commands that need to know about rows or keys, by name. One that returns :pass leaves the key to others."
+  {:up (fn (w n) (move-rows! w n -1 (w :on-up)))
+   :down (fn (w n) (move-rows! w n 1 (w :on-down)))
+   :row-start (fn (w _n) (row-edge! w 0))
+   :row-end (fn (w _n) (row-edge! w 1))
+   :submit (fn (w _n)
+             (if (w :on-submit)
+                 ((w :on-submit) (w :value))
+                 :pass))
+   :zap (fn (w n)
+          (set! (w :pending) :zap)
+          (set! (w :count) n))})
+
+;; Do f, a command or something like it, with the count that was typed.
+(def- (do! w f)
+  (let ((n (or (w :count) 1)))
+    (set! (w :count) nil)
+    (set! (w :now) nil)
+    (let ((result (f w n)))
+      (set! (w :last) (w :now))
+      (if (eq? result :pass)
+          nil
+          :handled))))
+
+(def- (command-for key)
+  (let ((name (get edit/keymap key))) (and name (or (get commands name) (get edit/commands name)))))
+
+(def- MOVES ["Left" "Right" "Up" "Down" "Home" "End"])
+
+;; The key without its Shift, if it is one that moves and has one.
+(def- (unshifted key)
+  (let ((parts (string-split key "+")))
+    (and (contains? parts "Shift")
+         (contains? MOVES (last parts))
+         (string-join "+" (filter (fn (part) (not (equal? part "Shift"))) parts)))))
+
+;; Moving with Shift selects, until there is a move without it.
+(def- (select-with-shift! w key)
+  (cond
+    ((unshifted key)
+     (unless (w :region?)
+       (set! (w :mark) (w :cursor))
+       (set! (w :region?) #t)
+       (set! (w :shifted?) #t)))
+    ((and (w :shifted?) (contains? MOVES (last (string-split key "+")))) (set! (w :region?) #f)))
+  (unless (w :region?) (set! (w :shifted?) #f)))
+
+(def- DIGITS ["0" "1" "2" "3" "4" "5" "6" "7" "8" "9"])
+
+(def- MOST 1000)
+
+;; The digit of Alt+4, or of 4 once a count has begun.
+(def- (digit-of w key)
+  (let ((digit (if (and (= (string-length key) 5) (equal? (substring key 0 4) "Alt+"))
+                   (substring key 4)
+                   (and (w :count) key))))
+    (and (contains? DIGITS digit) (string->number digit))))
+
+(def- (typed? key)
+  (or (= (string-length key) 1) (equal? key "Space")))
+
+(def- (cancel! w)
+  (let ((something? (or (w :pending) (w :count) (w :region?))))
+    (set! (w :pending) nil)
+    (set! (w :count) nil)
+    (set! (w :region?) #f)
+    (set! (w :last) nil)
+    (and something? :handled)))
+
+(def- (key! w key)
+  (let ((pending (w :pending))
+        (digit (digit-of w key)))
+    (set! (w :drop-text?) #f)
+    (cond
+      ((equal? key "Ctrl+G") (cancel! w))
+      ;; Its text comes next.
+      ((and (eq? pending :zap) (or (typed? key) (equal? key "Paste"))) :handled)
+      ((eq? pending :zap)
+       (set! (w :pending) nil)
+       (if (equal? key "Return")
+           (do! w (fn (w n) (edit/zap! w n "\n")))
+           (cancel! w))
+       :handled)
+      (pending (set! (w :pending) nil)
+               (set! (w :drop-text?) (typed? key))
+               (let ((command (command-for (str pending " " key))))
+                 (if command
+                     (do! w command)
+                     (cancel! w)))
+               :handled)
+      ((equal? key "Ctrl+X") (set! (w :pending) key) :handled)
+      (digit (set! (w :count) (min MOST (+ (* 10 (or (w :count) 0)) digit))) (set! (w :drop-text?) #t) :handled)
+      (else (let ((command (or (command-for key) (and (unshifted key) (command-for (unshifted key))))))
+              (if command
+                  (begin
+                    (select-with-shift! w key)
+                    (do! w command))
+                  (begin
+                    (unless (typed? key) (cancel-count! w))
+                    nil)))))))
+
+(def- (cancel-count! w)
+  (set! (w :count) nil)
+  (set! (w :last) nil))
+
+(def- (text! w text)
+  (cond
+    ((w :drop-text?) (set! (w :drop-text?) #f))
+    ((eq? (w :pending) :zap) (set! (w :pending) nil) (do! w (fn (w n) (edit/zap! w n text))))
+    (else (do! w (fn (w n) (edit/insert! w n text))))))
+
+(defmethod (ui/handle-event (w TextArea) event)
+  (case (event :kind)
+    ((:text-input) (text! w (event :text)) :handled)
+    ((:key-down) (key! w (event :key)))
+    ((:pointer-down)
+     (let ((all (rows w))
+           (row (all (min (- (length all) 1) (+ (w :top) (get event :local-y 0))))))
+       (cancel! w)
+       (edit/move! w (character-at (w :value) row (get event :local-x 0))))
+     :handled)
+    (else nil)))
+
+;; --- Drawing ----------------------------------------------------------------
+
+(defmethod (layout/measure (w TextArea) width)
+  [width (min (w :max-rows) (length (rows-of (w :value) (max 1 (- width 1)))))])
+
+(defmethod (layout/measure-key (w TextArea))
+  (w :value))
+
+;; Draw what is in the region again, in reverse. A line break shows as a space.
+(def- (draw-region! w canvas x y row region)
+  (let ((value (w :value))
+        (start (max (row 0) (region 0)))
+        (end (min (row 1) (region 1)))
+        (break? (and (<= (region 0) (row 1))
+                     (< (row 1) (region 1))
+                     (equal? (substring value (row 1) (+ (row 1) 1)) "\n"))))
+    (when (or (< start end) break?)
+      (layout/draw-text! canvas
+                         (+ x (text/width (substring value (row 0) start)))
+                         y
+                         (str (string-replace (substring value start end) "\t" " ")
+                              (if break?
+                                  " "
+                                  ""))
+                         screen/REVERSE))))
+
+(defmethod (layout/draw (w TextArea) canvas bounds)
+  (set! (w :columns) (bounds :width))
+  (let ((all (rows w))
+        (height (bounds :height))
+        (current (row-at all (w :cursor)))
+        (focused? ((canvas :node) :focused?))
+        (region (edit/region w)))
+    ;; Keep the cursor's row in view.
+    (set! (w :top) (clamp (w :top) (max 0 (+ (- current height) 1)) current))
+    (set! (w :top) (min (w :top) (max 0 (- (length all) height))))
+    (dotimes (i (min height (- (length all) (w :top))))
+      (let ((row (all (+ i (w :top)))))
+        (layout/draw-text! canvas
+                           (bounds :x)
+                           (+ (bounds :y) i)
+                           (string-replace (substring (w :value) (row 0) (row 1)) "\t" " ")
+                           0)
+        (when region (draw-region! w canvas (bounds :x) (+ (bounds :y) i) row region))))
+    (when (equal? (w :value) "") (layout/draw-text! canvas (bounds :x) (bounds :y) (w :placeholder) screen/DIM))
+    (when focused?
+      (layout/put-cursor! canvas
+                          (+ (bounds :x)
+                             (min (- (bounds :width) 1)
+                                  (text/width (substring (w :value) ((all current) 0) (w :cursor)))))
+                          (+ (bounds :y) (- current (w :top)))))))

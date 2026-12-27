@@ -17,7 +17,7 @@
 (require otium.json :as json)
 (require otium.path :as path)
 (require otium.process :as process)
-(require otium.sqlite :as sql)
+(require ext.sqlite :as sql)
 (require otium.thread :as thread)
 (require otium.uuid :as uuid)
 

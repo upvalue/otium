@@ -1,6 +1,6 @@
 (ns ui.text)
 (require (otium.ui :as ui))
-(require (otium.gfx :as gfx))
+(require (ext.gfx :as gfx))
 
 (defclass TextProbe
   :is ui/Widget)

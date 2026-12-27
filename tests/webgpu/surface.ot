@@ -1,10 +1,10 @@
 ;; A WebGPU surface for a hidden SDL window: created, compatible with an
 ;; adapter, and reporting formats. Nothing is drawn, so nothing is shown.
 (require (otium.ffi :as ffi))
-(require (otium.sdl :as sdl))
+(require (ext.sdl :as sdl))
 (require (otium.process :as process))
-(require (otium.webgpu :as gpu))
-(require (otium.webgpu.raw :as raw))
+(require (ext.webgpu :as gpu))
+(require (ext.webgpu.raw :as raw))
 (require otium.test :refer (check report))
 
 (def config (read-string (read-file (str (process/getenv "OTIUM_BUILD") "/ui-config.ot"))))

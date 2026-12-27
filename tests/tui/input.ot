@@ -1,0 +1,75 @@
+;; Bytes as terminals send them, and the events they should make.
+(require otium.test :refer (check report))
+(require otium.tui.input :as input)
+
+(def (short event)
+  (case (event :kind)
+    ((:key-down) (event :key))
+    ((:text-input)
+     (str (if (event :paste)
+              "paste:"
+              "text:")
+          (event :text)))
+    ((:key-up) nil)
+    ((:wheel) (str "wheel " (event :x) "," (event :y) " " (event :dx) "," (event :dy)))
+    ((:resize) (str "resize " (event :width) "x" (event :height)))
+    (else (str (event :kind) " " (event :x) "," (event :y)))))
+
+(def (shorten events)
+  (string-join " " (filter (fn (x) x) (map short events))))
+
+(def (bytes text)
+  (if (string? text)
+      (string->utf8 text)
+      text))
+
+(def (whole text)
+  (let ((d (input/decoder))
+        (events (input/feed! d (bytes text))))
+    (shorten (append (array-to-list events) (array-to-list (input/flush! d))))))
+
+;; The same a byte at a time.
+(def (split text)
+  (let ((d (input/decoder))
+        (b (bytes text))
+        (events []))
+    (dotimes (i (bytevector-length b))
+      (for-each (fn (e) (push! events e)) (input/feed! d (bytevector (bytevector-u8-ref b i)))))
+    (for-each (fn (e) (push! events e)) (input/flush! d))
+    (shorten events)))
+
+(for-each (fn (pair)
+            (check (str "whole " (pair 1)) (pair 1) (whole (pair 0)))
+            (check (str "split " (pair 1)) (pair 1) (split (pair 0))))
+          [["a" "A text:a"]
+           ["A?" "A text:A ? text:?"]
+           [" " "Space text: "]
+           ["é🙂" "é text:é 🙂 text:🙂"]
+           ["\r\t\x7f;" "Return Tab Backspace"]
+           ["\x3;\xa;" "Ctrl+C Ctrl+J"]
+           ["\e" "Escape"]
+           ["\e[" "Alt+["]
+           ["\e[A\e[B\eOC\eOP" "Up Down Right F1"]
+           ["\e[1;2D\e[1;5C\e[1;6A" "Shift+Left Ctrl+Right Ctrl+Shift+Up"]
+           ["\e[3~\e[5~\e[6;5~" "Delete PageUp Ctrl+PageDown"]
+           ["\e[Z" "Shift+Tab"]
+           ["\e[13;2u\e[99;5u\e[27u" "Shift+Return Ctrl+C Escape"]
+           ["\e[27;2;13~" "Shift+Return"]
+           ["\e<\e[44:60;4u\e[27;4;60~" "Alt+< Alt+< Alt+<"]
+           ["\e[44;4u" "Alt+Shift+,"]
+           ["\x1f;\e[45:95;6u\e[47;5u" "Ctrl+_ Ctrl+_ Ctrl+/"]
+           ["\e[102:70;4u" "Alt+Shift+F"]
+           ["\x0;\e[32;5u" "Ctrl+Space Ctrl+Space"]
+           ["\eb\e\r\e\x7f;" "Alt+B Alt+Return Alt+Backspace"]
+           ["\e[<0;3;5M\e[<32;4;5M\e[<0;4;5m" ":pointer-down 2,4 :pointer-move 3,4 :pointer-up 3,4"]
+           ["\e[<64;1;1M\e[<65;1;1M" "wheel 0,0 0,1 wheel 0,0 0,-1"]
+           ["\e[48;30;100;600;1000t" "resize 100x30"]
+           ["\e[200~one\r\ntwo\e[A\e[201~x" "Paste paste:one\ntwo\e[A X text:x"]
+           ["\e[?62;c\e[?1u" ""]])
+
+(check "bytes that aren't text" "A text:a" (whole (bytevector 255 97)))
+(check "Alt then a sequence" "Escape Up" (whole "\e\e[A"))
+(check "a key goes up after its text"
+       [:key-down :text-input :key-up]
+       (map (fn (e) (e :kind)) (input/feed! (input/decoder) (bytes "a"))))
+(report "tui input")

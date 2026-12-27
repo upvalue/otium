@@ -65,7 +65,7 @@
       (check "and runs it" "REPL" ((last (array-to-list (groups/columns (workspace :groups)))) :name))
       (println "bounded page max ms: " (apply max (array-to-list measured)))
       (report "browser UI")
-      (ui/close! window))))
+      (window/close! window))))
 
 ;; Closing the window from step! would leave the frame painting with a freed renderer.
 (def real-after-frame! after-frame!)

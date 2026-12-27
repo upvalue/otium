@@ -106,10 +106,20 @@ def c_lint(t):
     t.expect(t.run([ROOT / 'c/tools/c-lint']))
 
 
+@test('library boundary')
+def library_boundary(t):
+    """otium.* works without other libraries, so it never uses ext.*. Docstrings and comments may name it."""
+    for path in sorted((ROOT / 'lib/otium').rglob('*.ot')):
+        text = re.sub(r'"(?:\\.|[^"\\])*"|;[^\n]*', '', path.read_text())
+        found = re.search(r'\bext\.[a-z][\w.-]*', text)
+        t.check(not found, f'{path.relative_to(ROOT)} uses', found and found.group())
+
+
 @test('namespace reference')
 def namespace_reference(t):
     """Export public bindings and module prose without loading the UI backend."""
     (t.scratch / 'lib').symlink_to(ROOT / 'lib', target_is_directory=True)
+    (t.scratch / 'c').symlink_to(ROOT / 'c', target_is_directory=True)
     (t.scratch / 'docs').mkdir()
     t.expect(t.run([ROOT / 'otium', ROOT / 'tools/export-reference.ot'], cwd=t.scratch))
     generated = (t.scratch / 'docs/reference.json').read_text()
@@ -126,9 +136,10 @@ def namespace_reference(t):
                 line = (ROOT / source['file']).read_text().splitlines()[source['line'] - 1]
                 t.check(entry['name'] in line, 'incorrect source link:', entry['name'])
     ui = {entry['name']: entry for entry in namespaces['otium.ui']['entries']}
-    t.check('window-call' not in ui, 'private helper exported')
     t.check(ui['measure']['signatures'][0]['text'] == '(measure widget limits)')
-    t.check(ui['run']['signatures'][0]['text'] == '(run)')
+    window = {entry['name']: entry for entry in namespaces['ext.ui.window']['entries']}
+    t.check(window['run']['signatures'][0]['text'] == '(run)')
+    t.check('sync-text!' not in window, 'private helper exported')
     t.check(ui['Widget']['kind'] == 'abstract')
     t.check(ui['Widget']['fields'] == [])
     t.check(ui['Label']['kind'] == 'class' and ui['Label']['parent'] == 'Widget')

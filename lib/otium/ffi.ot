@@ -320,7 +320,7 @@ native memory, and callbacks."
     (str build "/" name)))
 
 (def (built-library name &optional (override nil))
-  "Where a native library that is built along with Otium is, for open-library. name is its path in the build directory without lib and the ending: \"otium-net\" or \"tui/native/tui-native\". override names an environment variable that can say where it is instead."
+  "Where a native library that is built along with Otium is, for open-library. name is its path in the build directory without lib and the ending: \"otium-net\" or \"native/tui/tui-native\". override names an environment variable that can say where it is instead."
   (let ((chosen (and override (otium.process/getenv override)))
         (parts (string-split name "/"))
         (file (last parts)))

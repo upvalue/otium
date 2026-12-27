@@ -40,11 +40,12 @@ the rectangle's color.
 ```otium
 (require
   (otium.ui :as ui)
-  (otium.gfx :as gfx))
+  (ext.ui.window :as window)
+  (ext.gfx :as gfx))
 
 ;; Create a running window
 (def window
-  (ui/open {:width 640 :height 480 :title "My cool application"}))
+  (window/open {:width 640 :height 480 :title "My cool application"}))
 
 ;; Make a Rectangle widget which renders a colored box
 (defclass Rectangle
@@ -60,8 +61,8 @@ the rectangle's color.
 
 ;; Run the graphical application and close when user exits
 (unwind-protect
-  (ui/run)
-  (ui/close! window))
+  (window/run)
+  (window/close! window))
 ```
 
 You can follow along at home by putting this into a file (or using the one in

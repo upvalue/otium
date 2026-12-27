@@ -3,7 +3,8 @@
 (require manse.apps.terminal)
 (ns manse.apps.terminal)
 (require otium.process :as process)
-(require otium.ui.gpu :as gpu)
+(require ext.ui.gpu :as gpu)
+(require ext.ui.window :as window)
 
 (require otium.test :refer (check report))
 
@@ -11,7 +12,7 @@
 
 (def height-px 900)
 
-(def w (ui/open {:title "paint" :width width-px :height height-px :headless #t :scale 2}))
+(def w (window/open {:title "paint" :width width-px :height height-px :headless #t :scale 2}))
 
 (def s (make TerminalApp :backend (backend/for-pty {}) :term (g/new 80 24) :exit #t))
 
@@ -112,5 +113,5 @@
 (check "redefined painter invalidates rows" (term :rows) row-paints)
 (set! paint-row original-paint-row)
 (g/free! term)
-(ui/close! w)
+(window/close! w)
 (report "paint rows")

@@ -1,7 +1,7 @@
 (ns ui.resize)
 (require (otium.ui :as ui))
-(require (otium.ui.native :as native))
-(require (otium.sdl :as sdl))
+(require (ext.ui.native :as native))
+(require (ext.sdl :as sdl))
 (require (ui.events :as events))
 
 (def presses 0)

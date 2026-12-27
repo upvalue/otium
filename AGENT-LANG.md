@@ -104,6 +104,11 @@ Prefer expressing features in Otium over adding runtime escape hatches.
   `(require app.tools :as tools)` and call `(tools/work ...)`. Dots map to
   directories: `app.tools` lives in `app/tools.ot` under a load path. The file's
   namespace must match the requested module name.
+- The library has two namespaces, always on the load path. `otium.*` works with
+  nothing else installed, apart from the operating system. `ext.*`, in `lib/ext/`,
+  may need another library: SDL, SQLite, Mbed TLS (for `ext.http`, and `ext.llm`
+  on top of it). `ext` may require `otium`, never the reverse. `otium.ui` has
+  widgets, `ext.ui.window` shows them in windows, and `otium.tui` in a terminal.
 - `:refer (name ...)` imports selected names; aliases keep dependencies explicit.
   Grouped requires and `(ns app.worker (:require (app.tools :as tools)))` also work.
   Use `def-` for private namespace helpers.
@@ -146,8 +151,8 @@ Prefer expressing features in Otium over adding runtime escape hatches.
   for dynamically scoped settings; `(setting)` reads the current value.
 - Load optional helpers explicitly: `(require otium.extra :as extra)` provides
   `extra/->`, `extra/->>`, `extra/partial`, `extra/comp`, `extra/group-by`, and
-  `extra/frequencies`. Others include `otium.json`, `otium.http`,
-  `otium.process`, `otium.sqlite`, and `otium.ffi`.
+  `extra/frequencies`. Others include `otium.json`, `otium.process`,
+  `otium.ffi`, `ext.http`, and `ext.sqlite`.
 - `otium.thread` provides threads that take turns on one native thread:
   `spawn`, `join`, `sleep`, `with-lock`, and `group`. Actors are in the same
   namespace (there is no `otium.actor`): `send`, `receive`, `call`, and

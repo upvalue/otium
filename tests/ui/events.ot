@@ -1,7 +1,7 @@
 (ns ui.events)
 (require (otium.ffi :as ffi))
-(require (otium.sdl :as sdl))
-(require (otium.ui.native :as native))
+(require (ext.sdl :as sdl))
+(require (ext.ui.native :as native))
 (require (otium.process :as process))
 
 (defonce library

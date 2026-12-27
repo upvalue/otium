@@ -1,0 +1,737 @@
+;; otium/tui/edit.ot -- Emacs's commands for editing text, and the keys for them.
+;;
+;; A command is a function of a widget and how many times to do it. It works on
+;; these slots of the widget:
+;;   value, cursor    the text, and which character of it the cursor is before
+;;   mark, region?    where the other end of the region is, or nil, and whether
+;;                    the region shows
+;;   undos, redos     arrays of changes, newest last
+;;   last, now        what kind of command the last one was, and this one is
+;;   yanked           [start end index] of the text put back by the last command
+;;   seen, on-change  as TextArea has them
+;; Commands that depend on how the text is laid out in rows are in otium/tui/area.ot.
+
+(ns otium.tui.edit)
+
+(require otium.tui.text :as text)
+
+;; --- Places in the text -----------------------------------------------------
+
+(def- (chars-of w)
+  (list-to-array (string->list (w :value))))
+
+(def (cluster-length cluster)
+  (if (string? cluster)
+      (string-length cluster)
+      1))
+
+;; Every place between two clusters, with both ends.
+(def- (places w)
+  (let ((all [0])
+        (at 0))
+    (text/each-cluster (string->list (w :value))
+                       (fn (cluster _)
+                         (set! at (+ at (cluster-length cluster)))
+                         (push! all at)))
+    all))
+
+(def- (step w n)
+  "The place n clusters after the cursor, or before it when n is negative."
+  (let ((all (places w))
+        (cursor (w :cursor))
+        (after (let loop ((i 0))
+                 (if (or (= i (length all)) (> (all i) cursor))
+                     i
+                     (loop (+ i 1)))))
+        (before (let loop ((i after))
+                  (if (or (= i 0) (< (all (- i 1)) cursor))
+                      i
+                      (loop (- i 1))))))
+    (all (clamp (if (> n 0)
+                    (+ after n -1)
+                    (+ before n))
+                0
+                (- (length all) 1)))))
+
+(def- (space? c)
+  (or (eq? c #\space) (eq? c #\tab)))
+
+(def- (blank? c)
+  (or (space? c) (eq? c #\newline)))
+
+;; Letters and digits. What isn't ASCII counts as a letter, except punctuation
+;; and spaces.
+(def- (word? c)
+  (let ((n (char->integer c)))
+    (if (< n 128)
+        (or (<= 48 n 57) (<= 65 n 90) (<= 97 n 122))
+        (not (or (< n 0xaa) (and (<= 0x2000 n 0x206f) (not (= n 0x200d))) (<= 0x3000 n 0x3003) (<= 0x3008 n 0x3011))))))
+
+;; From i over what isn't inside, then over what is.
+(def- (left-over chars i inside?)
+  (let loop ((i i)
+             (in? #f))
+    (cond
+      ((= i 0) 0)
+      ((inside? (chars (- i 1))) (loop (- i 1) #t))
+      (in? i)
+      (else (loop (- i 1) #f)))))
+
+(def- (right-over chars i inside?)
+  (let loop ((i i)
+             (in? #f))
+    (cond
+      ((= i (length chars)) i)
+      ((inside? (chars i)) (loop (+ i 1) #t))
+      (in? i)
+      (else (loop (+ i 1) #f)))))
+
+;; (f i) n times over, starting at i.
+(def- (times n i f)
+  (if (<= n 0)
+      i
+      (times (- n 1) (f i) f)))
+
+(def- (word-left chars i)
+  (left-over chars i word?))
+
+(def- (word-right chars i)
+  (right-over chars i word?))
+
+(def- (line-start chars i)
+  (if (or (= i 0) (eq? (chars (- i 1)) #\newline))
+      i
+      (line-start chars (- i 1))))
+
+(def- (line-end chars i)
+  (if (or (= i (length chars)) (eq? (chars i) #\newline))
+      i
+      (line-end chars (+ i 1))))
+
+(def- (skip-spaces chars i)
+  (if (and (< i (length chars)) (space? (chars i)))
+      (skip-spaces chars (+ i 1))
+      i))
+
+(def- (skip-spaces-back chars i)
+  (if (and (> i 0) (space? (chars (- i 1))))
+      (skip-spaces-back chars (- i 1))
+      i))
+
+;; The start of the next line, or nil.
+(def- (next-line chars i)
+  (let ((end (line-end chars i))) (and (< end (length chars)) (+ end 1))))
+
+(def- (previous-line chars i)
+  (let ((start (line-start chars i))) (and (> start 0) (line-start chars (- start 1)))))
+
+(def- (blank-line? chars i)
+  (= (skip-spaces chars (line-start chars i)) (line-end chars i)))
+
+;; Go from line to line, with next, for as long as they are blank or aren't.
+(def- (while-blank chars i blank next)
+  (if (and i (eq? (blank-line? chars i) blank))
+      (while-blank chars (next chars i) blank next)
+      i))
+
+(def- (paragraph-right chars i)
+  (or (while-blank chars (while-blank chars (line-start chars i) #t next-line) #f next-line) (length chars)))
+
+(def- (paragraph-left chars i)
+  (let ((start (line-start chars i))
+        (from (if (= i start)
+                  (previous-line chars i)
+                  start)))
+    (or (while-blank chars (while-blank chars from #t previous-line) #f previous-line) 0)))
+
+;; Whether a sentence ends at i: after a full stop and any closing quotes, with
+;; a space next, or where the paragraph does.
+(def- (sentence-end? chars i)
+  (cond
+    ((= i (length chars)) #t)
+    ((or (= i 0) (not (blank? (chars i))) (blank? (chars (- i 1)))) #f)
+    ((and (eq? (chars i) #\newline) (next-line chars i) (blank-line? chars (+ i 1))) #t)
+    (else (let loop ((j (- i 1)))
+            (cond
+              ((contains? '(#\. #\? #\!) (chars j)) #t)
+              ((and (> j 0) (contains? '(#\" #\' #\) #\]) (chars j))) (loop (- j 1)))
+              (else #f))))))
+
+(def- (sentence-right chars i)
+  (cond
+    ((= i (length chars)) i)
+    ((sentence-end? chars (+ i 1)) (+ i 1))
+    (else (sentence-right chars (+ i 1)))))
+
+(def- (sentence-start? chars i)
+  (and (not (blank? (chars i)))
+       (let loop ((j i))
+         (cond
+           ((= j 0) #t)
+           ((blank? (chars (- j 1))) (loop (- j 1)))
+           (else (and (< j i) (sentence-end? chars j)))))))
+
+(def- (sentence-left chars i)
+  (cond
+    ((= i 0) 0)
+    ((sentence-start? chars (- i 1)) (- i 1))
+    (else (sentence-left chars (- i 1)))))
+
+;; --- Changing the text ------------------------------------------------------
+
+(def (move! w position)
+  (set! (w :goal) nil)
+  (set! (w :cursor) (clamp position 0 (string-length (w :value)))))
+
+;; How many changes can be undone, and how much typing is undone at once.
+(def- CHANGES 500)
+
+(def- RUN 20)
+
+(def- (record! w change)
+  (push! (w :undos) change)
+  (when (> (length (w :undos)) CHANGES) (set! (w :undos) (drop 1 (w :undos))))
+  (set! (w :redos) []))
+
+;; Make a change part of the one before it, if they are a run of typing or of
+;; deleting. Says whether it did.
+(def- (joined? w start removed added)
+  (let ((undos (w :undos))
+        (change (and (eq? (w :last) (w :now)) (not (empty? undos)) (last undos))))
+    (def (join! at removed added)
+      (put! change :at at :removed removed :added added)
+      #t)
+    (and change
+         (< (+ (string-length (change :removed)) (string-length (change :added))) RUN)
+         (case (w :now)
+           ((:type)
+            (and (equal? removed "")
+                 (= start (+ (change :at) (string-length (change :added))))
+                 (join! (change :at) (change :removed) (str (change :added) added))))
+           ((:delete)
+            (cond
+              ((= start (change :at)) (join! start (str (change :removed) removed) ""))
+              ((= (+ start (string-length removed)) (change :at)) (join! start (str removed (change :removed)) ""))
+              (else #f)))
+           (else #f)))))
+
+;; Put added in place of removed, which is what is at start.
+(def- (swap! w start removed added)
+  (let ((value (w :value))
+        (end (+ start (string-length removed)))
+        (mark (w :mark)))
+    (set! (w :value) (str (substring value 0 start) added (substring value end)))
+    (set! (w :seen) (w :value))
+    (when mark
+      (set! (w :mark)
+            (cond
+              ((>= mark end) (+ mark (- (string-length added) (string-length removed))))
+              ((> mark start) start)
+              (else mark))))
+    (set! (w :region?) #f)
+    (move! w (+ start (string-length added)))))
+
+(def- (changed! w)
+  (when (w :on-change) ((w :on-change) (w :value))))
+
+(def (replace! w start end text)
+  "Put text in place of the characters from start up to end, and the cursor after it."
+  (let ((removed (substring (w :value) start end)))
+    (unless (and (equal? removed "") (equal? text ""))
+      (unless (joined? w start removed text) (record! w {:at start :removed removed :added text :cursor (w :cursor)}))
+      (swap! w start removed text)
+      (changed! w))))
+
+(def (replaced! w old)
+  "The program put another text in place of old. That can be undone as well, a row of them at once."
+  (let ((undos (w :undos)))
+    (if (and (eq? (w :last) :program) (not (empty? undos)))
+        (put! (last undos) :added (w :value))
+        (record! w {:at 0 :removed old :added (w :value) :cursor (min (w :cursor) (string-length old))})))
+  (set! (w :last) :program)
+  (set! (w :mark) nil)
+  (set! (w :region?) #f)
+  (move! w (string-length (w :value))))
+
+(def- (undo w n)
+  (dotimes (_ n)
+    (unless (empty? (w :undos))
+      (let ((change (pop! (w :undos))))
+        (swap! w (change :at) (change :added) (change :removed))
+        (move! w (change :cursor))
+        (push! (w :redos) change))))
+  (changed! w))
+
+(def- (redo w n)
+  (dotimes (_ n)
+    (unless (empty? (w :redos))
+      (let ((change (pop! (w :redos))))
+        (swap! w (change :at) (change :removed) (change :added))
+        (push! (w :undos) change))))
+  (changed! w))
+
+(def (insert! w n text)
+  "Type text at the cursor, n times."
+  (set! (w :now)
+        (if (= (string-length text) 1)
+            :type
+            :paste))
+  (replace! w (w :cursor) (w :cursor) (string-repeat text n)))
+
+;; --- The mark ---------------------------------------------------------------
+
+(def- (set-mark! w position show?)
+  (set! (w :mark) position)
+  (set! (w :region?) show?))
+
+(def (region w)
+  "[start end] of the region, or nil when none shows."
+  (and (w :region?)
+       (w :mark)
+       (not (= (w :mark) (w :cursor)))
+       [(min (w :mark) (w :cursor)) (max (w :mark) (w :cursor))]))
+
+;; Leave the mark behind before going far, for Ctrl+X Ctrl+X to come back to.
+(def- (leave-mark! w)
+  (unless (w :region?) (set-mark! w (w :cursor) #f)))
+
+(def- (mark-here w _n)
+  (if (and (eq? (w :last) :mark) (w :region?))
+      (set! (w :region?) #f)
+      (set-mark! w (w :cursor) #t))
+  (set! (w :now) :mark))
+
+(def- (swap-ends w _n)
+  (when (w :mark)
+    (let ((mark (w :mark)))
+      (set-mark! w (w :cursor) #t)
+      (move! w mark))))
+
+(def- (mark-all w _n)
+  (set-mark! w (string-length (w :value)) #t)
+  (move! w 0))
+
+(def- (mark-word w n)
+  (let ((chars (chars-of w)))
+    (set-mark! w
+               (times n
+                      (if (and (eq? (w :last) :mark-word) (w :region?))
+                          (w :mark)
+                          (w :cursor))
+                      (fn (i) (word-right chars i)))
+               #t)
+    (set! (w :now) :mark-word)))
+
+(def- (mark-paragraph w n)
+  (let ((chars (chars-of w))
+        (end (times n (w :cursor) (fn (i) (paragraph-right chars i)))))
+    (move! w (paragraph-left chars end))
+    (set-mark! w end #t)))
+
+;; --- Killing and yanking ----------------------------------------------------
+
+;; What was killed, newest last, in any text of the program.
+(defonce kills [])
+
+(def- KILLS 60)
+
+(def- (save! w text before?)
+  (if (and (eq? (w :last) :kill) (not (empty? kills)))
+      (let ((old (pop! kills)))
+        (push! kills
+               (if before?
+                   (str text old)
+                   (str old text))))
+      (push! kills text))
+  (when (> (length kills) KILLS) (set! kills (drop 1 kills)))
+  (set! (w :now) :kill))
+
+;; Kill from the cursor to a place on either side of it.
+(def- (kill-to! w place)
+  (let ((cursor (w :cursor))
+        (start (min cursor place))
+        (end (max cursor place)))
+    (if (= start end)
+        ;; Nothing to kill doesn't end a row of kills.
+        (when (eq? (w :last) :kill) (set! (w :now) :kill))
+        (begin
+          (save! w (substring (w :value) start end) (< place cursor))
+          (replace! w start end "")))))
+
+(def- (kill-line w n)
+  (let ((chars (chars-of w))
+        (cursor (w :cursor)))
+    (kill-to! w
+              (if (= n 1)
+                  (let ((end (line-end chars cursor)))
+                    ;; At the end of a line, the line break.
+                    (if (= end cursor)
+                        (min (length chars) (+ end 1))
+                        end))
+                  (times n cursor (fn (i) (or (next-line chars i) (length chars))))))))
+
+(def- (kill-line-back w _n)
+  (kill-to! w (line-start (chars-of w) (w :cursor))))
+
+(def- (kill-by next)
+  (fn (w n) (let ((chars (chars-of w))) (kill-to! w (times n (w :cursor) (fn (i) (next chars i)))))))
+
+(def- (kill-region! w)
+  (let ((r (region w)))
+    (save! w (substring (w :value) (r 0) (r 1)) #f)
+    (replace! w (r 0) (r 1) "")))
+
+;; The region, or as in a shell, back to the last space.
+(def- (kill-region-or-word w n)
+  (if (region w)
+      (kill-region! w)
+      (let ((chars (chars-of w)))
+        (kill-to! w (times n (w :cursor) (fn (i) (left-over chars i (fn (c) (not (blank? c))))))))))
+
+(def- (copy-region w _n)
+  (let ((r (region w)))
+    (when r
+      (save! w (substring (w :value) (r 0) (r 1)) #f)
+      (set! (w :now) nil)
+      (set! (w :region?) #f))))
+
+(def- (yank! w start end index)
+  (let ((text (kills index)))
+    (replace! w start end text)
+    (set-mark! w start #f)
+    (set! (w :yanked) [start (+ start (string-length text)) index])
+    (set! (w :now) :yank)))
+
+(def- (yank w n)
+  (unless (empty? kills) (yank! w (w :cursor) (w :cursor) (modulo (- (length kills) n) (length kills)))))
+
+(def- (yank-older w n)
+  (when (and (eq? (w :last) :yank) (not (empty? kills)))
+    (let ((yanked (w :yanked))) (yank! w (yanked 0) (yanked 1) (modulo (- (yanked 2) n) (length kills))))))
+
+(def (zap! w n text)
+  "Kill up to and with the nth place where the character text is."
+  (let ((chars (chars-of w))
+        (c (string-ref text 0)))
+    (let loop ((i (w :cursor))
+               (left n))
+      (cond
+        ((= i (length chars)) nil)
+        ((not (eq? (chars i) c)) (loop (+ i 1) left))
+        ((= left 1) (kill-to! w (+ i 1)))
+        (else (loop (+ i 1) (- left 1)))))))
+
+;; The first of the lines up to i that are all blank, or all aren't.
+(def- (first-line chars i blank)
+  (let ((start (line-start chars i))
+        (before (previous-line chars i)))
+    (if (and before (eq? (blank-line? chars before) blank))
+        (first-line chars before blank)
+        start)))
+
+;; --- Deleting ---------------------------------------------------------------
+
+(def- (delete-to! w place)
+  (set! (w :now) :delete)
+  (replace! w (min place (w :cursor)) (max place (w :cursor)) ""))
+
+(def- (delete-forward w n)
+  (delete-to! w (step w n)))
+
+(def- (delete-region-or w n)
+  (let ((r (region w)))
+    (if r
+        (replace! w (r 0) (r 1) "")
+        (delete-to! w (step w n)))))
+
+(def- (delete-spaces w left)
+  (let ((chars (chars-of w))) (replace! w (skip-spaces-back chars (w :cursor)) (skip-spaces chars (w :cursor)) left)))
+
+;; Among blank lines, all but one of them; on the only one, that; and on another
+;; line, those that follow.
+(def- (delete-blank-lines w _n)
+  (let ((chars (chars-of w))
+        (cursor (w :cursor))
+        (here? (blank-line? chars cursor))
+        (first (if here?
+                   (first-line chars cursor #t)
+                   (next-line chars cursor)))
+        (after (while-blank chars first #t next-line))
+        (second (and first (next-line chars first))))
+    (when (and first (not (eq? first after)))
+      (replace! w
+                first
+                (or after (length chars))
+                (if (and here? after (not (= second after)))
+                    "\n"
+                    ""))
+      (move! w (min cursor first)))))
+
+;; Join this line to the one before it.
+(def- (join-line w _n)
+  (let ((chars (chars-of w))
+        (start (line-start chars (w :cursor))))
+    (when (> start 0)
+      (let ((from (skip-spaces-back chars (- start 1)))
+            (to (skip-spaces chars start))
+            (space? (and (> from 0)
+                         (not (eq? (chars (- from 1)) #\newline))
+                         (< to (length chars))
+                         (not (eq? (chars to) #\newline)))))
+        (replace! w
+                  from
+                  to
+                  (if space?
+                      " "
+                      ""))
+        (move! w from)))))
+
+;; --- Other changes ----------------------------------------------------------
+
+(def- (transpose-characters w _n)
+  (let ((chars (chars-of w))
+        (value (w :value))
+        (cursor (w :cursor)))
+    ;; At the end of a line, the two before the cursor.
+    (when (= cursor (line-end chars cursor)) (set! (w :cursor) (step w -1)))
+    (let ((b (w :cursor))
+          (a (step w -1))
+          (end (step w 1)))
+      (set! (w :cursor) cursor)
+      (when (and (< a b end) (>= a (line-start chars cursor)))
+        (replace! w a end (str (substring value b end) (substring value a b)))))))
+
+(def- (transpose-words w _n)
+  (let ((chars (chars-of w))
+        (value (w :value))
+        (end (word-right chars (word-left chars (w :cursor))))
+        (next-end (word-right chars end))
+        (next (word-left chars next-end))
+        ;; After the last word, that and the one before it.
+        (more? (>= next end))
+        (b (if more?
+               next
+               (word-left chars end)))
+        (b-end (word-right chars b))
+        (a (word-left chars b))
+        (a-end (word-right chars a)))
+    (when (and (< a b) (<= a-end b))
+      (replace! w a b-end (str (substring value b b-end) (substring value a-end b) (substring value a a-end))))))
+
+(def- (capitalize text)
+  (let ((start (skip-to-word (list-to-array (string->list text)) 0))
+        (after (min (string-length text) (+ start 1))))
+    (str (substring text 0 start)
+         (string-upcase (substring text start after))
+         (string-downcase (substring text after)))))
+
+(def- (skip-to-word chars i)
+  (if (or (= i (length chars)) (word? (chars i)))
+      i
+      (skip-to-word chars (+ i 1))))
+
+(def- (change-words f)
+  (fn (w n)
+    (dotimes (_ n)
+      (let ((cursor (w :cursor))
+            (end (word-right (chars-of w) cursor)))
+        (replace! w cursor end (f (substring (w :value) cursor end)))))))
+
+;; The width that Alt+Q wraps to, as in Emacs.
+(def fill-column 70)
+
+(def- (fill w _n)
+  (let ((chars (chars-of w))
+        (cursor (w :cursor)))
+    (unless (blank-line? chars cursor)
+      (let ((start (first-line chars cursor #f))
+            (after (while-blank chars start #f next-line))
+            (end (if after
+                     (- after 1)
+                     (length chars)))
+            (value (w :value))
+            (indent (substring value start (skip-spaces chars start)))
+            (words (filter (fn (word) (not (equal? word "")))
+                           (string-split (string-replace (string-replace (substring value start end) "\n" " ") "\t" " ")
+                                         " ")))
+            (out (buffer))
+            (column 0)
+            ;; How many characters that aren't blank are before the cursor.
+            (before (count-solid chars start cursor)))
+        (for-each (fn (word)
+                    (let ((size (text/width word)))
+                      (cond
+                        ((= column 0) (buffer-push! out indent) (set! column (text/width indent)))
+                        ((> (+ column 1 size) fill-column) (buffer-push! out "\n") (set! column 0))
+                        (else (buffer-push! out " ") (set! column (+ column 1))))
+                      (buffer-push! out word)
+                      (set! column (+ column size))))
+                  words)
+        (let ((filled (buffer->string out)))
+          (unless (equal? filled (substring value start end)) (replace! w start end filled))
+          (move! w (+ start (after-solid (list-to-array (string->list filled)) before))))))))
+
+(def- (count-solid chars start end)
+  (for ((i :range start end) (n :sum 1 :when (not (blank? (chars i))))) => n))
+
+;; The place after n characters that aren't blank.
+(def- (after-solid chars n)
+  (let loop ((i 0)
+             (n n))
+    (cond
+      ((or (= n 0) (= i (length chars))) i)
+      ((blank? (chars i)) (loop (+ i 1) n))
+      (else (loop (+ i 1) (- n 1))))))
+
+;; --- Commands ---------------------------------------------------------------
+
+(def- (go next)
+  (fn (w n) (let ((chars (chars-of w))) (move! w (times n (w :cursor) (fn (i) (next chars i)))))))
+
+(def commands
+  "Functions of a widget and a count, by name."
+  {:forward-character (fn (w n) (move! w (step w n)))
+   :backward-character (fn (w n) (move! w (step w (- n))))
+   :forward-word (go word-right)
+   :backward-word (go word-left)
+   :forward-sentence (go sentence-right)
+   :backward-sentence (go sentence-left)
+   :forward-paragraph (go paragraph-right)
+   :backward-paragraph (go paragraph-left)
+   :line-start (go line-start)
+   :line-end (go line-end)
+   :indentation (go (fn (chars i) (skip-spaces chars (line-start chars i))))
+   :text-start (fn (w _n)
+                 (leave-mark! w)
+                 (move! w 0))
+   :text-end (fn (w _n)
+               (leave-mark! w)
+               (move! w (string-length (w :value))))
+   :mark mark-here
+   :swap-ends swap-ends
+   :mark-all mark-all
+   :mark-word mark-word
+   :mark-paragraph mark-paragraph
+   :kill-line kill-line
+   :kill-line-back kill-line-back
+   :kill-word (kill-by word-right)
+   :kill-word-back (kill-by word-left)
+   :kill-sentence (kill-by sentence-right)
+   :kill-sentence-back (kill-by sentence-left)
+   :kill-region-or-word kill-region-or-word
+   :copy-region copy-region
+   :yank yank
+   :yank-older yank-older
+   :delete-forward delete-forward
+   :delete-region-or-forward delete-region-or
+   :delete-region-or-back (fn (w n) (delete-region-or w (- n)))
+   :delete-spaces (fn (w _n) (delete-spaces w ""))
+   :one-space (fn (w n) (delete-spaces w (string-repeat " " n)))
+   :delete-blank-lines delete-blank-lines
+   :join-line join-line
+   :new-line (fn (w n)
+               (insert! w n "\n")
+               (set! (w :now) nil))
+   :open-line (fn (w n)
+                (let ((cursor (w :cursor)))
+                  (replace! w cursor cursor (string-repeat "\n" n))
+                  (move! w cursor)))
+   :transpose-characters transpose-characters
+   :transpose-words transpose-words
+   :upcase-word (change-words string-upcase)
+   :downcase-word (change-words string-downcase)
+   :capitalize-word (change-words capitalize)
+   :fill fill
+   :undo undo
+   :redo redo})
+
+(def keymap
+  "Names of commands, here or in otium/tui/area.ot, by key. A key after Ctrl+X is written after a space."
+  {"Right" :forward-character
+   "Ctrl+F" :forward-character
+   "Left" :backward-character
+   "Ctrl+B" :backward-character
+   "Alt+F" :forward-word
+   "Alt+Right" :forward-word
+   "Ctrl+Right" :forward-word
+   "Alt+B" :backward-word
+   "Alt+Left" :backward-word
+   "Ctrl+Left" :backward-word
+   "Up" :up
+   "Ctrl+P" :up
+   "Down" :down
+   "Ctrl+N" :down
+   "Home" :row-start
+   "End" :row-end
+   "Ctrl+A" :line-start
+   "Ctrl+E" :line-end
+   "Alt+A" :backward-sentence
+   "Alt+E" :forward-sentence
+   "Alt+{" :backward-paragraph
+   "Ctrl+Up" :backward-paragraph
+   "Alt+}" :forward-paragraph
+   "Ctrl+Down" :forward-paragraph
+   "Alt+M" :indentation
+   "Alt+<" :text-start
+   "Ctrl+Home" :text-start
+   "Alt+>" :text-end
+   "Ctrl+End" :text-end
+   ;; Selecting.
+   "Ctrl+Space" :mark
+   "Ctrl+@" :mark
+   "Ctrl+X Ctrl+X" :swap-ends
+   "Ctrl+X H" :mark-all
+   "Alt+@" :mark-word
+   "Alt+H" :mark-paragraph
+   ;; Killing and yanking.
+   "Ctrl+K" :kill-line
+   "Ctrl+U" :kill-line-back
+   "Alt+D" :kill-word
+   "Alt+Delete" :kill-word
+   "Ctrl+Delete" :kill-word
+   "Alt+Backspace" :kill-word-back
+   "Ctrl+Backspace" :kill-word-back
+   "Alt+K" :kill-sentence
+   "Ctrl+X Backspace" :kill-sentence-back
+   "Alt+Z" :zap
+   "Ctrl+W" :kill-region-or-word
+   "Alt+W" :copy-region
+   "Ctrl+Y" :yank
+   "Alt+Y" :yank-older
+   ;; Deleting.
+   "Ctrl+D" :delete-forward
+   "Delete" :delete-region-or-forward
+   "Backspace" :delete-region-or-back
+   "Shift+Backspace" :delete-region-or-back
+   "Ctrl+H" :delete-region-or-back
+   "Alt+\\" :delete-spaces
+   "Alt+Space" :one-space
+   "Ctrl+X Ctrl+O" :delete-blank-lines
+   "Alt+^" :join-line
+   ;; Other changes.
+   "Return" :submit
+   "Shift+Return" :new-line
+   "Alt+Return" :new-line
+   "Ctrl+J" :new-line
+   "Ctrl+O" :open-line
+   "Ctrl+T" :transpose-characters
+   "Alt+T" :transpose-words
+   "Alt+U" :upcase-word
+   "Alt+L" :downcase-word
+   "Alt+C" :capitalize-word
+   "Alt+Q" :fill
+   "Ctrl+/" :undo
+   "Ctrl+_" :undo
+   "Ctrl+X U" :undo
+   "Alt+?" :redo
+   "Ctrl+Alt+_" :redo
+   ;; For terminals that name the key and not its character, on US keyboards.
+   "Alt+Shift+," :text-start
+   "Alt+Shift+." :text-end
+   "Alt+Shift+[" :backward-paragraph
+   "Alt+Shift+]" :forward-paragraph
+   "Alt+Shift+2" :mark-word
+   "Alt+Shift+6" :join-line
+   "Alt+Shift+/" :redo
+   "Ctrl+Shift+-" :undo
+   "Ctrl+Shift+2" :mark})

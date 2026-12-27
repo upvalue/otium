@@ -1,5 +1,5 @@
 (require otium.ffi :as ffi)
-(require otium.sqlite.raw :as sql)
+(require ext.sqlite.raw :as sql)
 
 (sql/load! '("libsqlite3.dylib" "libsqlite3.so.0" "libsqlite3.so"))
 
@@ -106,7 +106,7 @@
 (check "null type" sql/NULL (sql/column-type query 4))
 (check "null pointer" #t (ffi/null-pointer? (sql/column-text query 4)))
 (check "close with statement" sql/BUSY (sql/close db))
-(require otium.sqlite.raw :as sql :reload)
+(require ext.sqlite.raw :as sql :reload)
 (check "handle survives reload" sql/ROW (sql/step query))
 (check "cleared double" sql/NULL (sql/column-type query 1))
 (check "empty text type" sql/TEXT (sql/column-type query 2))

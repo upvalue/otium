@@ -9,7 +9,7 @@
 (require otium.path :as path)
 (require otium.process :as process)
 (require otium.resource :as resource)
-(require otium.sqlite :as sql)
+(require ext.sqlite :as sql)
 
 (def- VERSION 1)
 

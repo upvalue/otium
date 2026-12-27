@@ -1,0 +1,92 @@
+;; A program on a real PTY: what it shows, what it hears, and how it leaves.
+(require otium.test :refer (check report))
+(require otium.thread :as thread)
+(require tests.tui.player :as player)
+
+(def p nil)
+
+(def (start!)
+  (set! p
+        (player/play "./otium --no-project -L . tests/tui/program.ot; echo status $?; stty -a | grep -c ' icanon'; read x"
+                     40
+                     8))
+  (player/shows p "0 clicks"))
+
+(def (type! text)
+  (player/type! p text))
+
+(def (shows text)
+  (check (str "shows " text) #t (player/shows p text)))
+
+(def (last-row-is text)
+  (player/wait-for p (str "a last row of " text) (fn (rows) (equal? text (last rows)))))
+
+(start!)
+(check "it is on the alternate screen" #t (player/full-screen? p))
+(check "it takes the mouse" #t (player/takes-mouse? p))
+(shows "from a message")
+(type! "héllo 日本")
+(shows "héllo 日")
+(type! "\r")
+(last-row-is "")
+(type! "\e[200~two\nlines\e[201~")
+(shows "lines")
+(type! "\r")
+(last-row-is "")
+
+;; Escape, and a little later a key, is as good as Alt with it.
+(type! "one two")
+(shows "one two")
+(type! "\e")
+(thread/sleep 0.2)
+(type! "b")
+(type! "X")
+(last-row-is "one Xtwo")
+
+;; When that is nothing, the key is typed.
+(type! "\e")
+(thread/sleep 0.2)
+(type! "j")
+(last-row-is "one Xjtwo")
+(type! "\r")
+(last-row-is "")
+
+;; The button is on the row above the field.
+(type! "\e[<0;3;7M\e[<0;3;7m")
+(shows "1 clicks")
+(player/resize! p 50 20)
+
+;; The click gave the button the focus.
+(type! "\tx")
+(last-row-is "x")
+(type! "\x2;")
+(shows "error: the view broke")
+(type! "\x2;")
+(player/wait-for p "the view to be back" (fn (rows) (not (string-contains? (string-join "\n" rows) "error:"))))
+(type! "\x3;")
+(shows "status 0\n1")
+(check "it gives the screen back" #f (player/full-screen? p))
+(check "and the mouse" #f (player/takes-mouse? p))
+(shows "bye")
+(shows "printed while it ran")
+(player/close! p)
+
+;; ^C twice ends a program that is stuck.
+(start!)
+(type! "\x7;")
+(thread/sleep 0.2)
+(type! "\x3;")
+(thread/sleep 0.1)
+(type! "\x3;")
+(shows "status 1\n1")
+(check "the screen is back" #f (player/full-screen? p))
+(player/close! p)
+
+;; exit gives the terminal back too.
+(start!)
+(type! "\x18;")
+(shows "status 3\n1")
+(check "the screen is back after exit" #f (player/full-screen? p))
+(player/close! p)
+
+(report "tui session")

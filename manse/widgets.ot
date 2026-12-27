@@ -2,7 +2,7 @@
 (ns manse.widgets)
 
 (require (otium.ui :as ui))
-(require (otium.gfx :as gfx))
+(require (ext.gfx :as gfx))
 (require (manse.theme :as theme))
 
 (defclass Dot

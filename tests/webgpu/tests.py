@@ -1,4 +1,4 @@
-"""otium.webgpu through wgpu-native: offscreen drawing, and surfaces for hidden windows."""
+"""ext.webgpu through wgpu-native: offscreen drawing, and surfaces for hidden windows."""
 from harness import BUILD, Skip, test
 
 

@@ -186,7 +186,7 @@ command_library = shared_library('otium-command', 'native/command/command.c',
 subdir('manse/native')
 
 # The terminal UI library.
-subdir('tui/native')
+subdir('native/tui')
 
 # Tests. tests/run lists the tests defined in tests.py files, and each runs as
 # tests/run NAME from the source root; the launcher finds this build through

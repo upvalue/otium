@@ -1,6 +1,6 @@
 ;; Run by tests/agent/tests.py, with the URL of a server that plays the model.
 (require agent.plugins.review :as review)
-(require llm.chat :as llm)
+(require ext.llm :as llm)
 (require otium.process :as process)
 (require otium.test :refer (check report))
 

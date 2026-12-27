@@ -1,7 +1,8 @@
 (ns manse.workspace)
 (require otium.ui :as ui)
+(require ext.ui.window :as window)
 (require otium.process :as process)
-(require otium.sdl :as sdl)
+(require ext.sdl :as sdl)
 (require manse.apps :as apps)
 (require manse.strip :as strip)
 (require manse.workspaces :as groups)
@@ -973,22 +974,22 @@ the other popup's key switches to that one. The palette sits near the top."
     (unwind-protect
       (begin
         (put! workspace :first-terminals (settings/options :terminals))
-        (let ((window (ui/open {:title "Manse"
-                                :width (settings/options :width)
-                                :height (settings/options :height)
-                                :icon (icon-path)
-                                :app-name "Manse"
-                                :app-id "sh.otium.manse"
-                                :background-color theme/BACKGROUND
-                                :render-on-demand? #t
-                                :poll-ms (settings/options :poll-ms)
-                                :background-poll-ms (settings/options :background-poll-ms)
-                                :step! (fn (window) (step! window))
-                                :after-frame! (fn (window) (after-frame! window))
-                                :on-close-request (fn (window) (close-request? window))})))
+        (let ((window (window/open {:title "Manse"
+                                    :width (settings/options :width)
+                                    :height (settings/options :height)
+                                    :icon (icon-path)
+                                    :app-name "Manse"
+                                    :app-id "sh.otium.manse"
+                                    :background-color theme/BACKGROUND
+                                    :render-on-demand? #t
+                                    :poll-ms (settings/options :poll-ms)
+                                    :background-poll-ms (settings/options :background-poll-ms)
+                                    :step! (fn (window) (step! window))
+                                    :after-frame! (fn (window) (after-frame! window))
+                                    :on-close-request (fn (window) (close-request? window))})))
           (put! workspace :window window)
           (ui/set-view! window (fn () (view (window :tree))))
-          (ui/run)))
+          (window/run)))
       (save-layout!)
       (layout/close!)
       (for-each (fn (column) (apps/close! (column :app))) (groups/columns (workspace :groups)))

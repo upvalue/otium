@@ -28,23 +28,24 @@ Save this as `packing.ot`:
 
 ```otium
 (require otium.ui :as ui)
+(require ext.ui.window :as window)
 
 (def (view)
   (ui/label {} "Packing list"))
 
-(let ((window (ui/open {:title "Packing list"
-                        :width 480
-                        :height 540
-                        :render-on-demand? #t})))
+(let ((window (window/open {:title "Packing list"
+                            :width 480
+                            :height 540
+                            :render-on-demand? #t})))
   (ui/set-view! window (fn () (view)))
-  (defer (ui/run) (ui/close! window)))
+  (defer (window/run) (window/close! window)))
 ```
 
-[`ui/open`](/reference/otium.ui/#open) creates the window,
+[`window/open`](/reference/ext.ui.window/#open) creates the window,
 [`ui/set-view!`](/reference/otium.ui/#set-view!) attaches the view function, and
-[`ui/run`](/reference/otium.ui/#run) processes events until the user closes the
-last window. Wrapping `ui/run` in `defer` ensures
-[`ui/close!`](/reference/otium.ui/#close!) releases the window even if an error
+[`window/run`](/reference/ext.ui.window/#run) processes events until the user closes the
+last window. Wrapping `window/run` in `defer` ensures
+[`window/close!`](/reference/ext.ui.window/#close!) releases the window even if an error
 escapes. Passing `(fn () (view))` instead of `view` looks up `view` by name on
 each frame, which lets live reloading replace it later.
 
@@ -124,7 +125,7 @@ with the updated string, and pressing Return calls `:on-submit`. A `Button`
 calls `:on-press` when clicked or activated from the keyboard. Passing a string
 as a button's child turns it into a centered label.
 
-Because `ui/open` was given `:render-on-demand? #t`, the window stays idle until
+Because `window/open` was given `:render-on-demand? #t`, the window stays idle until
 something marks it dirty. (Without `:render-on-demand? #t`, a window redraws
 continuously on every tick of the loop.) When a widget handles a pointer or
 keyboard event, `otium.ui` marks the window dirty automatically, calls `view`
@@ -246,6 +247,7 @@ second window.
 
 ```otium
 (require otium.ui :as ui)
+(require ext.ui.window :as window)
 
 (defonce state
   {:next-id 3
@@ -319,12 +321,12 @@ second window.
 
 (unless started?
   (set! started? #t)
-  (let ((window (ui/open {:title "Packing list"
+  (let ((window (window/open {:title "Packing list"
                           :width 480
                           :height 540
                           :render-on-demand? #t})))
     (ui/set-view! window (fn () (view)))
-    (defer (ui/run) (ui/close! window))))
+    (defer (window/run) (window/close! window))))
 ```
 
 ## Changing it while it runs
@@ -420,7 +422,7 @@ update it with [`ui/reconcile!`](/reference/otium.ui/#reconcile!), look up
 mounted nodes with [`ui/find-key`](/reference/otium.ui/#find-key), and deliver
 synthetic events with [`ui/send!`](/reference/otium.ui/#send!).
 
-If you put the packing list's data and `view` in one module and the `ui/open`
+If you put the packing list's data and `view` in one module and the `window/open`
 startup block in a separate launcher file, a test file can `require` the view
 module directly. With `state`, `view`, and `remaining-count` in scope, a test
 using [otium.test](/reference/otium.test/) looks like this:

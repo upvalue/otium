@@ -13,7 +13,7 @@
 (require agent.core :as agent)
 (require agent.plugin :as plugin)
 (require agent.text :as text)
-(require llm.chat :as llm)
+(require ext.llm :as llm)
 (require otium.cli :as cli)
 
 ;; Tokens. Nearly every model that can use tools has room for more.

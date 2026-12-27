@@ -1,0 +1,230 @@
+(ns ext.ui.native)
+(require (otium.ffi :as ffi))
+
+;; Scalar selectors used by the native layout and text bridge.
+(defonce icons-directory nil)
+
+(def BOUNDS_X 0)
+
+(def BOUNDS_Y 1)
+
+(def BOUNDS_WIDTH 2)
+
+(def BOUNDS_HEIGHT 3)
+
+(def QUERY_WIDTH 0)
+
+(def QUERY_HEIGHT 1)
+
+(def QUERY_WIDTH_MODE 2)
+
+(def QUERY_HEIGHT_MODE 3)
+
+(def MEASURE_UNDEFINED 0)
+
+(def MEASURE_EXACTLY 1)
+
+(def MEASURE_AT_MOST 2)
+
+(def MEASURE_DONE -1)
+
+(def MEASURE_OVERFLOW -2)
+
+(def TEXT_WIDTH 0)
+
+(def TEXT_HEIGHT 1)
+
+(ffi/defbindings library
+                 load!
+                 (node-new "otui_node_new" () pointer #t)
+                 (node-free "otui_node_free" (pointer) void #t)
+                 (node-clear "otui_node_clear" (pointer) void #t)
+                 (node-append "otui_node_append" (pointer pointer) void #t)
+                 (node-center "otui_node_center" (pointer bool) void #t)
+                 (node-padding "otui_node_padding" (pointer float float) bool #t)
+                 (node-align "otui_node_align" (pointer int) void #t)
+                 (node-scroll "otui_node_scroll" (pointer bool) void #t)
+                 (node-shrink "otui_node_shrink" (pointer bool) void #t)
+                 ((private yg-position-type) "YGNodeStyleSetPositionType" (pointer int) void #t)
+                 ((private yg-position) "YGNodeStyleSetPosition" (pointer int float) void #t)
+                 (node-style "otui_node_style" (pointer float float float float float int) bool #t)
+                 (node-intrinsic "otui_node_intrinsic" (pointer float float bool) bool #t)
+                 (node-pending "otui_node_pending" (pointer) int #t)
+                 (node-query "otui_node_query" (pointer int int) float #t)
+                 (node-answer "otui_node_answer" (pointer int float float) bool #t)
+                 (node-retry "otui_node_retry" (pointer) void #t)
+                 (text-resources "otui_text_resources" () int #t)
+                 (text-error "otui_text_error" () utf8 #t)
+                 (font-register "otui_font_register" (utf8) int #t)
+                 ((private %font-face) "otui_font_face" (utf8 int int int pointer int) int #t)
+                 ((private %font-variant) "otui_font_variant" (int float float float) int #t)
+                 ((private %font-builtin) "otui_font_builtin" (int) utf8 #t)
+                 ((private %font-describe) "otui_font_describe" (utf8 int pointer int pointer int) int #t)
+                 ((private %font-metrics) "otui_font_metrics" (int float float pointer) bool #t)
+                 (text-get "otui_text_get" (utf8 int float float float) pointer #t)
+                 (text-size "otui_text_size" (pointer int) float #t)
+                 (text-carets "otui_text_carets" (pointer pointer int) bool #t)
+                 (gpu-image "otui_gpu_image" (pointer utf8 float float float float u32 float float float float) bool #t)
+                 (gpu-image-count "otui_gpu_image_count" (pointer) int #t)
+                 (gpu-text "otui_gpu_text"
+                           (pointer utf8 int float float float float u32 float float float float)
+                           bool
+                           #t)
+                 (gpu-cells "otui_gpu_cells"
+                            (pointer utf8 int float float float int int u32 int float float float float)
+                            bool
+                            #t)
+                 (node-layout "otui_node_layout" (pointer float float) void #t)
+                 (node-bounds "otui_node_bounds" (pointer int) float #t)
+                 (live-nodes "otui_live_nodes" () int #t)
+                 ((private poll-event-kind) "otui_poll_event" (pointer) utf8 #t)
+                 ((private event-width) "otui_event_width" (pointer) int #t)
+                 ((private event-height) "otui_event_height" (pointer) int #t)
+                 ((private event-x) "otui_event_x" (pointer) float #t)
+                 ((private event-y) "otui_event_y" (pointer) float #t)
+                 ((private event-key) "otui_event_key" (pointer) utf8 #t)
+                 ((private event-code) "otui_event_code" (pointer) int #t)
+                 ((private event-text) "otui_event_text" (pointer) utf8 #t)
+                 ((private event-dx) "otui_event_dx" (pointer) float #t)
+                 ((private event-dy) "otui_event_dy" (pointer) float #t)
+                 (text-input "otui_text_input" (pointer bool) bool #t)
+                 (clipboard-get "otui_clipboard_get" (pointer) utf8 #t)
+                 (clipboard-set "otui_clipboard_set" (utf8) bool #t)
+                 ((private event-repeat) "otui_event_repeat" (pointer) int #t)
+                 (gpu-resize "otui_gpu_resize" (pointer int int float) bool #t)
+                 (gpu-scale "otui_gpu_scale" (pointer) float #t)
+                 ((private gpu-create) "otui_gpu_new" (pointer int int float utf8 bool) pointer #t)
+                 (gpu-offscreen? "otui_gpu_offscreen" (pointer) bool #t)
+                 (gpu-free "otui_gpu_free" (pointer) void #t)
+                 (gpu-clear "otui_gpu_clear" (pointer u32) void #t)
+                 (gpu-rect "otui_gpu_rect" (pointer float float float float float u32 float float float float) bool #t)
+                 (gpu-frame "otui_gpu_frame" (pointer utf8) bool #t)
+                 (gpu-mark "otui_gpu_mark" (pointer) int #t)
+                 (gpu-cache-store "otui_gpu_cache_store" (pointer int int float float) bool #t)
+                 (gpu-cache-draw "otui_gpu_cache_draw" (pointer int float float float float float float) int #t)
+                 (gpu-cache-count "otui_gpu_cache_count" (pointer) int #t)
+                 (gpu-memory "otui_gpu_memory" (pointer int) i64 #t)
+                 (gpu-driver "otui_gpu_driver" (pointer) utf8 #t)
+                 (gpu-count "otui_gpu_count" (pointer) int #t)
+                 (live-renderers "otui_live_renderers" () int #t))
+
+;; Font faces
+
+(def HINTING
+  "Hinting modes by name."
+  {:normal 0 :light 1 :mono 2 :none 3 :light-subpixel 4})
+
+(def (font-face path index bold? italic? hinting fallbacks)
+  "Register face index of a font file, synthesizing bold or italic and with a
+hinting mode from HINTING or nil for the default. Missing glyphs come from the
+earlier face IDs in fallbacks. Returns a face ID."
+  (let ((ids (ffi/alloc 'i32 (max 1 (length fallbacks)))))
+    (defer
+      (begin
+        (for-each (fn (i) (ffi/set! ids 'i32 i (list-ref fallbacks i))) (range (length fallbacks)))
+        (let ((face (%font-face path
+                                index
+                                (bitwise-ior (if bold?
+                                                 1
+                                                 0)
+                                             (if italic?
+                                                 2
+                                                 0))
+                                (if hinting
+                                    (HINTING hinting)
+                                    -1)
+                                ids
+                                (length fallbacks))))
+          (when (< face 0) (error (text-error)))
+          face))
+      (ffi/free! ids))))
+
+(def (font-variant face weight line-height letter-spacing)
+  "A face ID for face at a weight from 1 to 1000, with a line height as a multiple
+of the size and letter spacing in ems. nil keeps the font's own."
+  (let ((id (%font-variant face (or weight 0) (or line-height 0) (or letter-spacing 0))))
+    (when (< id 0) (error (text-error)))
+    id))
+
+(def (font-builtin face)
+  "The font file behind built-in face 0 (:ui) or 1 (:mono)."
+  (%font-builtin face))
+
+(def (font-describe path index)
+  "Family and style names of face index of a font file, and how many faces it has, or nil."
+  (let ((family (ffi/alloc 'u8 256))
+        (style (ffi/alloc 'u8 256)))
+    (defer
+      (let ((count (%font-describe path index family 256 style 256)))
+        (when (>= count 0) {:family (ffi/read-utf8 family 256) :style (ffi/read-utf8 style 256) :faces count}))
+      (ffi/free! family)
+      (ffi/free! style))))
+
+(def (font-metrics face size scale)
+  "Physical-pixel :advance of M, :height, :ascent and :descent of a face."
+  (let ((out (ffi/alloc 'float 4)))
+    (defer
+      (begin
+        (unless (%font-metrics face size scale out) (error (text-error)))
+        {:advance (ffi/ref out 'float 0)
+         :height (ffi/ref out 'float 1)
+         :ascent (ffi/ref out 'float 2)
+         :descent (ffi/ref out 'float 3)})
+      (ffi/free! out))))
+
+;; Yoga's own setters, on the YGNodeRef that leads a layout node.
+(def- YG_RELATIVE 1)
+
+(def- YG_ABSOLUTE 2)
+
+(def (node-overlay p overlay?)
+  "Take the node out of its parent's flow and cover the parent, or put it back."
+  (let ((yoga (ffi/ref p 'pointer 0)))
+    (yg-position-type yoga
+                      (if overlay?
+                          YG_ABSOLUTE
+                          YG_RELATIVE))
+    ;; Left, top, right and bottom. Zero offsets leave a relative node in place.
+    (dotimes (edge 4)
+      (yg-position yoga edge 0.0))))
+
+(def (gpu-new window width height scale driver &optional (offscreen #f))
+  "Create a direct renderer, or pass #t as the last argument for offscreen rendering and capture."
+  (gpu-create window width height scale driver offscreen))
+
+(def (config-ref settings key)
+  (let loop ((entries settings))
+    (cond
+      ((null? entries) (error "Missing UI installation setting" key))
+      ((eq? (car (car entries)) key) (car (cdr (car entries))))
+      (else (loop (cdr entries))))))
+
+(def (default-config-path)
+  "ui-config.ot in OTIUM_BUILD, which ./otium sets."
+  (ffi/build-path "ui-config.ot"))
+
+(def (load-config! &optional (path (default-config-path)))
+  "Load installation paths as data, then open the native UI library. path defaults to default-config-path."
+  (let ((settings (read-string (read-file path))))
+    (load! (config-ref settings 'library))
+    (set! icons-directory (config-ref settings 'icons))
+    settings))
+
+(def (poll-event renderer)
+  "Return a copied event table, or nil when the queue is empty."
+  (let ((name (poll-event-kind renderer)))
+    (unless (ffi/null-pointer? name)
+      (let ((kind (keyword name)))
+        (case kind
+          ((:quit :focus-lost :expose :pointer-leave) {:kind kind})
+          ((:key-down :key-up)
+           {:kind kind
+            :key (event-key renderer)
+            :code (event-code renderer)
+            :repeat (not (= 0 (event-repeat renderer)))})
+          ((:resize) {:kind kind :width (event-width renderer) :height (event-height renderer)})
+          ((:text-input) {:kind kind :text (event-text renderer)})
+          ((:pointer-down :pointer-up :pointer-move) {:kind kind :x (event-x renderer) :y (event-y renderer)})
+          ((:wheel)
+           {:kind kind :x (event-x renderer) :y (event-y renderer) :dx (event-dx renderer) :dy (event-dy renderer)})
+          (else (error "Unknown native UI event" kind)))))))

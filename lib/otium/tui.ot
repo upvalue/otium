@@ -1,0 +1,462 @@
+;; otium/tui.ot -- programs that take over a terminal's screen.
+;;
+;;   (require otium.ui :as ui)
+;;   (require otium.tui :as tui)
+;;
+;;   (defonce model {:text ""})
+;;
+;;   (def (view)
+;;     (ui/column {:grow 1 :keymap {"Ctrl+C" :quit} :on-action (fn (_) (tui/quit!) :handled)}
+;;       (ui/scroll {:grow 1} (model :text))
+;;       (tui/text-area {:autofocus #t :on-change (fn (text) (put! model :text text)) :value (model :text)})))
+;;
+;;   (tui/run {:view (fn () (view))})
+;;
+;; Views are made of otium.ui's widgets, measured in cells, and those here.
+;; Matching, focus, keymaps and reloading work as they do in windows.
+;; Options that only make sense in pixels, such as fonts, are ignored.
+
+(ns otium.tui)
+"Programs that take over a terminal's screen.
+
+Views are made of otium.ui's widgets, measured in cells, and those here. `run`
+shows one until `quit!`. Matching, focus, keymaps and reloading work as they do
+in windows; options that only make sense in pixels, such as fonts, are ignored."
+
+(require otium.dev :as dev)
+(require otium.thread :as thread :refer (receive self send))
+(require otium.time :as time)
+(require otium.ui :as ui)
+(require otium.ui.input :as events)
+(require otium.tui.area :as area)
+(require otium.tui.input :as input)
+(require otium.tui.layout :as layout)
+(require otium.tui.screen :as screen)
+(require otium.tui.terminal :as terminal)
+(require otium.tui.text :as text)
+
+;; --- Styles -----------------------------------------------------------------
+
+(def- attributes
+  {:bold screen/BOLD :dim screen/DIM :italic screen/ITALIC :underline screen/UNDERLINE :reverse screen/REVERSE})
+
+(def- colors {:black 0 :red 1 :green 2 :yellow 3 :blue 4 :magenta 5 :cyan 6 :white 7 :gray 8})
+
+(def- (color-of value)
+  (cond
+    ((not value) 0)
+    ((int? value) (screen/rgb value))
+    ((get colors value) (screen/palette (colors value)))
+    (else (error "tui: unknown color" value))))
+
+;; lint: allow(rest-arguments) takes any number of names
+(def (style . names)
+  "A style from the names of attributes (:bold :dim :italic :underline :reverse), a color for the text, and one for the background after :on. Colors are :black :red :green :yellow :blue :magenta :cyan :white :gray, which follow the terminal's theme, or 0xRRGGBB. (tui/style :bold :red :on :white)"
+  (let loop ((names names)
+             (sum 0)
+             (color nil))
+    (cond
+      ((null? names) (screen/style sum (color-of color)))
+      ((eq? (car names) :on) (screen/style sum (color-of color) (color-of (cadr names))))
+      ((get attributes (car names)) (loop (cdr names) (+ sum (attributes (car names))) color))
+      (else (loop (cdr names) sum (car names))))))
+
+;; Colors in otium.ui's widgets are names in its palette or 0xRRGGBBAA.
+(def- (label-style color)
+  (cond
+    ((or (nil? color) (contains? '(:text :on-accent) color)) 0)
+    ((eq? color :muted) screen/DIM)
+    ((eq? color :accent) (screen/style 0 (screen/palette 6)))
+    ((int? color) (screen/style 0 (screen/rgb (quotient color 256))))
+    (else (style color))))
+
+(def- (background-style color)
+  (screen/style 0
+                0
+                (cond
+                  ((int? color) (screen/rgb (quotient color 256)))
+                  ((get colors color) (screen/palette (colors color)))
+                  (else (screen/palette 8)))))
+
+;; --- Text -------------------------------------------------------------------
+
+;; Text whose parts can differ in style. content is a string or an array of
+;; strings and [text style] spans.
+(defclass Text
+  :is ui/Widget
+  content
+  (style :init 0)
+  (wrap :init #t)
+  (width :init -1)
+  (grow :init 0)
+  ;; The lines it was last wrapped into, for that width.
+  (lines :init nil :state #t)
+  (lines-for :init nil :state #t))
+
+(def (text options content)
+  "Text in a style, wrapped unless :wrap is #f. content is a string, or an array of strings and [text style] spans, whose own styles replace the text's."
+  (ui/new Text (put options :content content)))
+
+(def (text-area options)
+  "A text field of several lines: see otium.tui.area. Its :value comes from the model and :on-change brings each edit back. Return calls :on-submit."
+  (ui/new area/TextArea options))
+
+(defmethod (ui/layout-style (w Text))
+  {:width (w :width) :grow (w :grow)})
+
+(def- (spans-of content style)
+  (if (string? content)
+      [[content style]]
+      (map (fn (span)
+             (if (string? span)
+                 [span style]
+                 span))
+           content)))
+
+(def- (lines-of w width)
+  (let ((key [(w :content) (w :style) (w :wrap) width])
+        (seen (w :lines-for)))
+    ;; The same content, not just equal, which would mean comparing all of it.
+    (unless (and seen (for ((a :in key) (b :in seen) (same? := #t (and same? (eq? a b)))) => same?))
+      (set! (w :lines) (text/wrap (spans-of (w :content) (w :style)) width (w :wrap)))
+      (set! (w :lines-for) key))
+    (w :lines)))
+
+(def- (lines-size lines)
+  [(reduce (fn (wide line) (max wide (text/line-width line))) 0 lines) (length lines)])
+
+(def- (draw-lines! canvas bounds lines)
+  (let ((first (max 0 (- (canvas :top) (bounds :y))))
+        (end (min (length lines) (- (canvas :bottom) (bounds :y)))))
+    (for ((i :range first end))
+      (let ((x (bounds :x)))
+        (for-each (fn (span)
+                    (layout/draw-text! canvas x (+ (bounds :y) i) (span 0) (span 1))
+                    (set! x (+ x (text/width (span 0)))))
+                  (lines i))))))
+
+(defmethod (layout/measure (w Text) width)
+  (lines-size (lines-of w width)))
+
+(defmethod (layout/measure-key (w Text))
+  ;; An array may be changed in place, and is measured each time.
+  (and (string? (w :content)) (w :content)))
+
+(defmethod (layout/draw (w Text) canvas bounds)
+  (draw-lines! canvas bounds (lines-of w (bounds :width))))
+
+;; --- The widgets of otium.ui ------------------------------------------------
+
+(def- (label-lines w width)
+  (text/wrap [[(w :text) (label-style (w :color))]] width (w :wrap)))
+
+(defmethod (layout/cells-style (w ui/Label))
+  {:width (w :width) :height (w :height) :grow (w :grow)})
+
+(defmethod (layout/measure (w ui/Label) width)
+  (lines-size (label-lines w width)))
+
+(defmethod (layout/measure-key (w ui/Label))
+  (w :text))
+
+(defmethod (layout/draw (w ui/Label) canvas bounds)
+  (let ((lines (label-lines w (bounds :width))))
+    (dotimes (i (length lines))
+      (let ((line (lines i))
+            (space (- (bounds :width) (text/line-width line))))
+        (draw-lines! canvas
+                     (ui/bounds (+ (bounds :x)
+                                   (case (w :align)
+                                     ((:center) (quotient (max 0 space) 2))
+                                     ((:right) (max 0 space))
+                                     (else 0)))
+                                (+ (bounds :y) i)
+                                (bounds :width)
+                                1)
+                     [line])))))
+
+;; A border takes a cell on each side, outside the padding.
+(defmethod (layout/cells-style (w ui/Box))
+  (let ((edge (if (w :border)
+                  1
+                  0)))
+    {:width (w :width)
+     :height (w :height)
+     :grow (w :grow)
+     :padding-x (+ edge (or (w :padding-x) (w :padding)))
+     :padding-y (+ edge (or (w :padding-y) (w :padding)))
+     :align-items (w :align-items)
+     :gap (w :gap)
+     :row (eq? (w :direction) :row)}))
+
+(def- (draw-border! canvas bounds round? style)
+  (let ((corners (if round?
+                     ["╭" "╮" "╰" "╯"]
+                     ["┌" "┐" "└" "┘"]))
+        (x (bounds :x))
+        (y (bounds :y))
+        (right (+ x (bounds :width) -1))
+        (bottom (+ y (bounds :height) -1))
+        (edge (string-repeat "─" (max 0 (- (bounds :width) 2)))))
+    (layout/draw-text! canvas x y (str (corners 0) edge (corners 1)) style)
+    (layout/draw-text! canvas x bottom (str (corners 2) edge (corners 3)) style)
+    (for ((i :range (+ y 1) bottom))
+      (layout/draw-text! canvas x i "│" style)
+      (layout/draw-text! canvas right i "│" style))))
+
+(defmethod (layout/draw (w ui/Box) canvas bounds)
+  (let ((fill (if (and (w :hover) ((canvas :node) :hovered?))
+                  (w :hover)
+                  (w :background))))
+    (when fill (layout/fill! canvas bounds (background-style fill))))
+  (when (w :border) (draw-border! canvas bounds (> (w :radius) 0) (label-style (w :border)))))
+
+(defmethod (layout/cells-style (w ui/Button))
+  {:width (w :width) :height (w :height) :grow (w :grow) :padding-x 1 :row #t :center #t})
+
+(defmethod (layout/draw (w ui/Button) canvas bounds)
+  (let ((node (canvas :node)))
+    (layout/fill! canvas
+                  bounds
+                  (cond
+                    ((not (ui/enabled? node)) screen/DIM)
+                    ((or (node :focused?) (node :pressed?)) screen/REVERSE)
+                    (else (background-style nil))))))
+
+(defmethod (layout/draw (w ui/Scroll) canvas bounds)
+  (when (w :background) (layout/fill! canvas bounds (background-style (w :background)))))
+
+(defmethod (layout/cells-style (w ui/TextField))
+  (error "tui: use tui/text-area in a terminal, not ui/text-field"))
+
+(defmethod (layout/cells-style (w ui/Icon))
+  (error "tui: a terminal has no icons"))
+
+(def (scroll-by! view-key lines)
+  "Scroll the ui/scroll with that key by a number of lines, down when it is positive."
+  (let ((node (ui/find-key ((current) :tree) view-key)))
+    (when node (let ((w (ui/instance node))) (ui/scroll-to! w (+ (w :offset) lines))))))
+
+(def (scroll-page! view-key pages)
+  "Scroll the ui/scroll with that key by a number of its own heights, less a line."
+  (let ((node (ui/find-key ((current) :tree) view-key)))
+    (when (and node (node :bounds)) (scroll-by! view-key (* pages (max 1 (- ((node :bounds) :height) 1)))))))
+
+;; --- Testing ----------------------------------------------------------------
+
+(def (snapshot tree cols rows)
+  "Lay out and draw a tree made with ui/root and ui/reconcile!, without a terminal. Returns an array of the rows as text, without the spaces they end in."
+  (let ((s (screen/screen cols rows)))
+    (layout/layout! tree cols rows)
+    (layout/draw-tree! tree s)
+    (map (fn (cells)
+           (let ((line (apply str (array-to-list (map (fn (cell) (or cell "")) cells)))))
+             (let trim ((end (string-length line)))
+               (if (and (> end 0) (eq? (string-ref line (- end 1)) #\space))
+                   (trim (- end 1))
+                   (substring line 0 end)))))
+         (s :cells))))
+
+;; --- Running ----------------------------------------------------------------
+
+(defclass App
+  options
+  terminal
+  thread
+  (screen :init nil)
+  (tree :init (ui/root))
+  (pointer :init (events/pointer))
+  ;; Whether what shows may be out of date.
+  (dirty? :init #t)
+  (revision :init nil)
+  ;; [result] once it should end.
+  (result :init nil)
+  (error :init nil)
+  ;; Whether ^C has been pressed and not yet been dealt with.
+  (interrupt? :init #f)
+  ;; When Escape was pressed, if that was the last key, and whether the text of
+  ;; the key after it is to be dropped.
+  (escaped :init nil)
+  (drop-text? :init #f))
+
+(defparam current-app nil)
+
+(def- (current)
+  (or (current-app) (error "tui: only while tui/run is running")))
+
+(def (quit! &optional (result nil))
+  "Have run give the terminal back and return result."
+  (set! ((current) :result) [result]))
+
+(def- (refresh! app)
+  (ui/reconcile! (app :tree) (((app :options) :view))))
+
+;; Run part of a frame. What goes wrong shows at the bottom of the screen, and
+;; the program goes on, so that it can be fixed while it runs.
+(def- (guarded app f)
+  (try
+    (f)
+    (catch (error? c)
+      (when (eq? (condition-type c) 'interrupt) (error c))
+      (set! (app :error) (condition-message c))
+      (dev/frame-error! c))))
+
+(def- (draw-error! app)
+  (let ((s (app :screen))
+        (lines (text/wrap [[(str "error: " (app :error)) (style :white :on :red)]] (s :cols) #t))
+        (height (min (length lines) (s :rows))))
+    (dotimes (i height)
+      (screen/draw-text! s 0 (+ (- (s :rows) height) i) (((lines i) 0) 0) (((lines i) 0) 1)))))
+
+(def- (frame! app)
+  (set! (app :dirty?) #f)
+  (set! (app :revision) dev/revision)
+  (let ((s (app :screen)))
+    (guarded app
+             (fn ()
+               (refresh! app)
+               (layout/layout! (app :tree) (s :cols) (s :rows))
+               (events/refresh-hover! (app :pointer) (app :tree))
+               (layout/draw-tree! (app :tree) s)))
+    (when (app :error)
+      (draw-error! app)
+      (set! (app :error) nil))
+    (terminal/write! (app :terminal) (screen/changes s))))
+
+(def- (resize! app cols rows)
+  (let ((s (app :screen)))
+    (unless (and s (= cols (s :cols)) (= rows (s :rows))) (set! (app :screen) (screen/screen cols rows)))))
+
+;; How long after Escape a key still counts as pressed with Alt.
+(def- ESCAPE 1)
+
+(def- (with-alt key)
+  (if (and (> (string-length key) 5) (equal? (substring key 0 5) "Ctrl+"))
+      (str "Ctrl+Alt+" (substring key 5))
+      (str "Alt+" key)))
+
+;; Escape and then a key does what the key does with Alt, or if that is
+;; nothing, what it does by itself.
+(def- (keyboard! app event)
+  (let ((down? (eq? (event :kind) :key-down))
+        (key (event :key))
+        (escape? (and down?
+                      (app :escaped)
+                      (< (- (time/seconds) (app :escaped)) ESCAPE)
+                      (not (equal? key "Escape"))
+                      (not (equal? key "Paste")))))
+    (when down?
+      (set! (app :drop-text?) #f)
+      (set! (app :escaped)
+            (if (equal? key "Escape")
+                (time/seconds)
+                nil)))
+    (cond
+      ((and escape? (events/keyboard! (app :tree) {:kind :key-down :key (with-alt key)})) (set! (app :drop-text?) #t))
+      ((and (eq? (event :kind) :text-input) (app :drop-text?)) (set! (app :drop-text?) #f))
+      (else (events/keyboard! (app :tree) event)))))
+
+(def- (event! app event)
+  ;; The last event may have changed what there is to press.
+  (when (app :dirty?) (refresh! app))
+  (case (event :kind)
+    ((:resize) (resize! app (event :width) (event :height)))
+    ((:key-down :key-up :text-input)
+     (when (equal? (event :key) "Ctrl+C") (set! (app :interrupt?) #f))
+     (keyboard! app event))
+    (else (events/dispatch! (app :pointer) (app :tree) event)))
+  (set! (app :dirty?) #t))
+
+(def- (message! app message)
+  (match message
+    ({:tui :events :events all}
+     (for-each (fn (event) (unless (app :result) (guarded app (fn () (event! app event))))) all))
+    ({:tui :resize}
+     (let ((size (terminal/size (app :terminal)))) (resize! app (size 0) (size 1)))
+     (set! (app :dirty?) #t))
+    ({:tui :gone} (quit!))
+    (_ (let ((handle ((app :options) :on-message)))
+         (when handle
+           (guarded app (fn () (handle message)))
+           (set! (app :dirty?) #t))))))
+
+;; Read input on a thread of its own, which can still notice ^C when the
+;; program is stuck: a second one, before the first was dealt with, ends it.
+(def- (read-input app)
+  (let ((decoder (input/decoder)))
+    (let loop ()
+      (let ((bytes (terminal/read-bytes (app :terminal) (and (input/unfinished? decoder) 0.05)))
+            (all (cond
+                   ((not (nil? bytes))
+                    (if bytes
+                        (input/feed! decoder bytes)
+                        nil))
+                   (else (input/flush! decoder)))))
+        (if all
+            (begin
+              (for-each (fn (event)
+                          (when (and (eq? (event :kind) :key-down) (equal? (event :key) "Ctrl+C"))
+                            (when (app :interrupt?)
+                              (thread/interrupt! (app :thread)
+                                                 (fn () (error {:type 'interrupt :message "interrupted"}))))
+                            (set! (app :interrupt?) #t)))
+                        all)
+              (unless (empty? all) (send (app :thread) {:tui :events :events all}))
+              (loop))
+            (send (app :thread) {:tui :gone}))))))
+
+(def- (watch-size app)
+  (terminal/wait-resize)
+  (send (app :thread) {:tui :resize})
+  (watch-size app))
+
+(def- FRAME (/ 1 60.0))
+
+(def- (serve app next-frame)
+  (dev/between-frames!)
+  (unless (equal? (app :revision) dev/revision) (set! (app :dirty?) #t))
+  (cond
+    ((app :result) ((app :result) 0))
+    ((and (app :dirty?) (>= (time/seconds) next-frame))
+     (dev/enter-frame!)
+     (unwind-protect
+       (frame! app)
+       (dev/leave-frame!))
+     (serve app (+ (time/seconds) FRAME)))
+    (else (receive (message (message! app message))
+                   (:after (cond
+                             ((app :dirty?) (max 0 (- next-frame (time/seconds))))
+                             ;; Reloads only run between frames.
+                             (dev/%active 0.05)
+                             (else nil))
+                           nil))
+          (serve app next-frame))))
+
+(def (run options)
+  "Take over the terminal and show a view until quit!, whose argument is returned. options has:
+  :view        called for each frame, returns descriptions
+  :on-message  called with each message sent to this thread, before a new frame
+  :mouse?      whether to take clicks and the wheel, which most terminals then
+               give up for selecting text unless Shift or Option is held; #t
+  :terminal    the path of another terminal than the program's own
+What is printed meanwhile comes out at the end. A second ^C before the first has been dealt with raises an interrupt condition."
+  (let ((printed (open-output-string))
+        (app (make App
+                   :options options
+                   :terminal (terminal/open (get options :mouse? #t) (get options :terminal ""))
+                   :thread (self)))
+        (helpers []))
+    (defer
+      (with-params ((current-app app) (current-output-port printed) (current-error-port printed))
+        (let ((size (terminal/size (app :terminal)))) (resize! app (size 0) (size 1)))
+        (push! helpers (thread/spawn-named 'tui-input read-input app))
+        (push! helpers (thread/spawn-named 'tui-size watch-size app))
+        (for-each thread/daemon! helpers)
+        (dev/frame-loop! #t)
+        (unwind-protect
+          (serve app 0)
+          (dev/frame-loop! #f)))
+      (for-each thread/kill! helpers)
+      (for-each thread/join helpers)
+      (terminal/close! (app :terminal))
+      (display (get-output-string printed)))))

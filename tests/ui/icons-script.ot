@@ -1,8 +1,8 @@
 (ns ui.icons-script)
 (require (otium.ui :as ui))
-(require (otium.ui.gpu :as gpu))
-(require (otium.ui.native :as native))
-(require (otium.sdl :as sdl))
+(require (ext.ui.gpu :as gpu))
+(require (ext.ui.native :as native))
+(require (ext.sdl :as sdl))
 
 (def saved nil)
 
@@ -29,8 +29,8 @@
             (error "Missing SVG was accepted"))
           (unless (= count (native/gpu-count renderer)) (error "Failed SVG left a rectangle"))))
       (eval '(require otium.ui :reload))
-      (eval '(require otium.ui.native :reload))
-      (eval '(require otium.ui.gpu :reload)))
+      (eval '(require ext.ui.native :reload))
+      (eval '(require ext.ui.gpu :reload)))
     (when (= frame 2)
       (unless (eq? saved (icon-node tree)) (error "Icon reload lost mounted identity"))
       (unless (= (native/gpu-image-count renderer) 4) (error "Ordinary frame rerasterised icons"))

@@ -7,7 +7,7 @@
 ;; PageDown or Ctrl+V, and the wheel scroll, and Ctrl+O shows all of the
 ;; commands' output. Up and Down at the ends of the message, or Alt+P and Alt+N,
 ;; go through those sent before, and Ctrl+R searches them. The other keys for
-;; writing are Emacs's, in tui/edit.ot.
+;; writing are Emacs's, in otium/tui/edit.ot.
 
 (ns agent.tui)
 
@@ -18,7 +18,7 @@
 (require otium.thread :as thread)
 (require otium.time :as time)
 (require otium.ui :as ui)
-(require tui.core :as tui)
+(require otium.tui :as tui)
 
 ;; :agent, :model
 ;; :items    what has been said and done, oldest first, as tables with an :id

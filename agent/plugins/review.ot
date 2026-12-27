@@ -12,7 +12,7 @@
 (require agent.plugin :as plugin)
 (require agent.plugins.review.prompt :as prompt)
 (require agent.text :as text)
-(require llm.chat :as llm)
+(require ext.llm :as llm)
 (require otium.cli :as cli)
 (require otium.json :as json)
 (require otium.process :as process)
@@ -158,7 +158,7 @@
       (thread/kill! worker :late))))
 
 (def (review provider request messages command &optional (options {}))
-  "Judge a command that an agent plans to run. request has the :model and any other options for llm/stream; messages is the conversation, as llm.chat has it. options has:
+  "Judge a command that an agent plans to run. request has the :model and any other options for llm/stream; messages is the conversation, as ext.llm has it. options has:
   :directory  where the command would run
   :sandbox    how: :inside a sandbox, :outside it though there is one, or :none
               when there isn't; :none

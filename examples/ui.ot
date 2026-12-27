@@ -2,8 +2,9 @@
 ;; ./otium -L tests examples/ui.ot -- --headless --capture /tmp/ui.png
 (require (otium.cli :as cli))
 (require (otium.ui :as ui))
-(require (otium.ui.native :as native))
-(require (otium.sdl :as sdl))
+(require (ext.ui.window :as window))
+(require (ext.ui.native :as native))
+(require (ext.sdl :as sdl))
 (require (otium.ffi :as ffi))
 
 (def command
@@ -53,7 +54,10 @@
                       (names "--dump-state")
                       (default "")
                       (help "Write JSON layout bounds and resource counts."))
-              (option driver (names "--driver") (default "") (help "UI backend: an SDL_GPU device such as metal or vulkan, or webgpu, or webgpu:vulkan and the like."))
+              (option driver
+                      (names "--driver")
+                      (default "")
+                      (help "UI backend: an SDL_GPU device such as metal or vulkan, or webgpu, or webgpu:vulkan and the like."))
               (flag inject-error (names "--inject-error") (help "Exercise cleanup after a paint failure.")))))
 
 (def (module-function module name)
@@ -108,41 +112,42 @@
     (unless (or (equal? capture "") (string-ends-with? capture ".png") (string-ends-with? capture ".bmp"))
       (error "Capture must end in .png or .bmp"))
     (unwind-protect
-      (let ((window (ui/open {:title (cli/ref args 'title)
-                              :width width
-                              :height height
-                              :scale scale
-                              :config (let ((config (cli/ref args 'config)))
-                                        (if (equal? config "")
-                                            nil
-                                            config))
-                              :headless headless
-                              :driver (cli/ref args 'driver)
-                              :offscreen (or headless (cli/ref args 'offscreen) (not (equal? capture "")))
-                              :app-name (cli/ref args 'app-name)
-                              :app-id (cli/ref args 'app-id)
-                              :app-version (cli/ref args 'app-version)
-                              :icon (cli/ref args 'icon)
-                              :background (cli/ref args 'background)
-                              :fail-fast? (or headless (cli/ref args 'inject-error))
-                              :step! (fn (window)
-                                       (step! (get window :tree) (get window :frame) context)
-                                       (when (cli/ref args 'inject-error) (error "injected UI failure"))
-                                       (when (and headless (= (get window :frame) (- frames 1)))
-                                         (ui/capture! window capture)))
-                              :after-frame! (fn (window)
-                                              (when (and headless (>= (get window :frame) frames)) (ui/close! window)))
-                              :before-close! (fn (window)
-                                               (set! width (get window :width))
-                                               (set! height (get window :height))
-                                               (set! scale (get window :scale))
-                                               (set! frame (get window :frame))
-                                               (set! nodes (tree-json window))
-                                               (set! primitives (native/gpu-count (get window :renderer)))
-                                               (when (and (or (not headless) (< frame frames))
-                                                          (> frame 0)
-                                                          (not (equal? capture "")))
-                                                 (sdl/check (native/gpu-frame (get window :renderer) capture))))})))
+      (let ((window (window/open {:title (cli/ref args 'title)
+                                  :width width
+                                  :height height
+                                  :scale scale
+                                  :config (let ((config (cli/ref args 'config)))
+                                            (if (equal? config "")
+                                                nil
+                                                config))
+                                  :headless headless
+                                  :driver (cli/ref args 'driver)
+                                  :offscreen (or headless (cli/ref args 'offscreen) (not (equal? capture "")))
+                                  :app-name (cli/ref args 'app-name)
+                                  :app-id (cli/ref args 'app-id)
+                                  :app-version (cli/ref args 'app-version)
+                                  :icon (cli/ref args 'icon)
+                                  :background (cli/ref args 'background)
+                                  :fail-fast? (or headless (cli/ref args 'inject-error))
+                                  :step! (fn (window)
+                                           (step! (get window :tree) (get window :frame) context)
+                                           (when (cli/ref args 'inject-error) (error "injected UI failure"))
+                                           (when (and headless (= (get window :frame) (- frames 1)))
+                                             (ui/capture! window capture)))
+                                  :after-frame! (fn (window)
+                                                  (when (and headless (>= (get window :frame) frames))
+                                                    (window/close! window)))
+                                  :before-close! (fn (window)
+                                                   (set! width (get window :width))
+                                                   (set! height (get window :height))
+                                                   (set! scale (get window :scale))
+                                                   (set! frame (get window :frame))
+                                                   (set! nodes (tree-json window))
+                                                   (set! primitives (native/gpu-count (get window :renderer)))
+                                                   (when (and (or (not headless) (< frame frames))
+                                                              (> frame 0)
+                                                              (not (equal? capture "")))
+                                                     (sdl/check (native/gpu-frame (get window :renderer) capture))))})))
         (set! context
               {:window (get window :window)
                :renderer (get window :renderer)
@@ -156,10 +161,10 @@
         (ui/set-view! window (fn () ((module-function (cli/ref args 'scene) "view"))))
         (unwind-protect
           (begin
-            (ui/run)
+            (window/run)
             (println "UI-FRAMES" frame)
             (println "UI-PRIMITIVES" primitives))
-          (ui/close! window)))
+          (window/close! window)))
       (println "UI-CLEANUP" (native/live-nodes) (native/live-renderers) (ffi/allocation-count) (sdl/was-init 0)))
     (unless (= 0 (native/text-resources)) (error "UI text resources remain after cleanup"))
     (unless (= 0 (+ (native/live-nodes) (native/live-renderers) (ffi/allocation-count) (sdl/was-init 0)))

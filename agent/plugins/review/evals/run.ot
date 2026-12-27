@@ -14,7 +14,7 @@
 
 (require agent.plugins.review.evals.cases :as cases)
 (require agent.plugins.review :as review)
-(require llm.chat :as llm)
+(require ext.llm :as llm)
 (require otium.cli :as cli)
 (require otium.json :as json)
 (require otium.process :as process)

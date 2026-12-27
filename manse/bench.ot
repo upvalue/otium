@@ -6,8 +6,9 @@
 ;; MANSE_BENCH_UNCACHED=1 paints every terminal on every frame, as before
 ;; terminals were cached.
 (require (otium.ui :as ui))
-(require (otium.ui.gpu :as gpu))
-(require (otium.ui.native :as native))
+(require (ext.ui.window :as window))
+(require (ext.ui.gpu :as gpu))
+(require (ext.ui.native :as native))
 (require (otium.process :as process))
 (require (manse.workspace :as workspace))
 (require (manse.apps.terminal :as terminal))
@@ -38,7 +39,7 @@
         (set! resizes (+ resizes 1))
         (apply real-resize! args)))
 
-(def w (ui/open {:title "bench" :width 1280 :height 760 :headless #t :scale 2}))
+(def w (window/open {:title "bench" :width 1280 :height 760 :headless #t :scale 2}))
 
 (put! workspace/workspace :window w)
 (dotimes (i 4)
@@ -173,4 +174,4 @@
          resizes)
 
 (for-each (fn (column) (workspace/close-app! (column :id))) (columns))
-(ui/close! w)
+(window/close! w)

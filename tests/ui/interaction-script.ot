@@ -1,7 +1,7 @@
 (ns ui.interaction-script)
 (require (otium.ui :as ui))
 (require (otium.ffi :as ffi))
-(require (otium.gfx :as gfx))
+(require (ext.gfx :as gfx))
 (require (ui.interaction :as scene))
 
 (def saved-node nil)
@@ -21,7 +21,7 @@
                  (ffi/pointer=? saved-layout ((tile-node tree) :layout))
                  ((ui/instance (tile-node tree)) :selected))
       (error "Scripted input lost widget or native layout state"))
-    (eval '(require otium.ui.native :reload))
-    (eval '(require otium.sdl :reload))
+    (eval '(require ext.ui.native :reload))
+    (eval '(require ext.sdl :reload))
     (eval '(require ui.interaction-reload :reload))
     (println "UI-RELOAD retained")))

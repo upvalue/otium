@@ -4,7 +4,7 @@
 ;; this file restyles Manse, live terminals included.
 (ns manse.theme)
 (require otium.ui :as ui)
-(require otium.gfx :as gfx)
+(require ext.gfx :as gfx)
 (require manse.fonts :as fonts)
 
 (def BACKGROUND 0x0a0b0cff)

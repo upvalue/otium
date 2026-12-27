@@ -104,7 +104,7 @@ Rules:
 - Link to other docs with relative links from {{target}}. The docs that exist:
 {{index}}
 - Find out how the subject works today before writing. Libraries are in
-  `lib/otium/`, their tests in `tests/`. Search for the subject, read the source
+  `lib/otium/` and `lib/ext/`, their tests in `tests/`. Search for the subject, read the source
   that defines it, and try out behaviour you are unsure of with run_otium. If
   the brief or an existing doc disagrees with the code, the code is right.
 - Start from the brief, not from the current version of the page, which may be

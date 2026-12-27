@@ -130,5 +130,5 @@ def llm_chat(t):
     server.seen = {}
     threading.Thread(target=server.serve_forever, daemon=True).start()
     t.defer(server.shutdown)
-    t.expect(t.otium('-L', '.', 'llm/tests/chat.ot', '--', 'http://127.0.0.1:%d/v1' % server.server_port),
+    t.expect(t.otium('tests/llm/chat.ot', '--', 'http://127.0.0.1:%d/v1' % server.server_port),
              contains=['checks passed'])

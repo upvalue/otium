@@ -5,8 +5,9 @@
 (ns manse.apps.terminal)
 (require otium.file :as file)
 (require otium.path :as path)
-(require otium.ui.gpu :as gpu)
-(require otium.sdl :as sdl)
+(require ext.ui.gpu :as gpu)
+(require ext.ui.window :as window)
+(require ext.sdl :as sdl)
 (require otium.test :refer (check report))
 
 (def scale 2)
@@ -17,7 +18,7 @@
 
 (settings/configure! {:font-size 16 :padding 6 :line-height 1.0})
 
-(def w (ui/open {:title "text" :width width-px :height height-px :headless #t :scale scale}))
+(def w (window/open {:title "text" :width width-px :height height-px :headless #t :scale scale}))
 
 (def s (make TerminalApp :backend (backend/for-pty {}) :term (g/new 40 12) :exit #t))
 
@@ -162,5 +163,5 @@
 (check "a character the font lacks is found elsewhere" #f (equal? (cell 0 0) (cell 2 0)))
 
 (g/free! term)
-(ui/close! w)
+(window/close! w)
 (report "text render")

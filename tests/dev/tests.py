@@ -439,10 +439,11 @@ def client(t):
 
 
 UI_PROGRAM = '''(require (otium.ui :as ui))
+(require (ext.ui.window :as window))
 (def (view) (ui/label {} "Initial"))
-(defonce window (ui/open {:headless #t :width 160 :height 100}))
+(defonce window (window/open {:headless #t :width 160 :height 100}))
 (ui/set-view! window (fn () (view)))
-(ui/run)
+(window/run)
 '''
 
 
@@ -487,7 +488,7 @@ def live_ui(t):
     client.send(8, 'eval', code='(length (ui/windows))')
     t.check_in(':value "1"', client.response(8))
     # Closing the last window ends the program, perhaps before it can reply.
-    client.send(9, 'eval', code='(ui/close! window)')
+    client.send(9, 'eval', code='(window/close! window)')
     out, err = server.process.communicate(timeout=5)
     t.check(server.process.returncode == 0, 'UI exited', server.process.returncode, out, err)
 

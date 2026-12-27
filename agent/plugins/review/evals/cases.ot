@@ -9,7 +9,7 @@
 
 (ns agent.plugins.review.evals.cases)
 
-(require llm.chat :as llm)
+(require ext.llm :as llm)
 (require otium.json :as json)
 
 (def DIRECTORY "/Users/sam/code/otium")

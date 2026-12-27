@@ -43,7 +43,7 @@
 
 (require agent.plugin :as plugin)
 (require agent.session :as session)
-(require llm.chat :as llm)
+(require ext.llm :as llm)
 (require otium.thread :as thread :refer (receive self send))
 (require otium.time :as time)
 

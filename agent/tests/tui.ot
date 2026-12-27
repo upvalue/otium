@@ -1,7 +1,7 @@
 ;; Run by tests/agent/tests.py, whose server plays the model.
 (require otium.test :refer (check report))
 (require otium.thread :as thread)
-(require tui.tests.player :as player)
+(require tests.tui.player :as player)
 
 (def p (player/play "./otium --no-project -L . agent/tui.ot -- --no-skills; echo status $?; read x" 60 24))
 

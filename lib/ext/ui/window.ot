@@ -1,0 +1,394 @@
+(ns ext.ui.window)
+"Windows for views made of otium.ui's widgets, drawn with SDL and the GPU.
+
+`open` a window, give it a view with `set-view!` from otium.ui, then `run` until
+the last window closes. Needs SDL3, HarfBuzz and FreeType."
+
+(require otium.time :as time)
+(require (otium.ui :as ui))
+(require (ext.ui.native :as native))
+(require (ext.ui.gpu :as gpu))
+(require (otium.ui.input :as input))
+(require (ext.sdl :as sdl))
+(require (otium.ffi :as ffi))
+(require (otium.objc :as objc))
+(require (otium.dev :as dev))
+(require (otium.memory :as memory))
+(require (otium.process :as process))
+(require (otium.thread :as thread))
+
+(defonce running? #f)
+
+(def (configure-app! options)
+  "Set process-wide application metadata before initializing SDL video.
+OTIUM_UI_APP_ID, when set, replaces the :id option, so a window manager can
+tell windows started by tests or agents from the user's own."
+  ;; Cocoa builds its menu during SDL video initialization.
+  (sdl/set-hint "SDL_MAC_BACKGROUND_APP"
+                (if (get options :background #f)
+                    "1"
+                    "0"))
+  (sdl/check (sdl/set-app-metadata (get options :name "Otium")
+                                   (get options :version "")
+                                   (or (process/getenv "OTIUM_UI_APP_ID") (get options :id "sh.otium.application"))))
+  ;; Run from an interpreter, macOS would otherwise name the app after it.
+  (when (objc/available?)
+    (objc/send-as 'void
+                  (objc/send (objc/class "NSProcessInfo") "processInfo")
+                  "setProcessName:"
+                  (objc/nsstring (get options :name "Otium")))))
+
+(def icon-limit
+  "Largest icon edge, in pixels, given to the window system. macOS keeps a
+full-size bitmap of the Dock icon: 40 MB for a 1024-pixel image, 10 MB at 512."
+  512)
+
+(def- SCALEMODE_LINEAR 1)
+
+(def- (fit-icon surface)
+  "The surface, or a copy scaled down to icon-limit."
+  ;; SDL_Surface begins with flags, format, w and h.
+  (let ((w (ffi/ref surface 'i32 2))
+        (h (ffi/ref surface 'i32 3))
+        (edge (max w h)))
+    (if (<= edge icon-limit)
+        surface
+        (sdl/pointer (sdl/scale-surface surface
+                                        (max 1 (round (/ (* w icon-limit) edge)))
+                                        (max 1 (round (/ (* h icon-limit) edge)))
+                                        SCALEMODE_LINEAR)))))
+
+(def (present-window! window options)
+  "Install a PNG/BMP icon and optionally request foreground focus."
+  (let ((icon (get options :icon "")))
+    (unless (equal? icon "")
+      (let ((surface (sdl/pointer (sdl/load-surface icon))))
+        (unwind-protect
+          (let ((fitted (fit-icon surface)))
+            (unwind-protect
+              (sdl/check (sdl/set-window-icon window fitted))
+              (unless (eq? fitted surface) (sdl/destroy-surface fitted))))
+          (sdl/destroy-surface surface)))))
+  (when (get options :foreground #t) (sdl/check (sdl/raise-window window)))
+  #t)
+
+(def- (metal-drawables view)
+  (let ((layer (objc/send view "layer")))
+    (if (and (not (ffi/null-pointer? layer)) (objc/send-as 'bool layer "isKindOfClass:" (objc/class "CAMetalLayer")))
+        (objc/send-as 'ulong layer "maximumDrawableCount")
+        (let ((subviews (objc/send view "subviews")))
+          (let loop ((i 0))
+            (when (< i (objc/send-as 'ulong subviews "count"))
+              (or (metal-drawables (objc/send subviews "objectAtIndex:" i)) (loop (+ i 1)))))))))
+
+(def (drawable-count window)
+  "How many swapchain images the window's Metal layer keeps, or nil off macOS."
+  (when (objc/available?)
+    (let ((ns-window (sdl/get-pointer-property (sdl/get-window-properties (window :window))
+                                               "SDL.window.cocoa.window"
+                                               ffi/null)))
+      (unless (ffi/null-pointer? ns-window) (metal-drawables (objc/send ns-window "contentView"))))))
+
+(def (graphics-buffers window)
+  "Bytes in the window's swapchain and renderer buffers, by label."
+  (let ((r (window :renderer))
+        (image (native/gpu-memory (window :renderer) 5))
+        (count (drawable-count window))
+        (out {}))
+    (if count
+        (put! out (str "window images (" count ")") (* count image))
+        (put! out "window image (each)" image))
+    (put! out "glyph atlas" (native/gpu-memory r 0))
+    (put! out "draw instances" (native/gpu-memory r 1))
+    (put! out "paint caches" (native/gpu-memory r 2))
+    (when (native/gpu-offscreen? r) (put! out "offscreen target" (native/gpu-memory r 3)))
+    out))
+
+(defonce window-count 0)
+
+(def- (driver options)
+  "The window's :driver option, or OTIUM_UI_DRIVER when that is empty: an
+SDL_GPU device name such as vulkan or metal, or webgpu, optionally followed
+by a colon and a WebGPU backend name."
+  (let ((name (get options :driver "")))
+    (if (equal? name "")
+        (or (process/getenv "OTIUM_UI_DRIVER") "")
+        name)))
+
+(def (open options)
+  "Open a window. Call set-view! from otium.ui to install its view, then run."
+  (let ((first? (null? (ui/windows)))
+        (width (get options :width 640))
+        (height (get options :height 480))
+        (headless (get options :headless #f))
+        (scale (get options :scale 0))
+        (window ffi/null)
+        (renderer ffi/null)
+        (success? #f))
+    (when first?
+      (let ((settings (native/load-config! (or (get options :config) (native/default-config-path)))))
+        (sdl/load! (native/config-ref settings 'sdl)))
+      (sdl/set-main-ready)
+      (configure-app! {:name (get options :app-name "Otium")
+                       :version (get options :app-version "")
+                       :id (get options :app-id "sh.otium.application")
+                       :background (or headless (get options :background #f))})
+      (sdl/check (sdl/init sdl/INIT_VIDEO)))
+    (unwind-protect
+      (begin
+        (set! window
+              (sdl/pointer (sdl/create-window (get options :title "Otium")
+                                              width
+                                              height
+                                              (+ sdl/WINDOW_HIGH_PIXEL_DENSITY
+                                                 sdl/WINDOW_RESIZABLE
+                                                 (if headless
+                                                     sdl/WINDOW_HIDDEN
+                                                     0)))))
+        (set! renderer
+              (sdl/pointer (native/gpu-new window
+                                           width
+                                           height
+                                           (if (and headless (= scale 0))
+                                               1
+                                               scale)
+                                           (driver options)
+                                           (or headless (get options :offscreen #f) (> scale 0)))))
+        (present-window! window
+                         {:icon (get options :icon "") :foreground (not (or headless (get options :background #f)))})
+        (let ((handle {:window window
+                       :renderer renderer
+                       :tree (ui/root)
+                       :pointer (input/pointer)
+                       :view #f
+                       :width width
+                       :height height
+                       :scale (native/gpu-scale renderer)
+                       :requested-scale scale
+                       :options options
+                       :dirty? #t
+                       :frame 0
+                       :capture ""
+                       :closed? #f
+                       :cleanups []
+                       :last-error #f}))
+          (set! window-count (+ window-count 1))
+          (put! handle :memory-source (str "window " window-count " graphics"))
+          ;; Forward through the namespace so a reload changes live windows' reports.
+          (memory/add-source! (handle :memory-source) (fn () (graphics-buffers handle)))
+          (set! ui/open-windows (append ui/open-windows (list handle)))
+          (set! success? #t)
+          handle))
+      (unless success?
+        (unless (ffi/null-pointer? renderer) (native/gpu-free renderer))
+        (unless (ffi/null-pointer? window) (sdl/destroy-window window))
+        (when first? (sdl/quit))))))
+
+(def (close! window)
+  "Close a window and release its view and renderer. Closing it again does nothing."
+  (try
+    (unless (get window :closed?)
+      (set! (window :closed?) #t)
+      (set! ui/open-windows (filter (fn (other) (not (eq? other window))) (ui/windows)))
+      ;; Reports print at exit, so keep the last figures of closed windows.
+      (when (get window :memory-source)
+        (let ((last (try
+                      (graphics-buffers window)
+                      (catch _ nil))))
+          (memory/add-source! (window :memory-source) (fn () last))))
+      (unwind-protect
+        (when (get (get window :options) :before-close!) ((get (get window :options) :before-close!) window))
+        (unwind-protect
+          (ui/dispose! (get window :tree))
+          (native/gpu-free (get window :renderer))
+          (sdl/destroy-window (get window :window))
+          (when (null? (ui/windows)) (sdl/quit)))
+        (for-each (fn (cleanup) (cleanup)) (get window :cleanups))))
+    (catch c (error {:type 'ui-teardown :message (str c) :cause c}))))
+
+(def- (sync-text! window)
+  (let ((focused (ui/focused (get window :tree))))
+    (sdl/check (native/text-input (get window :renderer)
+                                  (if focused
+                                      (ui/accepts-text? (ui/instance focused))
+                                      #f)))))
+
+(def- (sync! window)
+  ;; Reloaded measure and paint methods may differ for the same key.
+  (unless (equal? (get window :synced-revision) dev/revision)
+    (gpu/invalidate-layout! (get window :tree))
+    (gpu/invalidate-paint! (get window :tree)))
+  (when (get window :view)
+    (ui/reconcile! (get window :tree) ((get window :view)))
+    (sync-text! window))
+  (put! window :view-dirty? #f :synced-revision dev/revision :synced-frame (get window :frame)))
+
+(def- (repaint! window)
+  (put! window :paint-dirty? #t))
+
+(def- (event! window event)
+  (let ((kind (get event :kind))
+        (tree (get window :tree))
+        (renderer (get window :renderer))
+        (pointer (window :pointer))
+        (hovered (pointer :hovered))
+        (captured (pointer :captured))
+        (focused (ui/focused tree))
+        (armed ((tree :focus) :armed))
+        (handled (case kind
+                   ((:quit)
+                    (let ((allow? (get (get window :options) :on-close-request)))
+                      (when (or (not allow?) (allow? window)) (close! window))))
+                   ((:expose) (repaint! window) nil)
+                   ((:resize)
+                    (ui/invalidate! window)
+                    (set! (window :width) (get event :width))
+                    (set! (window :height) (get event :height))
+                    (set! (window :scale)
+                          (gpu/resize! tree
+                                       renderer
+                                       (get event :width)
+                                       (get event :height)
+                                       (if (and (get (get window :options) :headless)
+                                                (= (get window :requested-scale) 0))
+                                           1
+                                           (get window :requested-scale)))))
+                   ((:focus-lost) (input/cancel! (get window :pointer)) (input/keyboard! tree event))
+                   ((:key-down :key-up :text-input)
+                    (input/keyboard! tree
+                                     (put (put event :clipboard-read (fn () (native/clipboard-get renderer)))
+                                          :clipboard-write (fn (text) (sdl/check (native/clipboard-set text))))))
+                   ((:pointer-down :pointer-up :pointer-move :pointer-leave :wheel)
+                    (input/dispatch! pointer tree event)))))
+    (unless (get window :closed?)
+      (cond
+        ((or (and handled (not (eq? kind :pointer-leave)))
+             (not (eq? captured (pointer :captured)))
+             (not (eq? focused (ui/focused tree)))
+             (not (eq? armed ((tree :focus) :armed))))
+         (ui/invalidate! window))
+        ((not (equal? hovered (pointer :hovered))) (repaint! window)))
+      (when (get window :view) (sync-text! window)))))
+
+(def (visible? window)
+  (or (get (window :options) :headless)
+      (let ((flags (sdl/get-window-flags (window :window))))
+        (not (or (sdl/flag-set? flags sdl/WINDOW_HIDDEN)
+                 (sdl/flag-set? flags sdl/WINDOW_MINIMIZED)
+                 (sdl/flag-set? flags sdl/WINDOW_OCCLUDED))))))
+
+(def (frame! window)
+  (let ((tree (get window :tree))
+        (renderer (get window :renderer))
+        (options (get window :options)))
+    (unless (get window :initialized?)
+      (sync! window)
+      (set! (window :initialized?) #t))
+    (let poll ((event (native/poll-event renderer)))
+      (when event
+        (when (or (get window :view-dirty?) (not (equal? (get window :synced-revision) dev/revision))) (sync! window))
+        (event! window event)
+        (unless (get window :closed?) (poll (native/poll-event renderer)))))
+    (unless (get window :closed?)
+      (when (get window :view-dirty?) (sync! window))
+      (when (get options :step!) ((get options :step!) window))
+      (let ((visible (visible? window)))
+        (when (and visible (not (get window :was-visible?))) (ui/invalidate! window))
+        (put! window :was-visible? visible)
+        (let ((full? (or (and (not (equal? (window :capture) ""))
+                              (or (not (window :last-error))
+                                  (window :dirty?)
+                                  (not (equal? (window :revision) dev/revision))))
+                         (not (get options :render-on-demand?))
+                         (and visible (or (window :dirty?) (not (equal? (window :revision) dev/revision)))))))
+          ;; Animation frames skip the view. Size animations need Yoga; scroll
+          ;; animations only move bounds.
+          (when (or full? (and visible (or (get window :paint-dirty?) (gpu/resizing? tree) (gpu/animating? tree))))
+            (memory/frame-begin!)
+            (let ((now (time/seconds))
+                  (relayout? (or full? (gpu/resizing? tree))))
+              (when full?
+                (when (or (get window :view-dirty?)
+                          (and (not (get options :render-on-demand?))
+                               (or (get options :step!) (not (equal? (get window :synced-frame) (get window :frame)))))
+                          (not (equal? (get window :synced-revision) dev/revision)))
+                  (sync! window)))
+              (when (gpu/resizing? tree) (gpu/step-sizes! tree now))
+              (when relayout? (gpu/layout! tree (get window :width) (get window :height) (get window :scale)))
+              (when (gpu/animating? tree) (gpu/animate! tree now (get window :scale))))
+            ;; Paint compares hover state itself, so a change needs no
+            ;; invalidation.
+            (input/refresh-hover! (get window :pointer) tree)
+            (gpu/paint! tree
+                        renderer
+                        (get window :width)
+                        (get window :height)
+                        (get options :background-color 0x101827ff))
+            (sdl/check (native/gpu-frame renderer (get window :capture)))
+            (memory/frame-end!)
+            (put! window :dirty? #f :paint-dirty? #f)
+            (put! window :revision dev/revision)
+            (set! (window :capture) "")
+            (set! (window :frame) (+ 1 (get window :frame)))
+            (set! (window :last-error) #f))))
+      (when (get options :after-frame!) ((get options :after-frame!) window)))))
+
+(def (wait-ms)
+  "Poll interval for the loop; zero while a visible window animates, so frames
+follow the swapchain's vsync rather than the poll interval."
+  (reduce (fn (ms window)
+            (min ms
+                 (cond
+                   ((and (visible? window) (or (gpu/animating? (window :tree)) (gpu/resizing? (window :tree)))) 0)
+                   ((and (visible? window)
+                         (sdl/flag-set? (sdl/get-window-flags (window :window)) sdl/WINDOW_INPUT_FOCUS))
+                    (get (window :options) :poll-ms 16))
+                   (else (get (window :options) :background-poll-ms 16)))))
+          100
+          (ui/windows)))
+
+(def- (wait!)
+  "Let threads the frame woke run, then wait for an event, no longer than
+until a thread needs to run again. Skip the wait after ui/wake!."
+  (thread/yield)
+  (if (ui/%wake :woken?)
+      (put! ui/%wake :woken? #f)
+      (let ((ms (wait-ms))
+            (threads (thread/idle-ms)))
+        (sdl/wait-event-timeout ffi/null
+                                (if threads
+                                    (min ms threads)
+                                    ms)))))
+
+(def (run)
+  "Service events and development requests until the last window closes."
+  (unless running?
+    (set! running? #t)
+    (dev/frame-loop! #t)
+    (unwind-protect
+      (while (pair? (ui/windows))
+        (dev/between-frames!)
+        (dev/enter-frame!)
+        (unwind-protect
+          (for-each (fn (window)
+                      (unless (get window :closed?)
+                        (dev/begin!)
+                        (unwind-protect
+                          (try
+                            (frame! window)
+                            (catch c
+                              (when (or (get (get window :options) :fail-fast?) (eq? (condition-type c) 'ui-teardown))
+                                (error c))
+                              (put! window :dirty? #f :paint-dirty? #f)
+                              (put! window :revision dev/revision)
+                              (let ((key (list dev/revision (condition-type c) (condition-message c))))
+                                (unless (equal? key (get window :last-error))
+                                  (set! (window :last-error) key)
+                                  (dev/frame-error! c)))))
+                          (dev/end!))))
+                    (ui/windows))
+          (dev/leave-frame!))
+        (when (pair? (ui/windows)) (wait!)))
+      (dev/frame-loop! #f)
+      (set! running? #f)
+      (for-each close! (ui/windows)))))

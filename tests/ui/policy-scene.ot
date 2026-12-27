@@ -1,6 +1,6 @@
 (ns ui.policy-scene)
 (require (otium.ui :as ui))
-(require (otium.sdl :as sdl))
+(require (ext.sdl :as sdl))
 (require (otium.ffi :as ffi))
 (require (ui.events :as events))
 

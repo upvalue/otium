@@ -1,0 +1,61 @@
+;; tests/tui/player.ot -- drives a program on a PTY, with Ghostty's engine as
+;; its terminal, for tests.
+
+(ns tests.tui.player)
+
+(require manse.ghostty :as g)
+(require manse.pty :as pty)
+(require otium.thread :as thread)
+
+(defclass Player
+  pty
+  term)
+
+(def (play script cols rows)
+  "Run a shell script on a new PTY."
+  (make Player :term (g/new cols rows) :pty (pty/spawn "/bin/sh" ["sh" "-c" script] cols rows)))
+
+(def- (pump! player)
+  (let ((n (pty/output (player :pty))))
+    (when (and n (> n 0))
+      (g/write-bytes! (player :term) (pty/output-data (player :pty)) n)
+      (pty/consume! (player :pty))
+      (pump! player))))
+
+(def (rows player)
+  "An array of the screen's rows, without the spaces they end in. The second cell of a wide character is a space."
+  (pump! player)
+  (g/update! (player :term))
+  (map (fn (row) (substring (string-trim (str "." row)) 1)) (g/text (player :term))))
+
+(def (screen player)
+  (string-join "\n" (rows player)))
+
+(def (wait-for player what test)
+  "Wait until test, called with the screen's rows, is true. Fails after 10 seconds."
+  (let loop ((left 1000))
+    (let ((now (rows player)))
+      (cond
+        ((test now) #t)
+        ((= left 0) (error (str "waited too long for " what ", with:\n" (string-join "\n" now))))
+        (else (thread/sleep 0.01) (loop (- left 1)))))))
+
+(def (shows player text)
+  (wait-for player (str "\"" text "\"") (fn (rows) (string-contains? (string-join "\n" rows) text))))
+
+(def (type! player text)
+  (pty/write! (player :pty) text))
+
+(def (resize! player cols rows)
+  (pty/resize! (player :pty) cols rows)
+  (g/resize! (player :term) cols rows 8 16))
+
+(def (full-screen? player)
+  (rows player)
+  (g/alternate-screen? (player :term)))
+
+(def (takes-mouse? player)
+  (g/mouse-tracking? (player :term)))
+
+(def (close! player)
+  (pty/close! (player :pty)))

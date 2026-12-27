@@ -5,9 +5,9 @@
 
 (def layout-width 900)
 
-(def real-open ui/open)
+(def real-open window/open)
 
-(set! ui/open (fn (options) (real-open (put options :headless #t :scale 1))))
+(set! window/open (fn (options) (real-open (put options :headless #t :scale 1))))
 (set! settings/load! (fn () (settings/configure! {:width layout-width :height 640 :terminals 0})))
 (set! icon-path (fn () (str (current-directory) "/manse/assets/manse-mark.png")))
 
@@ -44,7 +44,7 @@
       (when (< layout-width 640)
         (check "narrow drawer is modal" #t (get ((ui/find-key (window :tree) :workspace-drawer) :options) :modal)))
       (ui/capture! window (str (process/getenv "OTIUM_BUILD") "/sidebar-" layout-width ".png")))
-    (when (= tick 30) (ui/close! window))))
+    (when (= tick 30) (window/close! window))))
 
 ;; Closing the window from step! would leave the frame painting with a freed renderer.
 (def real-after-frame! after-frame!)

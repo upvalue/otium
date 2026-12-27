@@ -1,0 +1,224 @@
+;; agent/session.ot -- keeping a conversation on disk, to go on with it later.
+;;
+;; A session is an SQLite file. What an agent does is saved there before anyone
+;; is told about it, so whatever was seen can be found again however the
+;; program ended. A failed save raises an error, which stops the work.
+;;
+;; Messages are only ever added. When a conversation is shortened, what the
+;; model gets to see from then on is saved as well, and the rest stays.
+;;
+;; Everything here takes nil for a session too, and then does nothing.
+
+(ns agent.session)
+
+(require agent.command :as command)
+(require otium.json :as json)
+(require otium.process :as process)
+(require otium.sqlite :as sql)
+(require otium.thread :as thread)
+
+(defclass Session
+  path
+  ;; The open file, or nil. A new one is made with the first thing to save, so
+  ;; that an agent nobody talks to leaves nothing behind.
+  (db :init nil))
+
+;; What the files have in them. A file from a later version isn't opened.
+(def- VERSION 1)
+
+(def- TABLES
+  ["CREATE TABLE entry (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL, time TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+   "CREATE TABLE waiting (id INTEGER PRIMARY KEY, text TEXT NOT NULL)"
+   "CREATE TABLE running (call TEXT PRIMARY KEY, pid INTEGER, started REAL NOT NULL)"
+   "CREATE TABLE fact (name TEXT PRIMARY KEY, value TEXT NOT NULL)"])
+
+;; --- Files ------------------------------------------------------------------
+
+(def- (shell-lines script)
+  (let ((out (buffer)))
+    (command/run "/bin/sh" ["sh" "-c" script] 10 (fn (text) (buffer-push! out text)))
+    (string-split (buffer->string out) "\n")))
+
+(def- HOME
+  "umask 077; home=\"${AGENT_SESSIONS:-$HOME/.local/state/otium-agent}\"; mkdir -p \"$home\" && cd \"$home\" && pwd -P")
+
+(def (home)
+  "The directory where all sessions are, which is made if needed. AGENT_SESSIONS can name another. Only this user can read it."
+  (let ((path ((shell-lines HOME) 0)))
+    (if (equal? path "")
+        (error "there is no directory for sessions")
+        path)))
+
+;; Sessions are kept by the directory they were started in.
+(def- (directory-for home here)
+  (str home "/" (string-replace (string-replace here "%" "%25") "/" "%2F")))
+
+(def- (place)
+  (let ((lines (shell-lines "pwd -P; date +%Y-%m-%dT%H-%M-%S; echo $$")))
+    [(directory-for (home) (lines 0)) (str (lines 1) "-" (lines 2) ".sqlite")]))
+
+(def (new-session)
+  "A session for work in the current directory. Its file is made when there is something to save."
+  (let ((place (place))) (make Session :path (str (place 0) "/" (place 1)))))
+
+(def (latest-session)
+  "The last session that was started in the current directory, or nil."
+  (let ((directory ((place) 0))
+        (names (if (file-exists? directory)
+                   (filter (fn (name) (string-ends-with? name ".sqlite")) (list-directory directory))
+                   [])))
+    (unless (empty? names) (make Session :path (str directory "/" (last names))))))
+
+(def (saved? session)
+  "Whether a session has anything in it."
+  (and session (file-exists? (session :path))))
+
+(def (started session)
+  "When a session was started, as text."
+  (let ((name (last (string-split (session :path) "/"))))
+    (str (substring name 0 10) " " (string-replace (substring name 11 16) "-" ":"))))
+
+;; --- Opening ----------------------------------------------------------------
+
+;; lint: allow(rest-arguments) as many as the statement has
+(def- (run! session text . parameters)
+  (sql/execute! (session :db) (apply sql/raw text parameters)))
+
+(def- (set-up! session)
+  (let ((version (((run! session "PRAGMA user_version") 0) 0)))
+    (when (> version VERSION) (error "this session is from a newer version of the agent"))
+    (when (= version 0)
+      (with ((_ (sql/transaction (session :db))))
+            (for-each (fn (table) (run! session table)) TABLES)
+            (run! session (str "PRAGMA user_version = " VERSION))))))
+
+;; One agent at a time: the lock lasts as long as the file is open, and the
+;; system takes it away from a program that ends.
+(def- (open! session)
+  (unless (session :db)
+    (command/run "/bin/sh" ["sh" "-c" "umask 077; mkdir -p \"$1\"" "sh" (path-parent (session :path))] 10 (fn (_) nil))
+    (try
+      (begin
+        (set! (session :db) (sql/open (session :path)))
+        (run! session "PRAGMA locking_mode = EXCLUSIVE")
+        (run! session "PRAGMA journal_mode = WAL")
+        (run! session "PRAGMA synchronous = NORMAL")
+        (set-up! session))
+      (catch (error? c)
+        (close! session)
+        (error (if (equal? (and (table? c) (get c :code)) 5)
+                   "this session is open in another agent"
+                   (str "the session could not be opened: " (condition-message c))))))))
+
+(def (close! session)
+  (when (and session (session :db))
+    (close (session :db) nil)
+    (set! (session :db) nil)))
+
+;; --- Saving -----------------------------------------------------------------
+
+;; Do all of f's saving or none of it.
+(def- (save! session f)
+  (when session (thread/atomically (open! session) (with ((_ (sql/transaction (session :db)))) (f)))))
+
+(def- (set-fact! session name value)
+  (run! session "INSERT OR REPLACE INTO fact VALUES (?, ?)" name (json/encode value)))
+
+(def- (add-entry! session kind value)
+  (run! session "INSERT INTO entry (kind, body) VALUES (?, ?)" kind (json/encode value)))
+
+(def (add! session messages facts)
+  "Save messages, and facts, a table with text for keys. A tool's result also means that its call is over."
+  (save! session
+         (fn ()
+           (for-each (fn (message)
+                       (add-entry! session "message" message)
+                       (when (equal? (message "role") "tool")
+                         (run! session "DELETE FROM running WHERE call = ?" (message "tool_call_id"))))
+                     messages)
+           (for ((name value :in facts))
+             (set-fact! session name value)))))
+
+(def (replace! session messages)
+  "Save that the model sees these messages from now on, in place of the ones so far."
+  (save! session (fn () (add-entry! session "view" messages))))
+
+(def (wait! session text)
+  "Save something that was said during a turn, for the next one."
+  (save! session (fn () (run! session "INSERT INTO waiting (text) VALUES (?)" text))))
+
+(def (drop-waiting! session)
+  (save! session (fn () (run! session "DELETE FROM waiting"))))
+
+(def (begin! session messages)
+  "Save that a turn begins with these messages, which are no longer waiting."
+  (save! session
+         (fn ()
+           (run! session "DELETE FROM waiting")
+           (for-each (fn (message) (add-entry! session "message" message)) messages)
+           (set-fact! session "working" #t))))
+
+(def (end! session)
+  "Save that the turn is over."
+  (save! session (fn () (set-fact! session "working" #f))))
+
+(def (run-begins! session id)
+  "Save that a call is about to run, so that it can be told later that it may have."
+  (save! session (fn () (run! session "INSERT OR REPLACE INTO running VALUES (?, NULL, ?)" id (current-second)))))
+
+(def (runs-as! session id pid)
+  "Save which process a call is running."
+  (save! session
+         (fn () (run! session "UPDATE running SET pid = ?, started = ? WHERE call = ?" pid (current-second) id))))
+
+;; --- Loading ----------------------------------------------------------------
+
+;; Seconds from the time that ps says a process has been running, which is
+;; [[days-]hours:]minutes:seconds.
+(def (elapsed text)
+  (let ((parts (string-split (string-replace (string-trim text) "-" ":") ":"))
+        (numbers (map string->number parts)))
+    (if (or (< (length parts) 2) (> (length parts) 4) (find nil? numbers))
+        nil
+        (for ((n :in (reverse numbers)) (unit :in [1 60 3600 86400]) (total :sum (* n unit))) => total))))
+
+;; Whether the process a call was running is still there. Another one can have
+;; its number by now, so it also has to be as old.
+(def- (alive? pid started)
+  (and pid
+       (let ((age (elapsed ((shell-lines (str "ps -o etime= -p " pid)) 0))))
+         (and age (< (abs (- (- (current-second) age) started)) 3)))))
+
+(def (load! session)
+  "What was saved, as a table with:
+  :messages  the conversation as the model sees it
+  :history   all of its messages, with those that were taken out of its view
+  :waiting   what was said and not yet begun with
+  :running   by the id of a call that was running at the end, the number of its process if that is still running, or #f
+  :facts     what add! was given, and \"working\", whether a turn was going on"
+  (open! session)
+  (let ((messages [])
+        (history [])
+        (running {})
+        (facts {}))
+    (for-each (fn (row)
+                (let ((value (json/parse (row 1))))
+                  (if (equal? (row 0) "view")
+                      (set! messages value)
+                      (begin
+                        (push! messages value)
+                        (push! history value)))))
+              (run! session "SELECT kind, body FROM entry ORDER BY id"))
+    (for-each (fn (row)
+                (put! running
+                      (row 0)
+                      (if (alive? (row 1) (row 2))
+                          (row 1)
+                          #f)))
+              (run! session "SELECT call, pid, started FROM running"))
+    (for-each (fn (row) (put! facts (row 0) (json/parse (row 1)))) (run! session "SELECT name, value FROM fact"))
+    {:messages messages
+     :history history
+     :waiting (map (fn (row) (row 0)) (run! session "SELECT text FROM waiting ORDER BY id"))
+     :running running
+     :facts facts}))

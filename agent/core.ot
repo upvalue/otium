@@ -9,6 +9,10 @@
 ;;   (receive ({:event event} ...))
 ;;
 ;; Events are tables with a :type:
+;;   :history    what a saved session has: the :events that show it, among them
+;;               :said, the :text of what the user said; when it was :started;
+;;               what was still :waiting to be said, as texts; and whether its
+;;               last turn was :interrupted?
 ;;   :start      work on something that was said begins
 ;;   :text       more :text of the model's answer
 ;;   :reasoning  more :text of its reasoning, from models that show it
@@ -25,6 +29,8 @@
 ;;   :done       the turn is over. :reason is :finished, :stopped, :limit for
 ;;               too many requests, :cut-off for a reply that was too long, or
 ;;               :error, with the condition in :error
+;;   :failed     the agent has ended by itself, because of :error, such as when
+;;               the conversation could not be saved. It does nothing more
 ;;
 ;; A tool is a table with :name, :description, :parameters, a JSON Schema, and
 ;; :run, called with the call and a function to pass output to as it comes. It
@@ -36,6 +42,7 @@
 (ns agent.core)
 
 (require agent.plugin :as plugin)
+(require agent.session :as session)
 (require llm.chat :as llm)
 (require otium.thread :as thread :refer (receive self send))
 
@@ -45,6 +52,8 @@
   request
   tools
   (plugins :init [])
+  ;; Where the conversation is saved, as agent.session has it, or nil.
+  (session :init nil)
   ;; The conversation. Best only added to, so that the model's server can reuse
   ;; its work on what came before.
   (messages :init [])
@@ -68,6 +77,21 @@
 (def (tell agent event)
   "Send an event to whoever watches the agent."
   (for-each (fn (watcher) (send watcher {:agent agent :event event})) (agent :watchers)))
+
+;; --- The conversation -------------------------------------------------------
+
+;; Everything is saved first and then done, so that nothing is seen that could
+;; be lost.
+(def- (add-messages! agent messages &optional (facts {}))
+  (thread/atomically (session/add! (agent :session) messages facts)
+                     (for-each (fn (message) (push! (agent :messages) message)) messages)))
+
+(def (replace-messages! agent messages)
+  "Have the model see these messages from now on. A saved session keeps the old ones too."
+  (thread/atomically (session/replace! (agent :session)
+                                       (filter (fn (message) (not (equal? (message "role") "system"))) messages))
+                     (set! (agent :messages) messages)
+                     (set! (agent :context) 0)))
 
 ;; --- Tools ------------------------------------------------------------------
 
@@ -126,6 +150,8 @@
 
 (def- (run-allowed agent call tool)
   (let ((id (call :id)))
+    (session/run-begins! (agent :session) id)
+    (put! call :started (fn (pid) (session/runs-as! (agent :session) id pid)))
     (tell agent {:type :tool :id id :name (call :name) :arguments (call :arguments) :notes (call :notes)})
     (try
       (plugin/around (agent :plugins)
@@ -153,7 +179,7 @@
                            "it was not allowed")))))))
 
 (def- (answer-call! agent call text)
-  (push! (agent :messages) (llm/tool-result call text))
+  (add-messages! agent [(llm/tool-result call text)])
   (tell agent {:type :result :id (call :id) :name (call :name) :text text}))
 
 ;; --- Turns ------------------------------------------------------------------
@@ -181,9 +207,10 @@
                              (when (eq? (event :type) :text) (buffer-push! (agent :partial) (event :text)))
                              ;; :tool comes when the whole call is here.
                              (unless (eq? (event :type) :tool-call) (tell agent event))))))
-    (thread/atomically (set! (agent :partial) nil) (push! (agent :messages) (reply :message)))
     (add-cost! agent (reply :usage))
     (set! (agent :context) (tokens (or (reply :usage) {})))
+    (thread/atomically (add-messages! agent [(reply :message)] {"cost" (agent :cost) "context" (agent :context)})
+                       (set! (agent :partial) nil))
     reply))
 
 (def- (ask-model agent)
@@ -239,29 +266,33 @@
           ((>= requests (agent :limit)) :limit)
           (else (loop (+ requests 1))))))))
 
-;; A turn that broke off can leave a reply without its end, and calls without
-;; results, which the API wants to see before anything else is said.
-(def- (tidy! agent)
-  (let ((text (and (agent :partial) (buffer->string (agent :partial))))
-        (messages (agent :messages))
-        (asked (let loop ((i (- (length messages) 1)))
+;; The calls at the end of the conversation that have no result.
+(def- (unanswered messages)
+  (let ((asked (let loop ((i (- (length messages) 1)))
                  (cond
                    ((< i 0) nil)
                    ((equal? ((messages i) "role") "tool") (loop (- i 1)))
                    (else i)))))
+    (if (and asked (equal? ((messages asked) "role") "assistant"))
+        (let ((answered (map (fn (message) (message "tool_call_id")) (drop (+ asked 1) messages))))
+          (filter (fn (call) (not (contains? answered (call :id)))) (llm/tool-calls {:message (messages asked)})))
+        [])))
+
+;; A turn that broke off can leave a reply without its end, and calls without
+;; results, which the API wants to see before anything else is said.
+(def- (tidy! agent)
+  (let ((text (and (agent :partial) (buffer->string (agent :partial))))
+        (calls (unanswered (agent :messages))))
     (set! (agent :partial) nil)
-    (when (and asked (equal? ((messages asked) "role") "assistant"))
-      (let ((answered (map (fn (message) (message "tool_call_id")) (drop (+ asked 1) messages))))
-        (for-each (fn (call)
-                    (unless (contains? answered (call :id))
-                      (answer-call! agent call "This was stopped by the user before it finished.")))
-                  (llm/tool-calls {:message (messages asked)}))))
-    (when (and text (not (equal? (string-trim text) ""))) (push! messages {"role" "assistant" "content" text}))))
+    (for-each (fn (call) (answer-call! agent call "This was stopped by the user before it finished.")) calls)
+    (when (and text (not (equal? (string-trim text) ""))) (add-messages! agent [{"role" "assistant" "content" text}]))))
 
 ;; --- The agent's thread -----------------------------------------------------
 
 (def- (begin-turn! agent)
-  (for-each (fn (text) (push! (agent :messages) (llm/user text))) (agent :waiting))
+  (let ((messages (map llm/user (agent :waiting))))
+    (session/begin! (agent :session) messages)
+    (for-each (fn (message) (push! (agent :messages) message)) messages))
   (set! (agent :waiting) [])
   (set! (agent :outcome) nil)
   (set! (agent :stopping?) #f)
@@ -279,6 +310,7 @@
   (let ((outcome (or (agent :outcome) {:reason :stopped})))
     (set! (agent :worker) nil)
     (tidy! agent)
+    (session/end! (agent :session))
     (tell agent {:type :done :reason (outcome :reason) :error (outcome :error)})
     (unless (empty? (agent :waiting)) (begin-turn! agent))))
 
@@ -290,10 +322,16 @@
     (thread/kill! (agent :worker) :stopped)))
 
 (def- (serve agent)
-  (when (receive ({:say text} (push! (agent :waiting) text) (unless (agent :worker) (begin-turn! agent)) #t)
+  (when (receive ({:say text}
+                  (push! (agent :waiting) text)
+                  (if (agent :worker)
+                      (session/wait! (agent :session) text)
+                      (begin-turn! agent))
+                  #t)
                  ({:stop _}
                   ;; What was waiting to be said is dropped with the turn.
                   (set! (agent :waiting) [])
+                  (session/drop-waiting! (agent :session))
                   (stop-worker! agent)
                   #t)
                  ({:answer answer :id id} (when (agent :worker) (send (agent :worker) {:answer answer :id id})) #t)
@@ -301,8 +339,71 @@
                  (:call :close (when (agent :worker)
                                  (thread/kill! (agent :worker) :stopped)
                                  (thread/join (agent :worker)))
+                        (session/close! (agent :session))
                         #f))
     (serve agent)))
+
+;; What fails here and not in a turn leaves the conversation in doubt.
+(def- (live agent)
+  (try
+    (serve agent)
+    (catch (error? c)
+      (when (agent :worker) (thread/kill! (agent :worker) :stopped))
+      (tell agent {:type :failed :error c}))))
+
+;; --- Going on with a session -------------------------------------------------
+
+(def- (interruption running call)
+  (let ((id (call :id)))
+    (cond
+      ((not (contains? running id)) "This never ran: the agent stopped first.")
+      ((running id)
+       (str "The agent stopped during this, so what it printed is lost. It is still running, as process "
+            (running id)
+            "."))
+      (else "The agent stopped during this, so what it printed is lost. It may have run in part."))))
+
+;; The events that would have shown these messages.
+(def- (events-of messages)
+  (let ((events []))
+    (for-each (fn (message)
+                (let ((role (message "role")))
+                  (cond
+                    ((equal? role "user") (push! events {:type :said :text (message "content")}))
+                    ((equal? role "tool")
+                     (push! events {:type :result :id (message "tool_call_id") :text (message "content") :saved? #t}))
+                    (else (let ((text (llm/text {:message message})))
+                            (unless (equal? text "") (push! events {:type :text :text text})))
+                          (for-each (fn (call)
+                                      (when (call :arguments)
+                                        (push! events
+                                               {:type :tool
+                                                :id (call :id)
+                                                :name (call :name)
+                                                :arguments (call :arguments)})))
+                                    (llm/tool-calls {:message message}))))))
+              messages)
+    events))
+
+;; What was cut short is not begun again: the user hears of it and decides.
+(def- (go-on! agent)
+  (let ((session (agent :session))
+        (saved (session/load! session))
+        (facts (saved :facts)))
+    (for-each (fn (message) (push! (agent :messages) message)) (saved :messages))
+    (set! (agent :cost) (get facts "cost"))
+    (set! (agent :context) (get facts "context" 0))
+    (let ((results (map (fn (call) (llm/tool-result call (interruption (saved :running) call)))
+                        (unanswered (agent :messages)))))
+      (add-messages! agent results)
+      (session/drop-waiting! session)
+      (session/end! session)
+      (tell agent
+            {:type :history
+             :events (events-of (concat (saved :history) results))
+             :started (session/started session)
+             :waiting (saved :waiting)
+             :interrupted? (get facts "working" #f)}))))
 
 ;; --- For interfaces ---------------------------------------------------------
 
@@ -313,6 +414,8 @@
   :system    text that tells the model what it is doing; none
   :tools     the tools it may use; none
   :ask?      whether to ask before running a tool; #t
+  :session   where to save the conversation, from agent.session. If it has one,
+             the agent goes on with that; none
   :plugins   an array of plugins, the outermost first; none
   :limit     the most requests to the model in one turn; 200
   :request   more options for llm/stream, such as {:max-tokens 8000}; none"
@@ -323,6 +426,7 @@
                      :tools (get options :tools [])
                      :ask? (get options :ask? #t)
                      :plugins (get options :plugins [])
+                     :session (options :session)
                      :limit (get options :limit 200))))
     (put! request :model (options :model))
     (push! (agent :watchers) (self))
@@ -330,7 +434,8 @@
                           (or (options :system) "")
                           (agent :plugins))))
       (unless (equal? system "") (push! (agent :messages) (llm/system system))))
-    (set! (agent :thread) (thread/spawn-named 'agent serve agent))
+    (when (session/saved? (agent :session)) (go-on! agent))
+    (set! (agent :thread) (thread/spawn-named 'agent live agent))
     (thread/daemon! (agent :thread))
     agent))
 
@@ -352,4 +457,7 @@
 
 (def (close! agent)
   "End the agent, once anything it is running has been stopped."
-  (thread/call (agent :thread) :close 10))
+  (try
+    (thread/call (agent :thread) :close 10)
+    ;; It ended before.
+    (catch ((type-pred 'actor-exited) _) nil)))

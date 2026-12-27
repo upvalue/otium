@@ -85,7 +85,7 @@ class Model(http.server.ThreadingHTTPServer):
         t.defer(self.release.set)
         self.t = t
         self.env = {'LLM_URL': f'http://127.0.0.1:{self.server_port}/v1', 'LLM_KEY': 'secret',
-                    'AGENT_MODEL': 'test', 'TMPDIR': str(t.scratch)}
+                    'AGENT_MODEL': 'test', 'TMPDIR': str(t.scratch), 'AGENT_SESSIONS': str(t.scratch / 'sessions')}
 
     def handle_error(self, request, client_address):
         """The agent hangs up when it is stopped."""
@@ -368,6 +368,97 @@ def compact(t):
     model = Model(t, says('one'), (400, 'prompt is too long'))
     t.expect(model.run('--compact-at', '0', stdin='first\nsecond\n'), stdout='one\n', stderr=['too long'])
     t.check(len(model.requests) == 2, model.requests)
+
+
+@option('agent session')
+def session(t):
+    sessions = t.scratch / 'sessions'
+    t.expect(t.run(t.command('-L', '.', 'agent/tests/session.ot'), env={'AGENT_SESSIONS': str(t.scratch / 'unit')}),
+             contains=['checks passed'])
+
+    def again(*script):
+        model = Model(t, *script)
+        return model, lambda *arguments, **more: model.run('--no-instructions', *arguments, **more)
+
+    # Nothing to go on with, and nothing left by an agent that was told nothing or not to save.
+    model, run = again(says('ok'))
+    t.expect(run('-c', 'go'), status=2, stderr=['there is no session in this directory yet'])
+    t.expect(run(), stdout='')
+    t.expect(run('--no-save', 'go'), stdout='ok\n')
+    t.check(not list(sessions.rglob('*.sqlite')), list(sessions.rglob('*')))
+
+    # What can't be saved isn't done.
+    sessions.chmod(0o500)
+    model, run = again(says('ok'))
+    result = run('go')
+    sessions.chmod(0o700)
+    t.check(result.status == 1 and not model.requests, result)
+    t.check(result.stderr == 'agent: the session could not be opened: unable to open database file\n', result)
+
+    # A command can't read what was saved.
+    model, run = again(runs(sh(f'cat {sessions}/*/*.sqlite')), says('one'))
+    t.expect(run('--yes', 'first'), stdout='one\n')
+    t.check('Operation not permitted' in model.results()[0] or 'No such file' in model.results()[0], model.results())
+    before = model.requests[-1]['messages']
+    [saved] = sessions.rglob('*.sqlite')
+    t.check(saved.parent.stat().st_mode & 0o77 == 0 and sessions.stat().st_mode & 0o77 == 0, 'others can read it')
+
+    # The conversation, the cost and the reviewer's view go on, after shortening too.
+    model, run = again(says('two'), says('SUM'), says('three'))
+    result = run('-c', 'second')
+    t.expect(result, stdout='two\n', stderr=['Going on with the session from 20', '$0.0369'])
+    t.check('middle of its last turn' not in result.stderr, result)
+    t.check(model.requests[0]['messages'][1:] == before[1:] + [{'role': 'assistant', 'content': 'one'},
+                                                               {'role': 'user', 'content': 'second'}], model.requests[0])
+    t.expect(run('-c', '--compact-at', '900', 'third'), stdout='three\n')
+    model, run = again(says('four'))
+    t.expect(run('-c', 'fourth'), stdout='four\n')
+    said = [c for _, c in roles(model.requests[0])]
+    t.check(said[:2] == ['first', 'second'] and said[2].endswith('SUM') and said[3:] == ['third', 'three', 'fourth'], said)
+    t.check(len(list(sessions.rglob('*.sqlite'))) == 1, list(sessions.rglob('*')))
+
+
+@option('agent crash')
+def crash(t):
+    mark = t.scratch / 'pid'
+    model = Model(t, runs(sh('echo done')), runs(sh(f'echo $$ > {mark}; exec sleep 20'), sh('echo never')))
+    process = model.start('--yes', 'go')
+    wait_for(t, lambda: mark.exists() and mark.read_text().endswith('\n'), 'the command')
+    pid = int(mark.read_text())
+    t.defer(lambda: gone(pid) or os.kill(pid, signal.SIGKILL))
+    t.expect(model.run('-c', 'go'), status=2, stderr=['this session is open in another agent'])
+    process.kill()
+    process.communicate(timeout=20)
+
+    # Nothing is asked of the model until the user says something.
+    result = model.run('-c')
+    t.expect(result, stdout='', stderr=['middle of its last turn'])
+    t.check(len(model.requests) == 2, model.requests)
+    model = Model(t, says('ok'))
+    result = model.run('-c', 'what now?')
+    t.expect(result, stdout='ok\n')
+    t.check('middle of its last turn' not in result.stderr, result)
+    done, cut, never = model.results()
+    t.check(done.startswith('done\n[exit status 0]') and never == 'This never ran: the agent stopped first.', done, never)
+    t.check(f'It is still running, as process {pid}.' in cut, cut)
+
+    # A command that is gone by then, and a reply that never came.
+    mark.unlink()
+    model = Model(t, runs(sh(f'echo $$ > {mark}; exec sleep 20')))
+    process = model.start('--yes', 'go')
+    wait_for(t, lambda: mark.exists() and mark.read_text().endswith('\n'), 'the command')
+    process.kill()
+    process.communicate(timeout=20)
+    os.kill(int(mark.read_text()), signal.SIGKILL)
+    model = Model(t, [chunk({'content': 'half'}), 'hang'])
+    process = model.start('-c', 'more')
+    t.check(model.hung.wait(15), 'no request')
+    process.kill()
+    process.communicate(timeout=20)
+    model = Model(t, says('ok'))
+    t.expect(model.run('-c', 'again'), stdout='ok\n', stderr=['middle of its last turn'])
+    t.check('It may have run in part.' in model.results()[-1], model.results())
+    t.check([c for _, c in roles(model.requests[0])][-2:] == ['more', 'again'], model.requests[0])
 
 
 @option('agent review')

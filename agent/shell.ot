@@ -97,7 +97,8 @@
                             (max 1 (get arguments "timeout" SECONDS))
                             (fn (text)
                               (add! output text)
-                              (emit text))))
+                              (emit text))
+                            (or (call :started) (fn (_) nil))))
             (text (shown output)))
         (str text
              (if (or (equal? text "") (string-ends-with? text "\n"))

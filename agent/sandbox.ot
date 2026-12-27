@@ -12,6 +12,7 @@
 
 (require agent.command :as command)
 (require agent.plugin :as plugin)
+(require agent.session :as session)
 (require otium.cli :as cli)
 (require otium.process :as process)
 
@@ -55,6 +56,8 @@
   ;; :macos or :linux
   system
   home
+  ;; Where conversations are kept, which have the output of other commands.
+  sessions
   ;; The directories that can be changed.
   writable
   ;; Where git keeps this project's repository, or nil.
@@ -78,6 +81,9 @@
 (def- (in-home box names)
   (map (fn (name) (str (box :home) "/" name)) names))
 
+(def- (secrets box)
+  (concat (in-home box SECRETS) [(box :sessions)]))
+
 ;; The last rule that fits is the one that counts.
 (def (profile box)
   "What sandbox-exec is told."
@@ -94,7 +100,7 @@
              "")
          (rule "deny" "file-read-data" "subpath" (in-home box PERSONAL))
          (rule "allow" "file-read-data" "subpath" (box :writable))
-         (rule "deny" "file-read-data file-write*" "subpath" (in-home box SECRETS))
+         (rule "deny" "file-read-data file-write*" "subpath" (secrets box))
          "(deny network*)\n"
          "(allow network* (local ip \"localhost:*\"))\n"
          "(allow network-outbound (remote ip \"localhost:*\"))\n"
@@ -130,7 +136,7 @@
         (else nil)))
     (for-each hide! (in-home box PERSONAL))
     (for-each (fn (path) (add! ["--bind" path path])) (box :writable))
-    (for-each hide! (in-home box SECRETS))
+    (for-each hide! (secrets box))
     (when (box :git)
       (for-each (fn (name)
                   (let ((path (str (box :git) "/" name))) (when (file-exists? path) (add! ["--ro-bind" path path]))))
@@ -171,9 +177,9 @@ uname -s; PATH=/usr/bin:/bin command -v bwrap || echo")
          (when (and git (not (string-starts-with? git (str project "/")))) (push! writable git))
          (cond
            ((and (equal? system "Darwin") (file-exists? "/usr/bin/sandbox-exec"))
-            (make Sandbox :system :macos :home home :writable writable :git git))
+            (make Sandbox :system :macos :home home :sessions (session/home) :writable writable :git git))
            ((and (equal? system "Linux") (known? bwrap))
-            (make Sandbox :system :linux :home home :writable writable :git git))
+            (make Sandbox :system :linux :home home :sessions (session/home) :writable writable :git git))
            (else nil)))))))
 
 (def (wrap box path arguments)
@@ -249,9 +255,9 @@ uname -s; PATH=/usr/bin:/bin command -v bwrap || echo")
       (let ((launch (or (call :launch) command/run))
             (failed? #f))
         (put! call
-              :launch (fn (path arguments seconds emit)
+              :launch (fn (path arguments seconds emit started)
                         (let ((program (wrap box path arguments))
-                              (result (launch (program 0) (program 1) seconds emit)))
+                              (result (launch (program 0) (program 1) seconds emit started)))
                           (set! failed? (not (equal? (get result :exit) 0)))
                           result)))
         (let ((text (next)))

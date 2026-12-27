@@ -1,0 +1,60 @@
+;; Run by tests/agent/tests.py, with AGENT_SESSIONS set to a directory of its own.
+(require agent.session :as session)
+(require otium.test :refer (check fails? report))
+
+(def (user text)
+  {"role" "user" "content" text})
+
+(def (texts messages)
+  (map (fn (message) (message "content")) messages))
+
+(check "minutes" 83 (session/elapsed "   01:23"))
+(check "days" 93784 (session/elapsed "1-02:03:04"))
+(check "no process" nil (session/elapsed ""))
+
+;; Without a session nothing happens.
+(session/begin! nil [(user "a")])
+(check "nothing is saved yet" nil (session/latest-session))
+
+(def s (session/new-session))
+
+(check "a new one is empty" #f (session/saved? s))
+(session/begin! s [(user "a")])
+(check "the first save makes the file" #t (session/saved? s))
+(session/add! s [{"role" "assistant" "content" "b"}] {"cost" 0.5})
+(session/run-begins! s "one")
+(session/run-begins! s "two")
+(session/runs-as! s "two" 1)
+(session/add! s [{"role" "tool" "tool_call_id" "one" "content" "c"}] {})
+(session/wait! s "later")
+(session/wait! s "last")
+
+(def other (session/latest-session))
+
+(check "one agent at a time"
+       "this session is open in another agent"
+       (try
+         (session/load! other)
+         (catch (error? c) (condition-message c))))
+(session/close! s)
+
+(let ((saved (session/load! other)))
+  (check "messages" ["a" "b" "c"] (texts (saved :messages)))
+  (check "what was waiting" ["later" "last"] (saved :waiting))
+  ;; Process 1 is there, but it is older than the call.
+  (check "what was running" "{\"two\" #f}" (str (saved :running)))
+  (check "facts" [#t 0.5] [((saved :facts) "working") ((saved :facts) "cost")]))
+
+;; A save happens whole or not at all.
+(check "a failed save" #t (fails? (fn () (session/add! other [(user "d") {"role" "tool" "content" (fn () 1)}] {}))))
+(session/replace! other [(user "short")])
+(session/begin! other [(user "e")])
+(session/end! other)
+(session/close! other)
+(let ((saved (session/load! other)))
+  (check "the new view and what came after" ["short" "e"] (texts (saved :messages)))
+  (check "all of it" ["a" "b" "c" "e"] (texts (saved :history)))
+  (check "nothing waits" [] (saved :waiting))
+  (check "the turn is over" #f ((saved :facts) "working")))
+(session/close! other)
+(report "agent session")

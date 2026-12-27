@@ -13,6 +13,7 @@
 (require agent.prompt :as prompt)
 (require agent.review :as review)
 (require agent.sandbox :as sandbox)
+(require agent.session :as session)
 (require agent.shell :as shell)
 (require llm.chat :as llm)
 (require otium.cli :as cli)
@@ -61,7 +62,7 @@
   (let ((arguments (event :arguments))
         (notes (apply str (map remark (array-to-list (get event :notes []))))))
     (if (equal? (event :name) "shell")
-        (str (remark (arguments "description")) notes "$ " (arguments "command"))
+        (str (remark (get arguments "description" "")) notes "$ " (arguments "command"))
         (str notes (event :name) " " arguments))))
 
 (def (status-text event)
@@ -74,10 +75,24 @@
        (event :seconds)
        " s"))
 
+;; The lines of a result, without the one about what has been used.
+(def- (result-lines text)
+  (filter (fn (line) (not (string-starts-with? line "[request "))) (string-split text "\n")))
+
+(def (result-output text)
+  "What a command printed, from a result."
+  (let ((lines (result-lines text))) (string-join "\n" (take (max 0 (- (length lines) 1)) lines))))
+
 ;; How a command ended, which follows its output, or why nothing ran.
 (def (result-ending text)
-  (let ((lines (filter (fn (line) (not (string-starts-with? line "[request "))) (string-split text "\n"))))
-    (or (last lines) "")))
+  (or (last (result-lines text)) ""))
+
+(def (history-notes event)
+  "What to say about a session that goes on, as texts."
+  (let ((notes [(str "Going on with the session from " (event :started))]))
+    (when (event :interrupted?)
+      (push! notes "The agent stopped in the middle of its last turn. It waits for you to say how to go on."))
+    notes))
 
 ;; --- Starting ---------------------------------------------------------------
 
@@ -94,6 +109,8 @@
                               (names "-m" "--model")
                               (metavar "NAME")
                               (help "The model to use; AGENT_MODEL if left out"))
+                      (flag continue (names "-c" "--continue") (help "Go on with the last session in this directory"))
+                      (flag no-save (names "--no-save") (help "Don't keep the conversation on disk"))
                       (flag yes (names "-y" "--yes") (help "Run commands without asking")))
             (apply append (map (fn (plugin) (plugin :options)) (array-to-list PLUGINS))))))
 
@@ -129,15 +146,24 @@
     (filter (fn (plugin) plugin) (map (fn (plugin) ((plugin :start) arguments settings)) PLUGINS))
     (catch (error? c) (refuse (condition-message c)))))
 
+(def- (session-for arguments)
+  (cond
+    ((cli/ref arguments 'continue) (or (session/latest-session) (refuse "there is no session in this directory yet")))
+    ((cli/ref arguments 'no-save) nil)
+    (else (session/new-session))))
+
 (def (start arguments)
   "Start an agent as the command line asks. Its events go to the calling thread."
   (let ((model (or (cli/ref arguments 'model) (process/getenv "AGENT_MODEL"))))
     (unless model (refuse "say which model to use, with --model or AGENT_MODEL"))
     (let ((settings {:provider (provider) :model model :request (request-for model)}))
-      (agent/start {:provider (settings :provider)
-                    :model model
-                    :system (prompt/text)
-                    :tools [shell/tool]
-                    :ask? (not (cli/ref arguments 'yes))
-                    :plugins (start-plugins arguments settings)
-                    :request (settings :request)}))))
+      (try
+        (agent/start {:provider (settings :provider)
+                      :model model
+                      :system (prompt/text)
+                      :tools [shell/tool]
+                      :ask? (not (cli/ref arguments 'yes))
+                      :plugins (start-plugins arguments settings)
+                      :session (session-for arguments)
+                      :request (settings :request)})
+        (catch (error? c) (refuse (condition-message c)))))))

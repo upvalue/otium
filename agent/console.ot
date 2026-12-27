@@ -144,6 +144,10 @@
 ;; Show an event. Returns the status to exit with, or nil to go on.
 (def- (on-event event)
   (case (event :type)
+    ((:history)
+     (for-each note (setup/history-notes event))
+     (for-each (fn (text) (note (str "Not sent yet: " text))) (event :waiting))
+     nil)
     ((:text) (show :text (setup/visible (event :text)) (current-output-port)) nil)
     ((:reasoning) (show :reasoning (dim (setup/visible (event :text))) (current-error-port)) nil)
     ((:retry)
@@ -170,6 +174,7 @@
     ((:note) (note (event :text)) nil)
     ((:status) (note (setup/status-text event)) nil)
     ((:done) (on-done event))
+    ((:failed) (note (str "agent: " (condition-message (event :error)))) 1)
     (else nil)))
 
 (def- (run)

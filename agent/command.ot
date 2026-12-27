@@ -162,8 +162,8 @@
                      (%wait-fds [(child :fd) 1] (%thread-deadline 0.05))
                      (loop)))))))))
 
-(def (run path arguments seconds emit)
-  "Run the program at path, an absolute path, and wait for it. arguments has its own name first. emit is called with its output and errors as text, as they arrive.
+(def (run path arguments seconds emit &optional (started (fn (_) nil)))
+  "Run the program at path, an absolute path, and wait for it. arguments has its own name first. emit is called with its output and errors as text, as they arrive, and started with its process number before that.
 Returns {:exit status}, {:signal number} when a signal ended it, or {:timeout seconds} when it ran for that long and was stopped along with everything it had started. If this thread is stopped, so is the program. What it leaves in the background keeps running."
   (load!)
   (let ((child nil)
@@ -171,6 +171,7 @@ Returns {:exit status}, {:signal number} when a signal ended it, or {:timeout se
     (defer
       (begin
         (set! child (start path arguments))
+        (started (child :pid))
         (set! finished? (follow! child emit (after seconds)))
         (unless finished?
           (stop! child)

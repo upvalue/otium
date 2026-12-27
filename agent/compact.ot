@@ -15,7 +15,6 @@
 (require agent.text :as text)
 (require llm.chat :as llm)
 (require otium.cli :as cli)
-(require otium.thread :as thread)
 
 ;; Tokens. Nearly every model that can use tools has room for more.
 (def LIMIT 100000)
@@ -106,7 +105,8 @@ Be exact about names, paths and numbers. Leave out what no longer matters. If so
                          (summarize agent #f)
                          (catch (error? _) (summarize agent #t)))))
           (messages (compacted (agent :messages) summary)))
-      (thread/atomically (set! (agent :messages) messages) (set! (agent :context) 0) (set! (compactor :fresh?) #t))
+      (agent/replace-messages! agent messages)
+      (set! (compactor :fresh?) #t)
       #t)
     (catch (error? c)
       (agent/tell agent {:type :note :text (str "It could not be shortened: " (condition-message c))})

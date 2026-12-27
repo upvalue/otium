@@ -19,6 +19,7 @@
 ;;   :notes   an array of lines to show with the call, to add to with push!
 ;;   :launch  what starts the tool's programs, in place of command/run, with
 ;;            the same arguments
+;;   :started what to call with the number of the process that runs it
 ;;
 ;; For interfaces to offer it, a plugin's file defines a table called plugin:
 ;;   :options  what it adds to the command line, as in otium.cli

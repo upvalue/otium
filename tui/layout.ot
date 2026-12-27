@@ -1,0 +1,310 @@
+;; tui/layout.ot -- rows and columns of cells, for trees from otium.ui.
+;;
+;; A widget first takes its natural size. A row or column then shares out what
+;; is left over among children with :grow, or takes what is missing from them.
+;; What still doesn't fit is cut off at the edge.
+
+(ns tui.layout)
+
+(require otium.ui :as ui)
+(require tui.screen :as screen)
+
+;; --- What widgets define ----------------------------------------------------
+
+;; Apart from ui/measure and ui/paint, since a process can have windows as well.
+
+(defgeneric (cells-style widget))
+
+(defmethod (cells-style (w ui/Widget))
+  "How to lay the widget out, as ui/layout-style gives it but in cells."
+  (ui/layout-style w))
+
+(defgeneric (measure widget width))
+
+(defmethod (measure (w ui/Widget) width)
+  "The [width height] a widget without children wants when it can be that wide, or nil."
+  nil)
+
+(defgeneric (measure-key widget))
+
+(defmethod (measure-key (w ui/Widget))
+  "Something that is eq? for as long as measure would answer the same, or nil."
+  nil)
+
+(defgeneric (draw widget canvas bounds))
+
+(defmethod (draw (w ui/Widget) canvas bounds)
+  "Draw the widget. Its children are drawn afterwards."
+  nil)
+
+;; --- Natural sizes ----------------------------------------------------------
+
+;; What was worked out for a node, for as long as it holds: its size at a
+;; width, and the pass or the measure-key that says whether it still does.
+(defclass Cached
+  (width :init nil)
+  (size :init nil)
+  (key :init nil)
+  (pass :init nil))
+
+(defonce pass 0)
+
+(def- (cache-of node)
+  (or (node :layout)
+      (let ((cached (make Cached)))
+        (set! (node :layout) cached)
+        cached)))
+
+(def- (padding-x style)
+  (or (ui/style-ref style :padding-x nil) (ui/style-ref style :padding 0)))
+
+(def- (padding-y style)
+  (or (ui/style-ref style :padding-y nil) (ui/style-ref style :padding 0)))
+
+(def- (grow-of node)
+  (ui/style-ref (cells-style (ui/instance node)) :grow 0))
+
+(def- (sum items)
+  (reduce + 0 items))
+
+(def- (gaps style children)
+  (* (ui/style-ref style :gap 0) (max 0 (- (length children) 1))))
+
+(def- (container-size node style width)
+  (let ((children (ui/children node))
+        (across (* 2 (padding-x style)))
+        (down (* 2 (padding-y style)))
+        (inner (max 0 (- width across))))
+    (if (ui/style-ref style :row #f)
+        (let ((widths (row-widths style children inner))
+              (height 0))
+          (dotimes (i (length children))
+            (set! height (max height ((natural (children i) (widths i)) 1))))
+          [(+ across (sum widths) (gaps style children)) (+ down height)])
+        (let ((wide 0)
+              (height (gaps style children)))
+          (for-each (fn (child)
+                      (let ((size (natural child inner)))
+                        (set! wide (max wide (size 0)))
+                        (set! height (+ height (size 1)))))
+                    children)
+          [(+ across wide) (+ down height)]))))
+
+(def- (work-out node width)
+  (let ((widget (ui/instance node))
+        (style (cells-style widget))
+        (fixed-width (ui/style-ref style :width -1))
+        (fixed-height (ui/style-ref style :height -1))
+        (width (if (>= fixed-width 0)
+                   (min width fixed-width)
+                   width))
+        (size (if (empty? (ui/children node))
+                  (or (measure widget width) (container-size node style width))
+                  (container-size node style width))))
+    [(if (>= fixed-width 0)
+         width
+         (min width (size 0)))
+     (if (>= fixed-height 0)
+         fixed-height
+         (size 1))]))
+
+(def (natural node width)
+  "The [width height] a node wants when it can be that wide."
+  (let ((cached (cache-of node))
+        (key (and (empty? (ui/children node)) (measure-key (ui/instance node)))))
+    (unless (and (cached :size)
+                 (= width (cached :width))
+                 (or (= pass (cached :pass)) (and key (eq? key (cached :key)))))
+      (set! (cached :size) (work-out node width))
+      (set! (cached :width) width)
+      (set! (cached :key) key))
+    (set! (cached :pass) pass)
+    (cached :size)))
+
+;; --- Sharing space ----------------------------------------------------------
+
+;; Give extra cells to sizes in proportion to weights, in whole cells.
+(def- (grow! sizes weights extra)
+  (let ((total (sum weights)))
+    (when (> total 0)
+      (let ((left extra)
+            (weight-left total))
+        (dotimes (i (length sizes))
+          (when (> (weights i) 0)
+            (let ((share (exact (round (/ (* left (weights i)) weight-left)))))
+              (put! sizes i (+ (sizes i) share))
+              (set! left (- left share))
+              (set! weight-left (- weight-left (weights i))))))))))
+
+;; Take missing cells from the largest of the sizes that may shrink.
+(def- (shrink! sizes may? missing)
+  (when (> missing 0)
+    (let ((largest nil)
+          (next 0))
+      (dotimes (i (length sizes))
+        (when (and (may? i) (> (sizes i) 0))
+          (cond
+            ((or (nil? largest) (> (sizes i) (sizes largest)))
+             (when largest (set! next (max next (sizes largest))))
+             (set! largest i))
+            (else (set! next (max next (sizes i)))))))
+      (when largest
+        (let ((take (min missing (max 1 (- (sizes largest) next)))))
+          (put! sizes largest (- (sizes largest) take))
+          (shrink! sizes may? (- missing take)))))))
+
+(def- (fit! sizes children space)
+  (let ((weights (map grow-of children))
+        (extra (- space (sum sizes))))
+    (if (>= extra 0)
+        (grow! sizes weights extra)
+        (begin
+          (shrink! sizes (fn (i) (> (weights i) 0)) (- extra))
+          (shrink! sizes (fn (_) #t) (- (sum sizes) space))))
+    sizes))
+
+(def- (row-widths style children inner)
+  (fit! (map (fn (child) ((natural child inner) 0)) children) children (max 0 (- inner (gaps style children)))))
+
+;; --- Placing ----------------------------------------------------------------
+
+(def- (place! node x y width height)
+  (set! (node :bounds) (ui/bounds x y width height))
+  (let ((children (ui/children node)))
+    (unless (empty? children)
+      (let ((style (cells-style (ui/instance node))))
+        ((cond
+           ((ui/style-ref style :scroll #f) place-scroll!)
+           ((ui/style-ref style :row #f) place-row!)
+           (else place-column!))
+         node
+         style
+         children
+         (+ x (padding-x style))
+         (+ y (padding-y style))
+         (max 0 (- width (* 2 (padding-x style))))
+         (max 0 (- height (* 2 (padding-y style)))))))))
+
+;; Where something of a size goes across a space: [offset size].
+(def- (across style size space)
+  (case (ui/style-ref style :align-items :stretch)
+    ((:stretch) [0 space])
+    ((:center) (let ((size (min size space))) [(quotient (- space size) 2) size]))
+    ((:end) (let ((size (min size space))) [(- space size) size]))
+    (else [0 (min size space)])))
+
+(def- (centred style space used)
+  (if (ui/style-ref style :center #f)
+      (quotient (max 0 (- space used)) 2)
+      0))
+
+(def- (place-row! _node style children x y width height)
+  (let ((widths (row-widths style children width))
+        (gap (ui/style-ref style :gap 0))
+        (at (+ x (centred style width (+ (sum widths) (gaps style children))))))
+    (dotimes (i (length children))
+      (let ((place (across style ((natural (children i) (widths i)) 1) height)))
+        (place! (children i) at (+ y (place 0)) (widths i) (place 1))
+        (set! at (+ at (widths i) gap))))))
+
+(def- (place-column! _node style children x y width height)
+  (let ((heights (fit! (map (fn (child) ((natural child width) 1)) children)
+                       children
+                       (max 0 (- height (gaps style children)))))
+        (gap (ui/style-ref style :gap 0))
+        (at (+ y (centred style height (+ (sum heights) (gaps style children))))))
+    (dotimes (i (length children))
+      (let ((place (across style ((natural (children i) width) 0) width)))
+        (place! (children i) (+ x (place 0)) at (place 1) (heights i))
+        (set! at (+ at (heights i) gap))))))
+
+;; Move a scroll so that its :reveal child shows, once each time that child or
+;; the space changes, so that the wheel isn't fought.
+(def- (reveal! w children starts heights height)
+  (let ((i (and (w :reveal) (find-index (fn (child) (equal? (child :key) (w :reveal))) children))))
+    (when i
+      (let ((start (starts i))
+            (end (+ start (heights i)))
+            (seen (list (w :reveal) start end height)))
+        (unless (equal? seen (w :revealed))
+          (set! (w :revealed) seen)
+          (when (> end (+ (w :offset) height)) (ui/scroll-to! w (- end height)))
+          (when (< start (w :offset)) (ui/scroll-to! w start)))))))
+
+(def- (place-scroll! node style children x y width height)
+  (when (ui/style-ref style :row #f) (error "tui: a scroll can only go up and down"))
+  (let ((w (ui/instance node))
+        (gap (ui/style-ref style :gap 0))
+        (heights (map (fn (child) ((natural child width) 1)) children))
+        (starts [])
+        (total 0))
+    (for-each (fn (h)
+                (push! starts total)
+                (set! total (+ total h gap)))
+              heights)
+    (set! (w :limit) (max 0 (- total gap height)))
+    (ui/scroll-to! w
+                   (if (and (w :stick-to-bottom) (w :following?))
+                       (w :limit)
+                       (w :offset)))
+    (reveal! w children starts heights height)
+    (let ((offset (w :offset)))
+      (dotimes (i (length children))
+        (let ((child (children i))
+              (start (- (starts i) offset)))
+          (if (and (< start height) (> (+ start (heights i)) 0))
+              (place! child x (+ y start) width (heights i))
+              ;; Out of sight, so neither drawn nor clicked.
+              (set! (child :bounds) nil)))))))
+
+(def (layout! tree width height)
+  "Give every node in a tree its bounds in a space of that size. The tree's children share it as in a column."
+  (set! pass (+ pass 1))
+  (place-column! nil (ui/layout-style (make ui/Box)) (ui/children tree) 0 0 width height))
+
+;; --- Drawing ----------------------------------------------------------------
+
+;; Part of a screen that can be drawn on.
+(defclass Canvas
+  screen
+  left
+  top
+  right
+  bottom
+  ;; The node being drawn, which knows whether it has the focus.
+  (node :init nil))
+
+(def (draw-text! canvas x y text style)
+  "Draw a line of text from column x of row y of the screen, where they are inside the canvas."
+  (when (and (>= y (canvas :top)) (< y (canvas :bottom)))
+    (screen/draw-text! (canvas :screen) x y text style (canvas :left) (canvas :right))))
+
+(def (fill! canvas bounds style)
+  "Paint the background of an area."
+  (let ((blank (string-repeat " " (max 0 (bounds :width)))))
+    (dotimes (i (bounds :height))
+      (draw-text! canvas (bounds :x) (+ (bounds :y) i) blank style))))
+
+(def (put-cursor! canvas x y)
+  "Show the cursor there."
+  (when (and (<= (canvas :left) x) (< x (canvas :right)) (<= (canvas :top) y) (< y (canvas :bottom)))
+    (set! ((canvas :screen) :cursor) [x y])))
+
+(def- (draw-node! node canvas)
+  (let ((b (node :bounds)))
+    (when b
+      (let ((inside (make Canvas
+                          :screen (canvas :screen)
+                          :node node
+                          :left (max (canvas :left) (b :x))
+                          :top (max (canvas :top) (b :y))
+                          :right (min (canvas :right) (+ (b :x) (b :width)))
+                          :bottom (min (canvas :bottom) (+ (b :y) (b :height))))))
+        (when (and (< (inside :left) (inside :right)) (< (inside :top) (inside :bottom)))
+          (draw (ui/instance node) inside b)
+          (for-each (fn (child) (draw-node! child inside)) (ui/children node)))))))
+
+(def (draw-tree! tree screen)
+  "Draw a tree that has been laid out."
+  (let ((canvas (make Canvas :screen screen :left 0 :top 0 :right (screen :cols) :bottom (screen :rows))))
+    (for-each (fn (node) (draw-node! node canvas)) (ui/children tree))))

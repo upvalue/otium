@@ -1,0 +1,168 @@
+;; tui/text.ot -- how text falls into terminal cells.
+;;
+;; What looks like one character can be several: a letter and its accents, or an
+;; emoji made of others. Such a cluster takes one cell, or two when it is wide.
+
+(ns tui.text)
+
+(require tui.unicode :as unicode)
+
+(def- (in-ranges? ranges n)
+  (let loop ((low 0)
+             (high (quotient (length ranges) 2)))
+    (if (>= low high)
+        #f
+        (let ((middle (quotient (+ low high) 2)))
+          (cond
+            ((< n (ranges (* 2 middle))) (loop low middle))
+            ((> n (ranges (+ (* 2 middle) 1))) (loop (+ middle 1) high))
+            (else #t))))))
+
+(def (joins? n)
+  "Whether the character with code point n belongs with the one before it."
+  (and (> n 767) (in-ranges? unicode/joining n)))
+
+(def (width-of n)
+  "The cells a character takes by itself."
+  (if (and (> n 4351) (in-ranges? unicode/wide n))
+      2
+      1))
+
+(def- JOINER 0x200d)
+
+(def- EMOJI-STYLE 0xfe0f)
+
+(def- (flag-letter? n)
+  (<= 0x1f1e6 n 0x1f1ff))
+
+(def- (ascii? n)
+  (< n 768))
+
+;; In several Indian scripts this sign joins the consonants around it.
+(def- (joining-sign? n)
+  (contains? '(0x94d 0x9cd 0xacd 0xb4d 0xc4d 0xd4d) n))
+
+;; Whether next is in the same script as the sign, whose blocks have 128 places.
+(def- (same-script? sign next)
+  (= (quotient sign 128) (quotient next 128)))
+
+(def (each-cluster chars f)
+  "Call (f cluster width) for each cluster in a list of chars: a char when it is only one, and otherwise a string."
+  (unless (null? chars)
+    (let ((n (char->integer (car chars)))
+          ;; Control characters would act on the terminal.
+          (first (if (or (< n 32) (<= 127 n 159))
+                     #\xfffd ;
+                     (car chars)))
+          (after (cdr chars)))
+      (if (or (null? after) (and (ascii? n) (ascii? (char->integer (car after)))))
+          (begin
+            (f first (width-of n))
+            (each-cluster after f))
+          (let loop ((left after)
+                     (last n)
+                     (width (width-of n))
+                     (flag? (flag-letter? n))
+                     (parts nil))
+            (let ((next (and (not (null? left)) (char->integer (car left)))))
+              (cond
+                ((and next
+                      (or (joins? next)
+                          (and (= last JOINER) (> next 0x203b))
+                          (and flag? (flag-letter? next))
+                          (and (joining-sign? last) (same-script? last next))))
+                 (loop (cdr left)
+                       next
+                       (if (or (= next EMOJI-STYLE) flag? (joining-sign? last))
+                           2
+                           width)
+                       #f
+                       (cons (car left) (or parts (list first)))))
+                (parts (f (list->string (reverse parts)) width) (each-cluster left f))
+                (else (f first width) (each-cluster left f)))))))))
+
+(def (width text)
+  "The cells a line of text takes."
+  (let ((total 0))
+    (each-cluster (string->list text) (fn (_ width) (set! total (+ total width))))
+    total))
+
+;; --- Wrapping ---------------------------------------------------------------
+
+;; Text with styles is an array of spans, [text style]. So is a wrapped line.
+
+(def- TAB "    ")
+
+;; Spans from the cells of a line, joining those with the same style.
+(def- (spans-of cells end)
+  (let ((spans [])
+        (text (buffer))
+        (style nil))
+    (def (flush!)
+      (when style (push! spans [(buffer->string text) style]))
+      (set! text (buffer)))
+    (dotimes (i end)
+      (let ((cell (cells i)))
+        (unless (eq? (cell 2) style)
+          (flush!)
+          (set! style (cell 2)))
+        (buffer-push! text (cell 0))))
+    (flush!)
+    spans))
+
+(def- (space? cell)
+  (eq? (cell 0) #\space))
+
+(def (wrap spans width wrap?)
+  "Lay spans out in lines of at most that many cells, broken between words where possible. When wrap? is #f only line breaks in the text start a line. Returns an array of lines."
+  (let ((width (max 1 width))
+        (lines [])
+        ;; The line so far, as [cluster width style] cells, and how wide it is.
+        (line [])
+        (column 0)
+        ;; Where the last word begins.
+        (word 0))
+    (def (finish! end)
+      (push! lines (spans-of line end)))
+    (def (start! cells)
+      (set! line cells)
+      (set! column (reduce (fn (sum cell) (+ sum (cell 1))) 0 cells))
+      (set! word 0))
+    (def (add! cell)
+      (cond
+        ((or (not wrap?) (<= (+ column (cell 1)) width))
+         (push! line cell)
+         (set! column (+ column (cell 1)))
+         (when (space? cell) (set! word (length line))))
+        ;; A space at the edge is dropped with the line break.
+        ((space? cell) (finish! (length line)) (start! []))
+        ((> word 0)
+         (let ((rest (drop word line))
+               (end (let trim ((end word))
+                      (if (and (> end 0) (space? (line (- end 1))))
+                          (trim (- end 1))
+                          end))))
+           (finish! end)
+           (start! rest)
+           (add! cell)))
+        ((empty? line)
+         ;; Wider than the whole line.
+         (push! line [#\space 1 (cell 2)])
+         (set! column 1))
+        (else (finish! (length line)) (start! []) (add! cell))))
+    (for-each (fn (span)
+                (let ((style (span 1))
+                      (parts (string-split (span 0) "\n")))
+                  (dotimes (i (length parts))
+                    (when (> i 0)
+                      (finish! (length line))
+                      (start! []))
+                    (each-cluster (string->list (string-replace (parts i) "\t" TAB))
+                                  (fn (cluster width) (add! [cluster width style]))))))
+              spans)
+    (finish! (length line))
+    lines))
+
+(def (line-width line)
+  "The cells a wrapped line takes."
+  (reduce (fn (sum span) (+ sum (width (span 0)))) 0 line))

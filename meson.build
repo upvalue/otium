@@ -184,6 +184,9 @@ subdir('manse/native')
 # The agent, which runs commands.
 subdir('agent/native')
 
+# The terminal UI library.
+subdir('tui/native')
+
 # Tests. tests/run lists the tests defined in tests.py files, and each runs as
 # tests/run NAME from the source root; the launcher finds this build through
 # OTIUM_BUILD.
@@ -208,7 +211,7 @@ if ui
 endif
 
 features = ['ffi', 'c-host']
-needed = {'': [otium], 'ffi': ffi_fixtures,
+needed = {'': [otium], 'ffi': ffi_fixtures + [tui_native],
   'c-host': [foreign_control, ffi_extra, extension_demo, otium_amalgamation] + ffi_fixtures}
 if net.allowed() and mbedtls.length() > 0
   features += 'net'

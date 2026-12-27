@@ -1,0 +1,108 @@
+;; tui/terminal.ot -- a terminal that a program takes over.
+
+(ns tui.terminal)
+
+(require otium.ffi :as ffi)
+(require otium.process :as process)
+
+(ffi/defbindings native
+                 %load!
+                 ((private %open) "tui_open" (utf8) pointer #f)
+                 ((private %fd) "tui_fd" (pointer) int #f)
+                 ((private %resize-fd) "tui_resize_fd" () int #f)
+                 ((private %resize-seen) "tui_resize_seen" () void #f)
+                 ((private %take) "tui_take" (pointer utf8) int #f)
+                 ((private %close) "tui_close" (pointer) void #f)
+                 ((private %size) "tui_size" (pointer pointer) int #f)
+                 ((private %read) "tui_read" (pointer pointer size-t) long #f)
+                 ((private %write) "tui_write" (pointer pointer size-t) long #f))
+
+(def- (load!)
+  (unless native
+    (let ((build (process/getenv "OTIUM_BUILD")))
+      (unless build (error "tui: OTIUM_BUILD is not set; run through ./otium"))
+      (%load! (list (str build "/tui/native/libtui-native.so") (str build "/tui/native/libtui-native.dylib"))))))
+
+(defclass Terminal
+  handle
+  memory
+  mouse?)
+
+(def- SIZE 65536)
+
+;; Alternate screen; clusters as one character; pastes marked as such; resizes
+;; reported in the input; and modified keys, such as Shift+Return, told apart.
+;; Terminals ignore what they don't know.
+(def- ENTER "\e[?1049h\e[?2027h\e[?2004h\e[?2048h\e[>1u\e[2J\e[H")
+
+;; Buttons, dragging and the wheel, with positions as decimal numbers.
+(def- MOUSE "\e[?1002h\e[?1006h")
+
+(def- LEAVE "\e[?2026l\e[<u\e[?1006l\e[?1002l\e[?2048l\e[?2004l\e[0m\e[?25h\e[?1049l")
+
+(def (open mouse? &optional (path ""))
+  "Take over the terminal at path, or the one the program was started in."
+  (load!)
+  (let ((handle (%open path)))
+    (when (ffi/null-pointer? handle) (error "tui: this needs a terminal"))
+    (let ((terminal (make Terminal :handle handle :memory (ffi/alloc 'u8 SIZE) :mouse? mouse?)))
+      (when (= 0 (%take handle LEAVE))
+        (close! terminal)
+        (error "tui: could not change the terminal's mode"))
+      (write! terminal
+              (if mouse?
+                  (str ENTER MOUSE)
+                  ENTER))
+      terminal)))
+
+(def (close! terminal)
+  "Put the terminal back as it was."
+  (%close (terminal :handle))
+  (ffi/free! (terminal :memory)))
+
+(def (size terminal)
+  "Its size as [columns rows]."
+  (let ((out (ffi/alloc 'i32 2)))
+    (defer
+      (if (= 0 (%size (terminal :handle) out))
+          [80 24]
+          [(ffi/ref out 'i32 0) (ffi/ref out 'i32 1)])
+      (ffi/free! out))))
+
+(def (wait-resize)
+  "Wait until the terminal the program was started in has been resized."
+  (%wait-fds [(%resize-fd) 1] nil)
+  (%resize-seen))
+
+(def (read-bytes terminal seconds)
+  "The bytes that have been typed, waiting for some. nil when none came within that many seconds, and #f when the terminal is gone. nil for seconds waits for good."
+  (let ((take (fn () (%read (terminal :handle) (terminal :memory) SIZE)))
+        (first (take))
+        (n (if (= first -1)
+               (begin
+                 (%wait-fds [(%fd (terminal :handle)) 1] (%thread-deadline seconds))
+                 (take))
+               first)))
+    (cond
+      ((> n 0) (ffi/read-bytes (terminal :memory) n))
+      ((not (= n -1)) #f)
+      (seconds nil)
+      (else (read-bytes terminal seconds)))))
+
+(def (write! terminal text)
+  "Write all of text, waiting while the terminal is busy."
+  (let ((bytes (string->utf8 text))
+        (total (bytevector-length bytes))
+        ;; Not :memory, which a thread may be reading into.
+        (memory (ffi/alloc 'u8 (max 1 total))))
+    (defer
+      (begin
+        (ffi/write-bytes! memory bytes)
+        (let loop ((done 0))
+          (when (< done total)
+            (let ((n (%write (terminal :handle) (ffi/view memory done (- total done)) (- total done))))
+              (cond
+                ((>= n 0) (loop (+ done n)))
+                ((= n -1) (%wait-fds [(%fd (terminal :handle)) 2] nil) (loop done))
+                (else (error "tui: the terminal is gone")))))))
+      (ffi/free! memory))))

@@ -1,0 +1,118 @@
+;; Layout, drawing and editing, without a terminal.
+(require otium.test :refer (check report))
+(require otium.ui :as ui)
+(require otium.ui.input :as events)
+(require tui.core :as tui)
+(require tui.input :as input)
+
+;; lint: allow(rest-arguments) takes any number of views
+(def (show cols rows . descriptions)
+  (let ((tree (ui/root)))
+    (ui/reconcile! tree descriptions)
+    (tui/snapshot tree cols rows)))
+
+(check "words wrap" ["the quick" "brown fox"] (show 10 2 (ui/label {} "the quick brown fox")))
+(check "long words break" ["abcdefghij" "klm no"] (show 10 2 (ui/label {} "abcdefghijklm no")))
+(check "breaks, indents and tabs" ["a" "" "  b" "    c"] (show 10 4 (ui/label {} "a\n\n  b\n\tc")))
+(check "wide characters" ["日本" "語x"] (show 5 2 (ui/label {} "日本語x")))
+(check "no wrapping" ["the quick"] (show 9 1 (ui/label {:wrap #f} "the quick brown")))
+(check "control characters are not passed on" ["a�[2Jb"] (show 10 1 (ui/label {} "a\e[2Jb")))
+(check "alignment" ["   ab" " ab"] (show 5 2 (ui/label {:align :right} "ab") (ui/label {:align :center :width 4} "ab")))
+(check "spans" ["ab cd"] (show 10 1 (tui/text {} ["ab" [" c" (tui/style :bold)] "d"])))
+(check "a row shares what is left" ["ab    cd"] (show 8 1 (ui/row {} (ui/label {:grow 1} "ab") "cd")))
+(check "gaps and padding" ["" " a" "" " b" ""] (show 6 5 (ui/column {:padding 1 :gap 1} "a" "b")))
+(check "a border" ["╭───╮" "│ab │" "╰───╯"] (show 5 3 (ui/column {:border :muted :radius 1} "ab")))
+(check "a row too narrow takes from the widest"
+       ["abcd xy" "efgh"]
+       (show 7 2 (ui/row {:gap 1} (ui/label {} "abcd efgh") (ui/label {} "xy"))))
+(check "a button" [" Go"] (show 8 1 (ui/row {} (ui/button {} "Go"))))
+
+(def (numbers n)
+  (map (fn (i) (ui/label {:key i} (str "line " i))) (range n)))
+
+(def tree (ui/root))
+
+(def (scroll-view n)
+  (ui/reconcile! tree [(ui/scroll {:key :log :grow 1 :stick-to-bottom #t} (numbers n)) (ui/label {} "end")])
+  (tui/snapshot tree 10 4))
+
+(check "a scroll follows its end" ["line 7" "line 8" "line 9" "end"] (scroll-view 10))
+(events/dispatch! (events/pointer) tree {:kind :wheel :x 0 :y 0 :dx 0 :dy 1 :step 3})
+(check "the wheel" ["line 4" "line 5" "line 6" "end"] (scroll-view 10))
+(check "it stays there" ["line 4" "line 5" "line 6" "end"] (scroll-view 20))
+(check "and what is out of sight can't be clicked" nil ((ui/find-key tree 0) :bounds))
+(events/dispatch! (events/pointer) tree {:kind :wheel :x 0 :y 0 :dx 0 :dy -1 :step 100})
+(check "until it is back at the end"
+       ["line 18" "line 19" "line 20" "end"]
+       (begin
+         (scroll-view 20)
+         (scroll-view 21)))
+
+;; --- Editing ----------------------------------------------------------------
+
+(def model {})
+
+(def (reset! text)
+  (put! model :text text :sent nil :left nil)
+  (set! field (ui/root))
+  (update-field!))
+
+(def field nil)
+
+(def (update-field!)
+  (ui/reconcile! field
+                 [(tui/text-area {:autofocus #t
+                                  :value (model :text)
+                                  :placeholder "say"
+                                  :max-rows 3
+                                  :on-change (fn (text) (put! model :text text))
+                                  :on-submit (fn (text) (put! model :sent text :text ""))
+                                  :on-up (fn () (put! model :left :up))
+                                  :on-down (fn () (put! model :left :down))})])
+  (tui/snapshot field 10 3))
+
+;; Type bytes as from a terminal, and show the text with | at the cursor.
+(def (type! bytes)
+  (for-each (fn (event)
+              (events/keyboard! field event)
+              (update-field!))
+            (input/feed! (input/decoder) (string->utf8 bytes)))
+  (let ((w (ui/instance ((ui/children field) 0))))
+    (str (substring (w :value) 0 (w :cursor)) "|" (substring (w :value) (w :cursor)))))
+
+(def (typing text bytes)
+  (reset! text)
+  (type! bytes))
+
+(check "typing" "hi é|" (typing "" "hi é"))
+(check "moving and deleting" "a|c" (typing "abc" "\e[D\x7f;"))
+(check "a cluster goes as one" "a|" (typing "a👩‍👩‍👧‍👦" "\x7f;"))
+(check "words" "one |" (typing "one two" "\x17;"))
+(check "word left and right" "one two| three" (typing "one two three" "\e[A\x1;\e[1;5C\e[1;5C"))
+(check "start, end and cutting" "|" (typing "one two" "\x15;"))
+(check "to the end of the line" "|\nb" (typing "a\nb" "\e[A\x1;\xb;"))
+(check "a new line" "a\n|" (typing "a" "\e[13;2u"))
+(check "a paste doesn't submit" "x\ny|" (typing "" "\e[200~x\ry\e[201~"))
+(check "submitting" "|" (typing "send me" "\r"))
+(check "what was sent" "send me" (model :sent))
+(check "up a row that was wrapped" "one| two three" (typing "one two three" "\e[A\x5;\e[D\e[D\e[D\e[D"))
+(check "up keeps its column" "abc|\na\nabc" (typing "abc\na\nabc" "\e[A\e[A"))
+(check "leaving by the top"
+       :up (begin
+             (typing "a" "\e[A")
+             (model :left)))
+(check "leaving by the bottom"
+       :down (begin
+               (typing "a" "\e[B")
+               (model :left)))
+(check "it shows the cursor's rows"
+       ["b" "c" "d"]
+       (begin
+         (reset! "a\nb\nc\nd")
+         (update-field!)))
+(check "the placeholder"
+       ["say" "" ""]
+       (begin
+         (reset! "")
+         (update-field!)))
+(report "tui views")

@@ -1,0 +1,2 @@
+; tui modules are named tui.* under this directory, so the load path is its parent.
+(paths "..")

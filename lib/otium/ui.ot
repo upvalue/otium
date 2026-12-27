@@ -798,16 +798,18 @@ smoothing. Within a quarter pixel, return target."
 (defmethod (handle-event (w Scroll) event)
   (when (eq? (get event :kind) :wheel)
     (let ((before (w :offset))
+          ;; Pixels, unless the event says what suits its display.
+          (step (get event :step 36))
           (dx (get event :dx 0)))
       ;; A horizontal view falls back to vertical wheel motion for plain mice.
       (scroll-to! w
                   (if (eq? (w :axis) :x)
                       (+ before
-                         (* 36
+                         (* step
                             (if (= dx 0)
                                 (- (get event :dy 0))
                                 dx)))
-                      (- before (* 36 (get event :dy 0)))))
+                      (- before (* step (get event :dy 0)))))
       (if (= before (w :offset))
           nil
           :handled))))

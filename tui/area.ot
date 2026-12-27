@@ -1,0 +1,276 @@
+;; tui/area.ot -- a text field of several lines.
+
+(ns tui.area)
+
+(require otium.ui :as ui)
+(require tui.layout :as layout)
+(require tui.screen :as screen)
+(require tui.text :as text)
+
+;; Return submits; Shift+Return, Alt+Return and Ctrl+J start a new line. It
+;; grows with its text up to max-rows. on-up and on-down are called when the
+;; cursor is asked to leave by the top or the bottom, as for a history.
+(defclass TextArea
+  :is ui/Widget
+  (value :init "")
+  (placeholder :init "")
+  (on-change :init nil)
+  (on-submit :init nil)
+  (on-up :init nil)
+  (on-down :init nil)
+  (width :init -1)
+  (grow :init 0)
+  (max-rows :init 10)
+  ;; Where the cursor is, as a character of value.
+  (cursor :init 0 :state #t)
+  (seen :init nil :state #t)
+  ;; The first row that shows, and the column Up and Down try to keep to.
+  (top :init 0 :state #t)
+  (goal :init nil :state #t)
+  ;; The width it was last laid out in.
+  (columns :init 80 :state #t))
+
+(defmethod (ui/default-focusable? (w TextArea))
+  #t)
+
+(defmethod (ui/accepts-text? (w TextArea))
+  #t)
+
+(defmethod (ui/build (w TextArea))
+  (unless (equal? (w :seen) (w :value))
+    (set! (w :cursor) (string-length (w :value)))
+    (set! (w :seen) (w :value)))
+  nil)
+
+(defmethod (ui/layout-style (w TextArea))
+  {:width (w :width) :grow (w :grow)})
+
+;; --- Rows -------------------------------------------------------------------
+
+;; Lay value out in rows, as [start end] characters. Unlike text/wrap this
+;; keeps every character, so that the cursor can be at any of them: spaces
+;; after a word hang over the edge.
+(def (rows-of value width)
+  (let ((rows [])
+        (at 0))
+    (for-each (fn (line)
+                (let ((start at)
+                      (column 0)
+                      ;; Where the last word begins, and in which column.
+                      (word at)
+                      (word-column 0))
+                  (text/each-cluster (string->list line)
+                                     (fn (cluster size)
+                                       (let ((space? (eq? cluster #\space)))
+                                         (when (and (not space?) (> (+ column size) width) (> at start))
+                                           (let ((break (if (> word start)
+                                                            word
+                                                            at)))
+                                             (push! rows [start break])
+                                             (set! column
+                                                   (if (> word start)
+                                                       (- column word-column)
+                                                       0))
+                                             (set! start break)
+                                             (set! word break)
+                                             (set! word-column 0)))
+                                         (set! column (+ column size))
+                                         (set! at
+                                               (+ at
+                                                  (if (string? cluster)
+                                                      (string-length cluster)
+                                                      1)))
+                                         (when space?
+                                           (set! word at)
+                                           (set! word-column column)))))
+                  (push! rows [start at])
+                  ;; The line break.
+                  (set! at (+ at 1))))
+              (string-split value "\n"))
+    rows))
+
+;; One column is kept for a cursor at the end of a row.
+(def- (rows w)
+  (rows-of (w :value) (max 1 (- (w :columns) 1))))
+
+(def- (row-at rows cursor)
+  (let loop ((i (- (length rows) 1)))
+    (if (or (= i 0) (<= ((rows i) 0) cursor))
+        i
+        (loop (- i 1)))))
+
+;; A place in row i, but not its very end when the row was broken for width,
+;; as that is also where the next one begins.
+(def- (within-row rows i at)
+  (let ((row (rows i)))
+    (if (and (= at (row 1)) (> at (row 0)) (< (+ i 1) (length rows)) (= at ((rows (+ i 1)) 0)))
+        (- at 1)
+        at)))
+
+;; The character of a row nearest to the left of a column.
+(def- (character-at value row column)
+  (let ((at (row 0))
+        (x 0)
+        (done? #f))
+    (text/each-cluster (string->list (substring value (row 0) (row 1)))
+                       (fn (cluster size)
+                         (if (or done? (> (+ x size) column))
+                             (set! done? #t)
+                             (begin
+                               (set! x (+ x size))
+                               (set! at
+                                     (+ at
+                                        (if (string? cluster)
+                                            (string-length cluster)
+                                            1)))))))
+    at))
+
+;; --- Editing ----------------------------------------------------------------
+
+(def- (move! w position)
+  (set! (w :goal) nil)
+  (set! (w :cursor) (clamp position 0 (string-length (w :value)))))
+
+(def (replace! w start end text)
+  "Put text in place of the characters from start up to end."
+  (let ((value (str (substring (w :value) 0 start) text (substring (w :value) end))))
+    (set! (w :value) value)
+    (set! (w :seen) value)
+    (move! w (+ start (string-length text)))
+    (when (w :on-change) ((w :on-change) value))))
+
+;; The ends of the clusters on either side of the cursor.
+(def- (neighbours w)
+  (let ((cursor (w :cursor))
+        (before 0)
+        (after nil)
+        (at 0))
+    (text/each-cluster (string->list (w :value))
+                       (fn (cluster _)
+                         (set! at
+                               (+ at
+                                  (if (string? cluster)
+                                      (string-length cluster)
+                                      1)))
+                         (cond
+                           ((< at cursor) (set! before at))
+                           ((and (> at cursor) (not after)) (set! after at)))))
+    [before (or after cursor)]))
+
+(def- (blank? c)
+  (or (eq? c #\space) (eq? c #\newline) (eq? c #\tab)))
+
+(def- (word-left w)
+  (let ((chars (list-to-array (string->list (w :value)))))
+    (let loop ((i (w :cursor))
+               (inside? #f))
+      (cond
+        ((= i 0) 0)
+        ((blank? (chars (- i 1)))
+         (if inside?
+             i
+             (loop (- i 1) #f)))
+        (else (loop (- i 1) #t))))))
+
+(def- (word-right w)
+  (let ((chars (list-to-array (string->list (w :value)))))
+    (let loop ((i (w :cursor))
+               (inside? #f))
+      (cond
+        ((= i (length chars)) i)
+        ((blank? (chars i))
+         (if inside?
+             i
+             (loop (+ i 1) #f)))
+        (else (loop (+ i 1) #t))))))
+
+;; Move up or down a row. At the edge, call leave and say whether there was one.
+(def- (move-row! w step leave)
+  (let ((all (rows w))
+        (now (row-at all (w :cursor)))
+        (next (+ now step))
+        (goal (or (w :goal) (text/width (substring (w :value) ((all now) 0) (w :cursor))))))
+    (if (< -1 next (length all))
+        (begin
+          (move! w (within-row all next (character-at (w :value) (all next) goal)))
+          (set! (w :goal) goal)
+          :handled)
+        (when leave
+          (leave)
+          :handled))))
+
+(def- (key! w key)
+  (let ((cursor (w :cursor)))
+    (def (go! position)
+      (move! w position)
+      :handled)
+    (def (cut! start end)
+      (unless (= start end) (replace! w start end ""))
+      :handled)
+    (def (row-edge i)
+      (let ((all (rows w))
+            (now (row-at all cursor)))
+        (within-row all now ((all now) i))))
+    (case key
+      (("Left" "Ctrl+B") (go! ((neighbours w) 0)))
+      (("Right" "Ctrl+F") (go! ((neighbours w) 1)))
+      (("Alt+Left" "Ctrl+Left" "Alt+B") (go! (word-left w)))
+      (("Alt+Right" "Ctrl+Right" "Alt+F") (go! (word-right w)))
+      (("Up") (move-row! w -1 (w :on-up)))
+      (("Down") (move-row! w 1 (w :on-down)))
+      (("Home" "Ctrl+A") (go! (row-edge 0)))
+      (("End" "Ctrl+E") (go! (row-edge 1)))
+      (("Backspace" "Ctrl+H") (cut! ((neighbours w) 0) cursor))
+      (("Delete") (cut! cursor ((neighbours w) 1)))
+      (("Ctrl+W" "Alt+Backspace" "Ctrl+Backspace") (cut! (word-left w) cursor))
+      (("Ctrl+U") (cut! (row-edge 0) cursor))
+      (("Ctrl+K") (cut! cursor (row-edge 1)))
+      (("Shift+Return" "Alt+Return" "Ctrl+J") (replace! w cursor cursor "\n") :handled)
+      (("Return")
+       (when (w :on-submit)
+         ((w :on-submit) (w :value))
+         :handled))
+      (else nil))))
+
+(defmethod (ui/handle-event (w TextArea) event)
+  (case (event :kind)
+    ((:text-input) (replace! w (w :cursor) (w :cursor) (event :text)) :handled)
+    ((:key-down) (key! w (event :key)))
+    ((:pointer-down)
+     (let ((all (rows w))
+           (row (all (min (- (length all) 1) (+ (w :top) (get event :local-y 0))))))
+       (move! w (character-at (w :value) row (get event :local-x 0))))
+     :handled)
+    (else nil)))
+
+;; --- Drawing ----------------------------------------------------------------
+
+(defmethod (layout/measure (w TextArea) width)
+  [width (min (w :max-rows) (length (rows-of (w :value) (max 1 (- width 1)))))])
+
+(defmethod (layout/measure-key (w TextArea))
+  (w :value))
+
+(defmethod (layout/draw (w TextArea) canvas bounds)
+  (set! (w :columns) (bounds :width))
+  (let ((all (rows w))
+        (height (bounds :height))
+        (current (row-at all (w :cursor)))
+        (focused? ((canvas :node) :focused?)))
+    ;; Keep the cursor's row in view.
+    (set! (w :top) (clamp (w :top) (max 0 (+ (- current height) 1)) current))
+    (set! (w :top) (min (w :top) (max 0 (- (length all) height))))
+    (dotimes (i (min height (- (length all) (w :top))))
+      (let ((row (all (+ i (w :top)))))
+        (layout/draw-text! canvas
+                           (bounds :x)
+                           (+ (bounds :y) i)
+                           (string-replace (substring (w :value) (row 0) (row 1)) "\t" " ")
+                           0)))
+    (when (equal? (w :value) "") (layout/draw-text! canvas (bounds :x) (bounds :y) (w :placeholder) screen/DIM))
+    (when focused?
+      (layout/put-cursor! canvas
+                          (+ (bounds :x)
+                             (min (- (bounds :width) 1)
+                                  (text/width (substring (w :value) ((all current) 0) (w :cursor)))))
+                          (+ (bounds :y) (- current (w :top)))))))

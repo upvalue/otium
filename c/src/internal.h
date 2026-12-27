@@ -73,7 +73,8 @@ enum {
   K_NATIVE,
   K_HOST_OBJECT,
   K_THREAD,
-  K_WAITQ
+  K_WAITQ,
+  K_TIMER
 };
 
 _Static_assert(K_CLOSURE == 3 && K_BYTEVECTOR == 12, "kinds lower.ot numbers");

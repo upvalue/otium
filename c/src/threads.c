@@ -23,11 +23,12 @@
  * thread, a kill, an exit, a deadlock), runs an interrupt thunk, and jumps
  * into it with oti_native_resume.
  *
- * The run queue is FIFO, timers are sorted by deadline, and a waiting
- * thread is on at most one wait queue and the timer list; waking takes it
- * off both, so a timeout and a wake can't both happen. Preemption is a
- * ticker that trips the poll limit every millisecond; the runtime checks
- * its queues and deadlines before yielding. With
+ * The run queue is FIFO, timers are a heap by deadline, and a waiting
+ * thread is on at most one wait queue and the timer heap; waking takes it
+ * off both, so a timeout and a wake can't both happen. The heap also holds
+ * the timers %timer-start makes, which run a function when they are due.
+ * Preemption is a ticker that trips the poll limit every millisecond; the
+ * runtime checks its queues and deadlines before yielding. With
  * OTIUM_SCHED=seed[:slice] the scheduler is deterministic instead, for
  * tests: every poll counts towards a slice of that many polls (random from
  * the seed when not given), the next thread is chosen at random, and time
@@ -84,6 +85,27 @@ typedef struct {
   size_t poll_slot;
 } oti_waitq;
 
+/* An entry in the timer heap. */
+typedef struct {
+  uint64_t deadline;
+  /* The order it was added in, which breaks ties between equal deadlines. */
+  uint64_t order;
+  /* Where it is in the heap while active. */
+  size_t index;
+  bool active;
+  /* The parked thread to wake, or NULL when this is part of an oti_alarm. */
+  oti_thread* sleeper;
+} oti_timer;
+
+/* A timer %timer-start made, freed once it is due or cancelled. When due it
+ * interrupts target with thunk, or when thread is set, starts that thread,
+ * which until then is in no list and has no native stack. */
+typedef struct {
+  oti_timer timer;
+  ot_value object, target, thunk;
+  oti_thread* thread;
+} oti_alarm;
+
 struct oti_thread {
   /* Saved while another thread runs. */
   oti_exec exec;
@@ -100,16 +122,13 @@ struct oti_thread {
   /* Links on the run queue or the wait queue it is parked on. */
   oti_thread *next, *prev;
   oti_waitq* queue;
-  /* Where it is in the timer heap while timed, and the order it was added
-   * in, which breaks ties between equal deadlines. */
-  size_t timer_index;
-  uint64_t timer_order;
+  /* Active while it is parked with a deadline. */
+  oti_timer timer;
   /* The wait queue object queue is part of, kept alive while this thread is
    * parked on it, or nil for a queue in a thread record. */
   ot_value queue_object;
-  uint64_t deadline;
   /* woken: the parked builtin call is being dispatched again. */
-  bool timed, daemon, kill_pending, woken;
+  bool daemon, kill_pending, woken;
   /* The atomic depth %park released for its wait. */
   size_t saved_atomic;
   oti_waitq joiners;
@@ -126,8 +145,8 @@ struct oti_threads {
   /* NULL while a finished thread hands over to the next. */
   oti_thread *current, *primordial;
   oti_waitq run;
-  /* A binary heap of timed threads, earliest deadline first. */
-  oti_thread** timers;
+  /* A binary heap, earliest deadline first. */
+  oti_timer** timers;
   size_t timer_count, timer_capacity;
   uint64_t timer_order;
   /* Descriptor waits from ports and %wait-fds, rebuilt at each switch.
@@ -178,6 +197,14 @@ typedef struct {
 } oti_waitq_obj;
 
 OTI_LAYOUT(oti_waitq_obj, 0, queue);
+
+/* What %timer-start returns. alarm is NULL once it is due or cancelled. */
+typedef struct {
+  oti_object_header header;
+  oti_alarm* alarm;
+} oti_timer_obj;
+
+OTI_LAYOUT(oti_timer_obj, 0, alarm);
 
 /* --- Time ----------------------------------------------------------------- */
 
@@ -283,18 +310,17 @@ static size_t queue_length(const oti_waitq* q) {
   return n;
 }
 
-static bool timer_before(const oti_thread* a, const oti_thread* b) {
-  return a->deadline < b->deadline ||
-         (a->deadline == b->deadline && a->timer_order < b->timer_order);
+static bool timer_before(const oti_timer* a, const oti_timer* b) {
+  return a->deadline < b->deadline || (a->deadline == b->deadline && a->order < b->order);
 }
 
-static void timer_place(oti_threads* ts, size_t i, oti_thread* t) {
+static void timer_place(oti_threads* ts, size_t i, oti_timer* t) {
   ts->timers[i] = t;
-  t->timer_index = i;
+  t->index = i;
 }
 
 /* Move t, at i, up or down the heap to where it belongs. */
-static void timer_settle(oti_threads* ts, size_t i, oti_thread* t) {
+static void timer_settle(oti_threads* ts, size_t i, oti_timer* t) {
   while (i && timer_before(t, ts->timers[(i - 1) / 2])) {
     timer_place(ts, i, ts->timers[(i - 1) / 2]);
     i = (i - 1) / 2;
@@ -311,23 +337,27 @@ static void timer_settle(oti_threads* ts, size_t i, oti_thread* t) {
   timer_place(ts, i, t);
 }
 
-static bool add_timer(ot_state* rt, oti_thread* t) {
+static bool add_timer(ot_state* rt, oti_timer* t, uint64_t deadline) {
   oti_threads* ts = rt->threads;
   if (!oti_grow(rt, (void**)&ts->timers, &ts->timer_capacity, ts->timer_count + 1,
-                sizeof(oti_thread*)))
+                sizeof(oti_timer*)))
     return false;
-  t->timer_order = ts->timer_order++;
+  t->deadline = deadline;
+  t->order = ts->timer_order++;
   timer_settle(ts, ts->timer_count++, t);
-  t->timed = true;
+  t->active = true;
   return true;
 }
 
-static void remove_timer(oti_threads* ts, oti_thread* t) {
-  if (!t->timed) return;
-  oti_thread* last = ts->timers[--ts->timer_count];
-  if (last != t) timer_settle(ts, t->timer_index, last);
-  t->timed = false;
+static void remove_timer(oti_threads* ts, oti_timer* t) {
+  if (!t->active) return;
+  oti_timer* last = ts->timers[--ts->timer_count];
+  if (last != t) timer_settle(ts, t->index, last);
+  t->active = false;
 }
+
+/* The alarm t is part of, or NULL for a parked thread's timer. */
+static oti_alarm* alarm_of(oti_timer* t) { return t->sleeper ? NULL : (oti_alarm*)t; }
 
 /* Make a parked thread runnable, its wait ending with value. */
 static void wake(ot_state* rt, oti_thread* t, ot_value value) {
@@ -338,7 +368,7 @@ static void wake(ot_state* rt, oti_thread* t, ot_value value) {
     t->queue = NULL;
     t->queue_object = OT_NIL;
   }
-  remove_timer(ts, t);
+  remove_timer(ts, &t->timer);
   if (t->fd_waiting) {
     t->fd_waiting = false;
     ts->fd_waiters--;
@@ -389,12 +419,36 @@ void oti_visit_threads(ot_state* rt, oti_root_visitor visit, void* context) {
   visit(context, &ts->timeout);
   visit(context, &ts->exit_hook);
   for (size_t i = 0; i < ts->count; i++) visit_thread(rt, ts->all[i], visit, context);
+  for (size_t i = 0; i < ts->timer_count; i++) {
+    oti_alarm* a = alarm_of(ts->timers[i]);
+    if (!a) continue;
+    visit(context, &a->object);
+    visit(context, &a->target);
+    visit(context, &a->thunk);
+    if (a->thread) visit_thread(rt, a->thread, visit, context);
+  }
 }
 
 static void free_thread(oti_thread* t) {
   free(t->interrupts);
   free(t->fds);
   free(t);
+}
+
+/* Free a, with its thread if that hasn't been handed over. */
+static void discard_alarm(ot_state* rt, oti_alarm* a) {
+  if (a->thread) {
+    oti_exec_free(rt, &a->thread->exec);
+    free_thread(a->thread);
+  }
+  free(a);
+}
+
+/* Take a out of the heap and free it. */
+static void free_alarm(ot_state* rt, oti_alarm* a) {
+  remove_timer(rt->threads, &a->timer);
+  if (a->object != OT_NIL) OTI_CAST(oti_timer_obj, K_TIMER, a->object)->alarm = NULL;
+  discard_alarm(rt, a);
 }
 
 static void unregister(oti_threads* ts, oti_thread* t) {
@@ -482,6 +536,7 @@ static bool setup(ot_state* rt) {
   primordial->wake_value = primordial->kill_reason = OT_NIL;
   primordial->watchdog = primordial->queue_object = OT_NIL;
   primordial->state = T_RUNNING;
+  primordial->timer.sleeper = primordial;
   ts->primordial = ts->current = primordial;
   ts->all[ts->count++] = primordial;
   const char* sched = getenv("OTIUM_SCHED");
@@ -516,6 +571,10 @@ void oti_threads_destroy(ot_state* rt) {
 #ifdef OTI_TICKER
   if (ts->ticking) pthread_join(ts->ticker, NULL);
 #endif
+  for (size_t i = 0; i < ts->timer_count; i++) {
+    oti_alarm* a = alarm_of(ts->timers[i]);
+    if (a) discard_alarm(rt, a);
+  }
   /* The running thread's exec is rt->exec, which the runtime frees. */
   for (size_t i = 0; i < ts->count; i++) {
     oti_thread* t = ts->all[i];
@@ -556,6 +615,10 @@ bool oti_threads_grow_args(ot_state* rt) {
     for (oti_interruption* saved = t->interruptions; saved; saved = saved->previous)
       if (!grow_exec_args(rt, &saved->exec.native, capacity)) return false;
   }
+  for (size_t i = 0; i < ts->timer_count; i++) {
+    oti_alarm* a = alarm_of(ts->timers[i]);
+    if (a && a->thread && !grow_exec_args(rt, &a->thread->exec.native, capacity)) return false;
+  }
   return true;
 }
 
@@ -582,7 +645,50 @@ static bool push_interrupt(ot_state* rt, oti_thread* t, ot_value thunk) {
 /* Whether t has a queued interrupt it can start: none is running. */
 static bool interrupt_ready(const oti_thread* t) { return t->interrupt_count && !t->interruptions; }
 
-/* Wake threads whose deadline has passed, with :timeout. */
+/* Native code needs a stack to start on; the VM makes its own as it goes. */
+static bool new_stack(ot_state* rt, oti_exec* x) {
+#ifdef OTIUM_NATIVE
+  if (rt->native_mode) return oti_native_stack_new(rt, &x->native);
+#endif
+  (void)rt;
+  (void)x;
+  return true;
+}
+
+/* Give t a stack and put it with the live threads, ready to run. */
+static bool start_thread(ot_state* rt, oti_thread* t) {
+  oti_threads* ts = rt->threads;
+  if (!oti_grow(rt, (void**)&ts->all, &ts->capacity, ts->count + 1, sizeof(oti_thread*)) ||
+      !new_stack(rt, &t->exec))
+    return false;
+  ts->all[ts->count++] = t;
+  t->state = T_RUNNABLE;
+  queue_add(&ts->run, t);
+  return true;
+}
+
+/* Do what a due alarm is for. Out of host memory, the main thread raises. */
+static void ring(ot_state* rt, oti_alarm* a) {
+  oti_threads* ts = rt->threads;
+  bool ok = true;
+  if (a->thread) {
+    ok = start_thread(rt, a->thread);
+    if (ok) a->thread = NULL;
+  } else {
+    oti_thread* target = as_thread(a->target)->thread;
+    if (target) {
+      ok = push_interrupt(rt, target, a->thunk);
+      if (ok) wake(rt, target, OT_NIL);
+    }
+  }
+  free_alarm(rt, a);
+  if (ok) return;
+  oti_clear_error(rt);
+  ts->poll_error = ENOMEM;
+  wake(rt, ts->primordial, OT_NIL);
+}
+
+/* Wake threads whose deadline has passed, with :timeout, and ring alarms. */
 static void expire(ot_state* rt) {
   oti_threads* ts = rt->threads;
   if (ts->watchdogs) {
@@ -603,7 +709,12 @@ static void expire(ot_state* rt) {
   if (!ts->timer_count || ts->timers[0]->deadline > now(ts)) return;
   ot_value timeout = rt->threads->timeout;
   uint64_t t = now(ts);
-  while (ts->timer_count && ts->timers[0]->deadline <= t) wake(rt, ts->timers[0], timeout);
+  while (ts->timer_count && ts->timers[0]->deadline <= t) {
+    oti_timer* due = ts->timers[0];
+    oti_alarm* a = alarm_of(due);
+    if (a) ring(rt, a);
+    else wake(rt, due->sleeper, timeout);
+  }
 }
 
 /* Wake threads whose fds are ready, waiting up to timeout_ms (-1 for no
@@ -762,16 +873,6 @@ static bool exec_init(ot_state* rt, oti_exec* x) {
   x->native.args_capacity = capacity;
   if (rt->param_count) memcpy(x->params, rt->params, 2 * rt->param_count * sizeof(ot_value));
   x->param_count = x->param_capacity = rt->param_count;
-  return true;
-}
-
-/* Native code needs a stack to start on; the VM makes its own as it goes. */
-static bool new_stack(ot_state* rt, oti_exec* x) {
-#ifdef OTIUM_NATIVE
-  if (rt->native_mode) return oti_native_stack_new(rt, &x->native);
-#endif
-  (void)rt;
-  (void)x;
   return true;
 }
 
@@ -1042,15 +1143,12 @@ static ot_value wait_on(ot_state* rt, oti_waitq* q, ot_value owner, uint64_t dea
     me->queue_object = owner;
     queue_add(q, me);
   }
-  if (deadline) {
-    me->deadline = deadline;
-    if (!add_timer(rt, me)) {
-      if (q) unlink_from(q, me);
-      me->queue = NULL;
-      me->queue_object = OT_NIL;
-      me->state = T_RUNNING;
-      return 0;
-    }
+  if (deadline && !add_timer(rt, &me->timer, deadline)) {
+    if (q) unlink_from(q, me);
+    me->queue = NULL;
+    me->queue_object = OT_NIL;
+    me->state = T_RUNNING;
+    return 0;
   }
   return OTI_PARKED;
 }
@@ -1196,53 +1294,54 @@ static void run_exit_hook(ot_state* rt, oti_thread* me) {
   rt->exit_pending = exiting;
 }
 
+/* A thread that hasn't started, with the running one's parameter bindings and
+ * namespace. Nothing holds its object yet: give it to start_thread or an
+ * alarm before allocating. NULL after recording an error. */
+static oti_thread* make_thread(ot_state* rt) {
+  ot_value object = oti_alloc(rt, K_THREAD, 4, OTI_BYTES(oti_thread_obj, 4));
+  if (!object) return NULL;
+  as_thread(object)->name = as_thread(object)->data = OT_NIL;
+  as_thread(object)->result = as_thread(object)->status = OT_NIL;
+  as_thread(object)->thread = NULL;
+  oti_thread* t = calloc(1, sizeof(*t));
+  if (!t) {
+    oti_error(rt, "out of host memory");
+    return NULL;
+  }
+  t->entry = t->wake_value = t->kill_reason = t->watchdog = t->queue_object = OT_NIL;
+  t->args = OT_EMPTY;
+  t->resume = R_BEGIN;
+  t->state = T_WAITING;
+  t->timer.sleeper = t;
+  t->object = object;
+  as_thread(object)->thread = t;
+  if (exec_init(rt, &t->exec)) return t;
+  as_thread(object)->thread = NULL;
+  oti_exec_free(rt, &t->exec);
+  free_thread(t);
+  return NULL;
+}
+
 /* (%spawn name f args): start a thread running (apply f args). */
 BUILTIN(spawn_builtin) {
   if (!setup(rt)) return 0;
-  oti_threads* ts = rt->threads;
   if (!oti_procedure(rt->stack[first + 1])) {
     oti_type_error(rt, "spawn", "a function", rt->stack[first + 1]);
     return 0;
   }
   if (!start_ticker(rt)) return 0;
-  oti_thread* t = calloc(1, sizeof(*t));
-  if (!t) return oti_fail(rt, "out of host memory");
-  t->object = t->entry = t->args = t->wake_value = t->kill_reason = t->watchdog = t->queue_object =
-      OT_NIL;
-  t->resume = R_BEGIN;
-  if (!new_stack(rt, &t->exec)) {
-    free(t);
-    return 0;
-  }
-  if (!oti_grow(rt, (void**)&ts->all, &ts->capacity, ts->count + 1, sizeof(oti_thread*))) {
-    oti_exec_free(rt, &t->exec);
-    free_thread(t);
-    return 0;
-  }
-  t->state = T_WAITING;
-  ts->all[ts->count++] = t;
+  oti_thread* t = make_thread(rt);
+  if (!t) return 0;
+  as_thread(t->object)->name = rt->stack[first];
   t->entry = rt->stack[first + 1];
   t->args = rt->stack[first + 2];
-  ot_value object = oti_alloc(rt, K_THREAD, 4, OTI_BYTES(oti_thread_obj, 4));
-  if (!object) {
-    unregister(ts, t);
+  if (!start_thread(rt, t)) {
+    as_thread(t->object)->thread = NULL;
     oti_exec_free(rt, &t->exec);
     free_thread(t);
     return 0;
   }
-  as_thread(object)->name = rt->stack[first];
-  as_thread(object)->result = as_thread(object)->status = as_thread(object)->data = OT_NIL;
-  as_thread(object)->thread = t;
-  t->object = object;
-  if (!exec_init(rt, &t->exec)) {
-    unregister(ts, t);
-    oti_exec_free(rt, &t->exec);
-    free_thread(t);
-    return 0;
-  }
-  t->state = T_RUNNABLE;
-  queue_add(&ts->run, t);
-  return object;
+  return t->object;
 }
 
 static ot_value thread_value(ot_state* rt, ot_value v, const char* who) {
@@ -1442,6 +1541,56 @@ BUILTIN(interrupt_builtin) {
   return OT_TRUE;
 }
 
+/* (%timer-start deadline f t): at deadline, interrupt thread t with f as
+ * %thread-interrupt does, or when t is nil, start a thread running (f) with
+ * the parameter bindings and namespace of now. Returns a timer. */
+BUILTIN(timer_start_builtin) {
+  uint64_t deadline = 0;
+  if (!setup(rt) || !deadline_arg(rt, "%timer-start", rt->stack[first], &deadline)) return 0;
+  if (!deadline)
+    return oti_fail_type(rt, "%timer-start", "a deadline from %thread-deadline", rt->stack[first]);
+  if (!oti_procedure(rt->stack[first + 1]))
+    return oti_fail_type(rt, "%timer-start", "a function", rt->stack[first + 1]);
+  bool starts = rt->stack[first + 2] == OT_NIL;
+  if (!starts && !thread_value(rt, rt->stack[first + 2], "%timer-start")) return 0;
+  if (!start_ticker(rt)) return 0;
+  oti_alarm* a = calloc(1, sizeof(*a));
+  if (!a) return oti_fail(rt, "out of host memory");
+  a->object = a->target = a->thunk = OT_NIL;
+  if (starts && !(a->thread = make_thread(rt))) {
+    free(a);
+    return 0;
+  }
+  if (starts) a->thread->entry = rt->stack[first + 1];
+  else {
+    a->thunk = rt->stack[first + 1];
+    a->target = rt->stack[first + 2];
+  }
+  /* In the heap it is a root, so allocating is safe. */
+  if (!add_timer(rt, &a->timer, deadline)) {
+    free_alarm(rt, a);
+    return 0;
+  }
+  ot_value object = oti_alloc(rt, K_TIMER, 0, OTI_BYTES(oti_timer_obj, 0));
+  if (!object) {
+    free_alarm(rt, a);
+    return 0;
+  }
+  OTI_CAST(oti_timer_obj, K_TIMER, object)->alarm = a;
+  a->object = object;
+  return object;
+}
+
+/* (%timer-cancel timer): #t, or #f when it was already due or cancelled. */
+BUILTIN(timer_cancel_builtin) {
+  ot_value v = rt->stack[first];
+  if (!oti_kind(v, K_TIMER)) return oti_fail_type(rt, "thread/cancel!", "a timer", v);
+  oti_alarm* a = OTI_CAST(oti_timer_obj, K_TIMER, v)->alarm;
+  if (!a) return OT_FALSE;
+  free_alarm(rt, a);
+  return OT_TRUE;
+}
+
 /* Absolute monotonic milliseconds, matching dev/%clock. A deadline belongs
  * to its target thread and fires once; zero disables it, -1 queries it. */
 BUILTIN(watchdog_builtin) {
@@ -1635,7 +1784,7 @@ BUILTIN(waiting_builtin) {
     target = t->queue_object;
   }
   oti_push(rt, target);
-  oti_push(rt, t->timed ? oti_float(rt, (double)t->deadline / 1e9) : OT_NIL);
+  oti_push(rt, t->timer.active ? oti_float(rt, (double)t->timer.deadline / 1e9) : OT_NIL);
   oti_push(rt, oti_name(rt, K_KEYWORD, kind));
   if (oti_failed(rt)) return 0;
   /* [kind target until] */
@@ -1668,6 +1817,8 @@ const oti_builtin_def oti_thread_builtins[] = {
     {"%thread-deadline", 1, 1, deadline_builtin},
     {"%scheduler-clock", 0, 0, clock_builtin},
     {"%thread-interrupt", 2, 2, interrupt_builtin},
+    {"%timer-start", 3, 3, timer_start_builtin},
+    {"%timer-cancel", 1, 1, timer_cancel_builtin},
     {"%thread-watchdog", 2, 2, watchdog_builtin},
     {"%wait-fds", 2, 2, wait_fds_builtin},
     {"%thread-idle-ms", 0, 0, idle_ms_builtin},

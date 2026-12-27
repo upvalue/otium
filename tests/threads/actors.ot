@@ -235,7 +235,8 @@
   (thread/send-after 0.2 (self) 'second)
   (check "send-after returns at once" #t (< (- (%scheduler-clock) start) 0.1))
   (check "delivered in order" '(first second third) (list (receive (m m)) (receive (m m)) (receive (m m))))
-  (check "after their delays" #t (>= (- (%scheduler-clock) start) 0.3)))
+  ;; The clock is in float seconds, so allow for rounding.
+  (check "after their delays" #t (>= (- (%scheduler-clock) start) 0.299999)))
 
 (thread/send-after 0 (self) nil)
 (check "delayed nil message" :received (receive (nil :received) (:after 1 :missing)))

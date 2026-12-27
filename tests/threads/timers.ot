@@ -1,0 +1,192 @@
+;; Timers: with-timeout, after, every and cancel!. Run under the test
+;; scheduler with many seeds, where time is virtual, and on the real one.
+
+(require otium.thread :as thread :refer (spawn self sleep receive))
+(require otium.test :refer (check report))
+
+(def (outcome thunk)
+  (try
+    (thunk)
+    (catch (thread/timeout? c) (list :timeout (get c :code)))
+    (catch c (condition-message c))))
+
+(def (elapsed thunk)
+  (let ((start (%scheduler-clock)))
+    (thunk)
+    (- (%scheduler-clock) start)))
+
+;; --- with-timeout
+
+(check "a body that finishes returns its value" 3 (thread/with-timeout 5 (sleep 0.001) (+ 1 2)))
+(check "nil is no limit" 'done (thread/with-timeout nil (sleep 0.001) 'done))
+(check "a sleeping body times out" '(:timeout "E0505") (outcome (fn () (thread/with-timeout 0.01 (sleep 60)))))
+(check "a waiting receive times out"
+       '(:timeout "E0505")
+       (outcome (fn () (thread/with-timeout 0.01 (receive (:never 1))))))
+(check "it stops when time is up" #t (< (elapsed (fn () (outcome (fn () (thread/with-timeout 0.01 (sleep 60)))))) 5))
+(check "an error in the body passes through" "broken" (outcome (fn () (thread/with-timeout 5 (error "broken")))))
+(check "use-value"
+       'instead
+       (handler-bind ((thread/timeout? (fn (_) (invoke-restart 'use-value 'instead))))
+         (thread/with-timeout 0.01 (sleep 60))))
+(let ((me (self))) (check "the body runs in the same thread" #t (thread/with-timeout 5 (eq? me (self)))))
+
+(let ((log []))
+  (outcome (fn ()
+             (thread/with-timeout 0.01
+                                  (defer
+                                    (sleep 60)
+                                    (push! log :cleanup)))))
+  (check "cleanups run" [:cleanup] log))
+
+(let ((log []))
+  (check "a swallowed timeout is raised at the end"
+         '(:timeout "E0505")
+         (outcome (fn ()
+                    (thread/with-timeout 0.01
+                                         (try
+                                           (sleep 60)
+                                           (catch _ (push! log :caught)))
+                                         (push! log :finished)
+                                         'value))))
+  (check "after the body has finished" [:caught :finished] log))
+
+(check "an inner timeout leaves the outer one"
+       '((:timeout "E0505") after)
+       (thread/with-timeout 5
+                            (let ((inner (outcome (fn () (thread/with-timeout 0.01 (sleep 60))))))
+                              (sleep 0.01)
+                              (list inner 'after))))
+(let ((log []))
+  (check "an outer timeout ends an inner one"
+         '(:timeout "E0505")
+         (outcome (fn ()
+                    (thread/with-timeout 0.01
+                                         (handler-bind ((thread/timeout? (fn (_) (push! log :inner))))
+                                           (thread/with-timeout 30 (sleep 60)))))))
+  (check "without the inner one raising" [] log))
+
+;; Timeouts that race with their bodies: whichever wins, nothing is raised
+;; after the form is done.
+(for ((_ :range 200))
+  (let ((result (outcome (fn () (thread/with-timeout 0.0001 (sleep 0.0001) 'finished)))))
+    (unless (or (eq? result 'finished) (equal? result '(:timeout "E0505"))) (check "race" :either result))))
+(sleep 0.01)
+
+(let ((t (spawn (fn () (thread/with-timeout 0.02 (sleep 60))))))
+  (sleep 0.001)
+  (thread/kill! t)
+  (check "killed inside with-timeout" :killed (thread/join t))
+  (sleep 0.03))
+
+(let ((m (thread/mutex)))
+  (outcome (fn () (thread/with-timeout 0.01 (thread/with-lock m (sleep 60)))))
+  (check "a lock held by the body is released" #t (thread/lock! m 0))
+  (thread/unlock! m))
+
+;; Virtual time stands still while a thread runs, so only on the real clock.
+(let ((start (%scheduler-clock)))
+  (dotimes (_ 1000)
+    (list 1))
+  (unless (= start (%scheduler-clock))
+    (check "a busy loop times out"
+           '(:timeout "E0505")
+           (outcome (fn () (thread/with-timeout 0.01 (let spin () (spin))))))))
+
+(check "atomically finishes first"
+       [:whole]
+       (let ((log []))
+         (outcome (fn () (thread/with-timeout 0.001 (thread/atomically (sleep 0.01) (push! log :whole)))))
+         log))
+
+;; --- after and cancel!
+
+(let ((me (self)))
+  (thread/after 0.01 (fn () (thread/send me (list :ran (eq? me (self))))))
+  (check "after runs in a thread of its own"
+         '(:ran #f)
+         (receive ((list :ran same) (list :ran same)) (:after 5 :missing))))
+
+(defparam setting 'default)
+
+(let ((me (self)))
+  (with-params ((setting 'changed)) (thread/after 0.01 (fn () (thread/send me (setting)))))
+  (check "after keeps the parameters it was called with" 'changed (receive (x x) (:after 5 :missing))))
+
+(let ((timer (thread/after 0.02 (fn () (error "cancelled timers don't run")))))
+  (check "cancel!" #t (thread/cancel! timer))
+  (check "cancelling again" #f (thread/cancel! timer))
+  (sleep 0.03))
+
+(let ((timer (thread/send-after 0.001 (self) :sent)))
+  (check "a sent message" :sent (receive (:sent :sent) (:after 5 :missing)))
+  (check "is too late to cancel" #f (thread/cancel! timer)))
+
+(let ((timer (thread/send-after 0.01 (self) :unwanted)))
+  (thread/cancel! timer)
+  (check "a cancelled message isn't sent" :none (receive (:unwanted :sent) (:after 0.03 :none))))
+
+(check "a timer isn't a live thread"
+       (length (thread/all))
+       (let ((timer (thread/after 60 (fn () nil))))
+         (defer
+           (length (thread/all))
+           (thread/cancel! timer))))
+(check "type" :timer (type (thread/after 0 (fn () nil))))
+(check "after needs a time" #t (string? (outcome (fn () (thread/after nil (fn () nil))))))
+(check "after needs a function" #t (string? (outcome (fn () (thread/after 1 'no)))))
+
+;; Many timers, added in scrambled order, some cancelled from the middle of
+;; the heap, while garbage is made and collected.
+(let ((fired [])
+      (start (%scheduler-clock))
+      (timers (for ((i :range 300)
+                    (out :collect-array (let ((n (modulo (* i 7) 300)))
+                                          (cons n (thread/after (+ 0.05 (* n 0.001)) (fn () (push! fired (list n))))))))
+                => out))
+      (virtual? (= start (%scheduler-clock))))
+  (for ((entry :in timers))
+    (when (= 0 (modulo (car entry) 3)) (thread/cancel! (cdr entry))))
+  (dotimes (_ 200000)
+    (list 1 2 3))
+  (sleep 0.6)
+  (let ((left (filter (fn (n) (not (= 0 (modulo n 3)))) (range 300)))
+        (got (for ((x :in fired) (out :collect-array (car x))) => out)))
+    (check "the rest all fire" left (sort got))
+    ;; On the real clock, they were not all set at the same moment.
+    (when virtual? (check "in order" left got))))
+
+;; --- every
+
+(let ((times [])
+      (start (%scheduler-clock))
+      (ticker nil))
+  (set! ticker (thread/every 0.02 (fn () (push! times (- (%scheduler-clock) start)))))
+  (sleep 0.11)
+  (thread/kill! ticker)
+  (let ((n (length times)))
+    (check "every repeats" #t (and (>= n 2) (<= n 5)))
+    (check "first after one interval" #t (>= (times 0) 0.0199))
+    (sleep 0.05)
+    (check "until it is killed" n (length times))))
+
+(let ((running 0)
+      (most 0)
+      (count 0)
+      (ticker nil))
+  (set! ticker
+        (thread/every 0.01
+                      (fn ()
+                        (set! running (+ running 1))
+                        (set! most (max most running))
+                        (sleep 0.025)
+                        (set! count (+ count 1))
+                        (set! running (- running 1)))))
+  (sleep 0.2)
+  (thread/kill! ticker)
+  (check "calls never overlap" 1 most)
+  (check "missed times are skipped" #t (<= 1 count 7)))
+(check "every needs a positive interval" #t (string? (outcome (fn () (thread/every 0 (fn () nil))))))
+
+(thread/after 60 (fn () nil))
+(report "timers")

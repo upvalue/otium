@@ -11,7 +11,8 @@
 ;; takes the first that matches. An actor is a thread that serves requests
 ;; from its mailbox: thread/call sends one and waits for the reply from a
 ;; (:call pattern body ...) clause. Monitors, delayed sends and a name table
-;; go with them.
+;; go with them. with-timeout limits how long code runs, and after and every
+;; run it later.
 ;;
 ;;   (def (serve count)
 ;;     (serve (receive
@@ -522,7 +523,7 @@
 
 ;; --- Monitors ---------------------------------------------------------------
 
-(defonce %actors {:refs 0 :timer nil})
+(defonce %actors {:refs 0})
 
 (def- (next-ref)
   (put! %actors :refs (+ (%actors :refs) 1))
@@ -595,36 +596,70 @@
         ;; An exit message sent before the demonitor is no use to anyone.
         (receive ({:exit (== target) :ref (== watch)} nil) (:after 0 nil))))))
 
-;; --- Delayed sends ----------------------------------------------------------
+;; --- Timers -----------------------------------------------------------------
 
-;; One daemon thread holds every pending delayed send, sorted by when it is
-;; due, and sleeps until the first one.
-(def- (insert entry pending)
-  (if (or (null? pending) (< (car entry) (car (car pending))))
-      (cons entry pending)
-      (cons (car pending) (insert entry (cdr pending)))))
-
-(def- (timer-loop pending)
-  (let ((now (%scheduler-clock)))
-    (if (and (pair? pending) (<= (car (car pending)) now))
-        (let ((entry (car pending)))
-          (send (cadr entry) (caddr entry))
-          (timer-loop (cdr pending)))
-        (timer-loop (receive ({:send-after at :to to :message (opt m nil)} (insert (list at to m) pending))
-                             (:after (if (pair? pending)
-                                         (- (car (car pending)) now)
-                                         nil)
-                                     pending))))))
+;; The scheduler holds a timer until it is due, then interrupts a thread or
+;; starts one. A timer waiting to start a thread costs no stack.
 
 (def (send-after seconds t message)
-  "(thread/send-after seconds t message)\nSend message to t, a thread or registered name, after seconds. Returns at once; no thread is started per message."
-  (let ((timer (%actors :timer)))
-    (when (or (nil? timer) (memq (status timer) '(:done :failed :killed)))
-      (set! timer (spawn-named 'send-after-timer timer-loop '()))
-      (daemon! timer)
-      (put! %actors :timer timer))
-    (send timer {:send-after (+ (%scheduler-clock) seconds) :to t :message message})
-    nil))
+  "(thread/send-after seconds t message)\nSend message to t, a thread or registered name, after seconds. Returns a timer at once, for thread/cancel!."
+  (%timer-start (%thread-deadline seconds) (fn () (send t message)) nil))
+
+(def (after seconds f)
+  "(thread/after seconds f)\nCall f in a new thread after seconds. Returns a timer at once, for thread/cancel!. join-all doesn't wait for a thread that hasn't started."
+  (%timer-start (%thread-deadline seconds) f nil))
+
+(def (cancel! timer)
+  "(thread/cancel! timer)\nStop a timer from send-after or after. #f if it was already due or cancelled; what it started carries on."
+  (%timer-cancel timer))
+
+(def (every seconds f)
+  "(thread/every seconds f)\nCall f every so many seconds, first after one interval, in a daemon thread. Returns the thread; stop it with thread/kill!. Calls never overlap: one that runs past the next due time skips it. An error from f ends the thread."
+  (unless (and (number? seconds) (> seconds 0)) (error "thread/every: seconds must be more than 0" seconds))
+  ;; Deadlines count nanoseconds. Adding up whole steps keeps to the interval
+  ;; however long f takes.
+  (let ((step (max 1 (exact (round (* seconds 1000000000)))))
+        (start (%thread-deadline 0)))
+    (daemon! (spawn-named 'every
+                          (fn ()
+                            (let loop ((due (+ start step)))
+                              (%sleep due)
+                              (f)
+                              (loop (+ due (* step (+ 1 (quotient (- (%thread-deadline 0) due) step)))))))))))
+
+(def (%with-timeout seconds body)
+  (if seconds
+      (let ((me (self))
+            (timer nil)
+            (active #t)
+            (expired #f)
+            (condition (timeout-condition "thread/with-timeout")))
+        ;; Only this timeout's own condition is caught here, so one from an
+        ;; outer timeout passes through.
+        (try
+          (let ((value (defer
+                         (begin
+                           (set! timer
+                                 (%timer-start (%thread-deadline seconds)
+                                               (fn ()
+                                                 ;; The body may have finished since this was due.
+                                                 (when active
+                                                   (set! expired #t)
+                                                   (error condition)))
+                                               me))
+                           (body))
+                         (set! active #f)
+                         (when timer (%timer-cancel timer)))))
+            ;; The body caught the timeout and carried on.
+            (when expired (error condition))
+            value)
+          (catch ((fn (c) (eq? c condition)) _)
+            (restart-case (error condition) (use-value "Return a value instead" (v) v)))))
+      (body)))
+
+(defmacro with-timeout (seconds . body)
+  "(thread/with-timeout seconds body ...)\nRun body and return its value, or stop it and raise a timeout condition once seconds pass; nil is no limit. The body unwinds, so its cleanups run. A body that catches the timeout can finish, but its value is dropped and the timeout raised then. It can't stop a foreign call, an atomically section or an interrupt! thunk until that ends."
+  #`(%with-timeout ,seconds (fn () ,@body)))
 
 ;; --- Names ------------------------------------------------------------------
 

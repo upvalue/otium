@@ -277,6 +277,7 @@ static void print_value(ot_state* rt, oti_out* out, ot_value v, unsigned depth) 
         break;
       }
       case K_WAITQ: oti_puts(out, "#<wait-queue>"); break;
+      case K_TIMER: oti_puts(out, "#<timer>"); break;
       case K_BOX: oti_puts(out, "#<box>"); break;
       case K_LAYOUT: oti_puts(out, "#<layout>"); break;
       default: oti_putf(out, "#<object %u>", (unsigned)object_kind(v)); break;

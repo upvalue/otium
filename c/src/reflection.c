@@ -33,6 +33,7 @@ static const struct {
     [K_NATIVE] = {":function", C_PROCEDURE, true},
     [K_THREAD] = {":thread", C_OTHER, false},
     [K_WAITQ] = {":wait-queue", C_OTHER, false},
+    [K_TIMER] = {":timer", C_OTHER, false},
 };
 
 #define KIND_COUNT (sizeof(kinds) / sizeof(*kinds))

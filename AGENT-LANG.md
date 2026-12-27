@@ -22,8 +22,9 @@ Prefer expressing features in Otium over adding runtime escape hatches.
   and see preceding parameters. Explicit `nil` is supplied, not omitted.
   Optional and rest parameters cannot be combined.
 - Rest parameters accept Scheme dotted syntax `(fn (x . rest) ...)`,
-  `(fn (x & rest) ...)`, or a single symbol `(fn args ...)`. Rest values are lists. The `rest-arguments` linter warns on runtime rest
-  parameters; suppress with a reason for genuinely variadic APIs.
+  `(fn (x & rest) ...)`, or a single symbol `(fn args ...)`. Rest values are
+  lists. The `rest-arguments` lint rule warns on runtime rest parameters;
+  suppress it with a reason for genuinely variadic APIs.
 - Use `if`, `cond`, `and`, `or`, `when`, and `unless`; `begin` groups expressions.
   `and` and `or` short-circuit and return values. Use `set!` to change a binding,
   `while` for a stateful loop, and `(dotimes (i count) ...)` for indexed repetition.
@@ -31,7 +32,8 @@ Prefer expressing features in Otium over adding runtime escape hatches.
   lockstep: drivers `(x :in seq)`, `(k v :in table)`, `(i :range [start] end
   [step])`, `(x := init next)`; accumulators `(name :collect expr)`,
   `(name :collect-array expr)` and `(name :sum expr)`, each with optional
-  `:when test`. `(for ((x :in xs) (out :collect (* x x))) => out)`.
+  `:when test`. `:in` takes lists, arrays and strings.
+  `(for ((x :in xs) (out :collect (* x x))) => out)`.
   A named loop `(for next (...) => final body ...)` goes round only when the
   body calls `(next)` in tail position; not calling it returns the body's
   value, and `(next :done)` steps once more and returns `final`.
@@ -54,17 +56,47 @@ Prefer expressing features in Otium over adding runtime escape hatches.
   shallow copy. `push!` and `pop!` mutate arrays. **Putting `nil` in a table deletes
   the key**; use `#f` when a stored false value is needed. Shared mutable values
   stay shared, and `copy` is shallow. `assoc` means association-list lookup.
-- Use `equal?` for structural equality, `eq?` for identity, and `=` for numbers.
+- Use `equal?` to compare strings, lists and arrays by contents, `eq?` for
+  identity, and `=` for numbers only. **Tables, records and class instances are
+  `equal?` only to themselves**; compare their fields, or for tables
+  their `str` text in tests.
 - Prefer `map`, `filter`, and `(reduce f initial sequence)` for transformations;
   `for-each` is for effects. `map` takes one sequence. `map`, `filter`, `take`,
   `drop`, and sorting preserve list/array kind. `range` excludes its end.
-  `append` and list helpers expect proper lists, including `append`'s final input.
+  `append` and list helpers expect proper lists, including `append`'s final input;
+  use `concat` to join arrays. `map`, `filter` and `for-each` don't walk
+  tables or strings: use `for`, or `keys` and `values`, which return arrays.
 - Use `match` to unpack structured data: names bind, `_` ignores, and quoted
   symbols match literally. For example,
-  `(match event ({:kind :move :x x} x) (_ nil))`.
+  `(match event ({:kind :move :x x} x) (_ nil))`. List patterns are written
+  `(list a b & rest)`; array patterns can only ignore the rest, with `& _`.
+  A guard follows the pattern: `(n :when (odd? n) ...)`. With no matching
+  clause, `match` raises an error.
+- `(str x ...)` joins the display forms of any values. `string-append` takes only
+  strings, and `string-join` takes the separator first:
+  `(string-join ", " ["a" "b"])`. Strings are immutable; build long ones with
+  `buffer`, `buffer-push!` and `buffer->string`.
 - `/` keeps exact integer results but returns floats for fractional results:
   `(/ 6 3)` is `2`, `(/ 3 2)` is `1.5`. Do not assume Scheme rational division.
-  Integers are bounded, `[-2^62, 2^62-1]`; there are no bignums.
+  Integers are bounded, `[-2^62, 2^62-1]`; there are no bignums, and `+`, `-`
+  and `*` silently wrap past the bounds.
+
+## Records and classes
+
+- Use a table for loose data, a record for a fixed set of fields, and a class
+  when behavior depends on the kind of value or the slots may change in a
+  running program. Misspelled fields and slots are errors. Read them with
+  `(point :x)` and assign with `(set! (point :x) 3)`.
+- `(defrecord LayoutStyle (width height))` defines
+  `(make-layout-style :width 1 :height 2)`, `layout-style?`,
+  `layout-style-width` and `set-layout-style-width!`. `:immutable #t` and
+  `:prefix name` are options. A record's fields cannot change on reload.
+- `(defclass Room name (visited :init #f))` declares slots; `(make Room :name
+  "Hall")` constructs one. Slots without `:init` are required. Existing
+  instances pick up a redefined class's slots.
+- Classes cannot extend classes, only a `defabstract` type, with `:is`; slots
+  are not inherited. Dispatch with `(defgeneric (area shape))` and
+  `(defmethod (area (shape Circle)) ...)`. See [classes](docs/guide/classes.md).
 
 ## Namespaces and live code
 
@@ -75,6 +107,10 @@ Prefer expressing features in Otium over adding runtime escape hatches.
 - `:refer (name ...)` imports selected names; aliases keep dependencies explicit.
   Grouped requires and `(ns app.worker (:require (app.tools :as tools)))` also work.
   Use `def-` for private namespace helpers.
+- Load paths come from `-L`, `OTIUM_PATH`, and the nearest `project.ot` in the
+  current directory or above it, as in `(paths "src")`.
+- `otium.core` is locked: its names cannot be redefined or `set!`. Defining a
+  core name in your own namespace hides it there, and lint warns.
 - Namespace references are live: existing callers see a redefined function.
   Use `defonce` for state that should survive reloading, and ordinary `def` for
   code that should be replaced.
@@ -84,6 +120,9 @@ Prefer expressing features in Otium over adding runtime escape hatches.
   `defonce` state, leaves deleted definitions behind, and is not atomic: forms
   before an error have already taken effect. Macro changes require reexpanding
   callers, usually by reloading their definitions.
+- To change a program that is already running with `--dev` or under
+  `./otium serve FILE`, use `tools/otium-dev` (`load`, `eval`, `events`,
+  `capture`) instead of restarting it.
 
 ## Macros, recovery, and host boundaries
 
@@ -96,22 +135,42 @@ Prefer expressing features in Otium over adding runtime escape hatches.
   there is an error. Quoted symbols stay bare; write `,'name` to refer to
   the caller's `name` on purpose. Plain backquote is for data.
 - Catch errors with `(try expression (catch (error? problem) ...))`.
-  Conditions are tables; use `condition-message` to inspect the message.
+  Conditions are normally tables; use `condition-message` and `condition-type`
+  to inspect them. Raise your own with `(error {:type 'config-error :message
+  "..."})` and catch that type with `((type-pred 'config-error) problem)`. Any
+  value can be raised; `(catch problem ...)` catches everything.
   `handler-bind` and `restart-case` support recovery at the signaling site.
   `(defer expression cleanup ...)` runs cleanup on return or unwinding.
+  `(with ((port (open-input-file path))) ...)` closes what it binds.
 - Use `(defparam setting initial)` and `(with-params ((setting value)) ...)`
   for dynamically scoped settings; `(setting)` reads the current value.
 - Load optional helpers explicitly: `(require otium.extra :as extra)` provides
-  `extra/->`, `extra/->>`, `extra/partial`, `extra/comp`, and `extra/group-by`.
-- Run a file with `./otium path/to/program.ot`; add `-L directory`
-  for module paths. Check `(describe 'name)`, the [shared prelude](lib/otium/core.ot),
+  `extra/->`, `extra/->>`, `extra/partial`, `extra/comp`, `extra/group-by`, and
+  `extra/frequencies`. Others include `otium.json`, `otium.http`,
+  `otium.process`, `otium.sqlite`, and `otium.ffi`.
+- `otium.thread` provides threads that take turns on one native thread:
+  `spawn`, `join`, `sleep`, `with-lock`, and `group`. Actors are in the same
+  namespace (there is no `otium.actor`): `send`, `receive`, `call`, and
+  `monitor`. Waiting parks one thread; a blocking foreign call stops them all.
+- Run a file with `./otium path/to/program.ot`; arguments for the program go
+  after `--`. Check `(describe 'name)`, the [shared prelude](lib/otium/core.ot),
   and the [language guide](docs/index.md) before assuming a familiar Scheme
   or Clojure API exists or has the same contract.
 
+## Tests
+
+- `just build` builds the runtime; `just test` builds and runs the tests, and
+  `just test NAME` runs those whose names start with `NAME`.
+- Write checks with `(require otium.test :refer (check fails? report))`:
+  `(check "label" expected actual)`, then `(report "name")` at the end. A failed
+  check exits with status 1.
+
 ## Diagnostics and lint
 
-- Run `just lint` to check `lib`, `examples`, and `benchmarks`, or
-  `./otium lint path/to/file.ot` for selected files.
+- Run `just fmt` and `just lint` to format and check all the Otium source, or
+  `./otium fmt path/to/file.ot` and `./otium lint path/to/file.ot` for selected
+  files. The commit hook rejects unformatted files and lint warnings in `lib`,
+  `examples`, and `benchmarks`.
 - `./otium explain E0201` explains an error code; `./otium explain L0201`
   explains a lint rule. `./otium lint --rules` lists the rules and defaults.
 - Deny-level findings fail the command. Add `--deny-warnings` to fail on

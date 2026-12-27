@@ -11,6 +11,8 @@ Never edit README.md or AGENTS.md.
 
 Read AGENT-LANG.md before writing Otium code.
 
+Author prefers to work on main and not in worktrees/branches except when explicitly specified.
+
 # Guide
 
 - Live reloading is important
@@ -38,4 +40,3 @@ not part of the default build or test targets. The runner is
 supplied.
 
 Avoid running GC tests unless directly working on the C garbage collector!
-

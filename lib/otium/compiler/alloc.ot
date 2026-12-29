@@ -60,11 +60,11 @@
 (def (set-union! dst src)
   (let ((changed #f))
     (dotimes (i (length dst))
-      (let ((old (get dst i))
-            (new (bitwise-ior (get dst i) (get src i))))
-        (unless (= old new)
-          (put! dst i new)
-          (set! changed #t))))
+      (let ((old (get dst i)))
+        (let ((new (bitwise-ior old (get src i))))
+          (unless (= old new)
+            (put! dst i new)
+            (set! changed #t)))))
     changed))
 
 ;; An array of n copies of x, for maps keyed by register or label number.
@@ -175,11 +175,14 @@
 ;; --- Liveness -------------------------------------------------------------------
 
 ;; What's live after ins, in place: live is what's live before the next
-;; instruction, and at-label what's live at each label, nil where it isn't
-;; known yet.
+;; instruction, and at-label what's live at each label. One the scan hasn't
+;; reached is nil, or :awaited once a jump to it has been seen.
 (def (live-after! live ins at-label)
   (def (jumps-to! label)
-    (let ((s (get at-label label))) (when s (set-union! live s))))
+    (let ((s (get at-label label)))
+      (if (array? s)
+          (set-union! live s)
+          (put! at-label label :awaited))))
   (case (get ins 0)
     ((:cmpj :fcmpj) (jumps-to! (get ins 4)))
     ((:jcond) (jumps-to! (get ins 2)))
@@ -194,12 +197,13 @@
     ((:ccall) (when (get noreturn-helpers (get ins 1)) (set-clear! live)) (for-each jumps-to! (get ins 4)))
     (else nil)))
 
-;; The registers live at each label. Scans the code backward until nothing
-;; changes: a jump back, as loops and slow paths make, reads a label the scan
-;; hasn't reached.
+;; The registers live at each label. Scans the code backward. A jump back, as
+;; loops and slow paths make, reads a label before the scan reaches it, so the
+;; code is scanned again until none of those labels changes.
 (def (live-at-labels code uses-of defs-of labels words)
   (let ((at-label (filled labels nil))
-        (live (set-new words)))
+        (live (set-new words))
+        (jumped-back-to (filled labels #f)))
     (let again ()
       (let ((changed #f))
         (set-clear! live)
@@ -211,12 +215,15 @@
             (for ((u :in (get uses-of i)))
               (set-add! live u))
             (when (eq? (get ins 0) :label)
-              (let ((s (get at-label (get ins 1))))
-                (if s
-                    (when (set-union! s live) (set! changed #t))
-                    (begin
-                      (put! at-label (get ins 1) (copy live))
-                      (set! changed #t)))))))
+              (let ((label (get ins 1)))
+                (let ((s (get at-label label)))
+                  (if (array? s)
+                      (when (and (set-union! s live) (get jumped-back-to label)) (set! changed #t))
+                      (begin
+                        (put! at-label label (copy live))
+                        (when s
+                          (put! jumped-back-to label #t)
+                          (set! changed #t)))))))))
         (when changed (again))))
     at-label))
 
@@ -311,13 +318,25 @@
     ((and (> (get ends (car holders)) start) (overlap? rs (get ranges (car holders)))) #f)
     (else (fits? rs start (cdr holders) ranges ends))))
 
+;; The registers that are ever live, in order of where they start.
+(def (by-start ranges end)
+  (let ((starting (filled end '()))
+        (order []))
+    (for ((v :range (- (length ranges) 1) -1 -1))
+      (let ((rs (get ranges v)))
+        (when rs (let ((start (get (car rs) 0))) (put! starting start (cons v (get starting start)))))))
+    (for ((vs :in starting))
+      (for ((v :in vs))
+        (push! order v)))
+    order))
+
 ;; Give each register, in order of where it starts, the first pool register
 ;; or spill slot none of whose live holders it overlaps. A later register can
 ;; still fit into a gap between a holder's ranges, so a holder stays until
 ;; its last range ends. Cold code is at the end of the function, so a value
 ;; live into a slow path stays a holder until then.
 (def (assign fc ranges)
-  (let ((order (sort-by (fn (v) (get (car (get ranges v)) 0)) (filter (fn (v) (get ranges v)) (range (length ranges)))))
+  (let ((order (by-start ranges (length (fc-code fc))))
         (location (filled (length ranges) nil))
         (holders (filled (length pool) '()))
         (ends (map (fn (rs) (and rs (get (last rs) 1))) ranges))

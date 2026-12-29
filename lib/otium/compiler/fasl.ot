@@ -38,8 +38,7 @@
 
 (def (bytes! w bv)
   (count! w (bytevector-length bv))
-  (dotimes (i (bytevector-length bv))
-    (u8! w (bytevector-u8-ref bv i))))
+  (emit/bytes! (fasl-writer-buf w) bv))
 
 (def (text! w s)
   (bytes! w (string->utf8 s)))

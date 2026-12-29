@@ -531,8 +531,26 @@ uint32_t oti_constant(ot_state* rt, ot_value value) {
   if (!text || found != UINT32_MAX)
     for (size_t i = 0; i < rt->constant_count; i++)
       if (rt->constant_state[i] && rt->constants[i] == value) return (uint32_t)i;
+  uint32_t index = oti_new_constant(rt, value);
+  if (index != UINT32_MAX && text && !text_index(rt, index)) return UINT32_MAX;
+  return index;
+}
+
+uint32_t oti_literal_constant(ot_state* rt, ot_value value) {
+  bool text = oti_kind(value, K_SYMBOL) || oti_kind(value, K_KEYWORD);
+  return text ? oti_constant(rt, value) : oti_new_constant(rt, value);
+}
+
+uint32_t oti_new_constant(ot_state* rt, ot_value value) {
   size_t index = rt->constant_free;
   while (index < rt->constant_count && rt->constant_state[index]) index++;
+#ifdef OTIUM_NATIVE
+  /* The reservation can't grow. */
+  if (index >= OTI_CONSTANT_RESERVE) {
+    oti_error(rt, "too many constants");
+    return UINT32_MAX;
+  }
+#endif
   if (index >= UINT32_MAX ||
       !oti_grow(rt, (void**)&rt->constants, &rt->constant_capacity, index + 1, sizeof(ot_value)))
     return UINT32_MAX;
@@ -544,7 +562,6 @@ uint32_t oti_constant(ot_state* rt, ot_value value) {
   rt->constants[index] = value;
   rt->constant_free = index + 1;
   rt->constant_roots.count = rt->constant_count;
-  if (text && !text_index(rt, (uint32_t)index)) return UINT32_MAX;
   return (uint32_t)index;
 }
 

@@ -133,6 +133,18 @@
     (bytevector-u8-set! bytes n b)
     (set-byte-buffer-n! buf (+ n 1))))
 
+;; Write all of a bytevector.
+(def (bytes! buf from)
+  (let ((n (byte-buffer-n buf)))
+    (let ((end (+ n (bytevector-length from)))
+          (bytes (byte-buffer-bytes buf)))
+      (when (> end (bytevector-length bytes))
+        (let ((bigger (make-bytevector (* 2 end) 0)))
+          (bytevector-copy! bigger 0 bytes 0 n)
+          (set-byte-buffer-bytes! buf bigger)))
+      (bytevector-copy! (byte-buffer-bytes buf) n from)
+      (set-byte-buffer-n! buf end))))
+
 (def (unsigned! buf n)
   (if (< n 128)
       (byte! buf n)
@@ -200,11 +212,12 @@
 (def (simple-entry? info)
   (and (<= (length (cv/fn-params info)) 5) (= 0 (length (cv/fn-optionals info))) (nil? (cv/fn-rest info))))
 
+;; The pool skips the scratch register.
 (def (save-slot fc r)
-  (let find-it ((i 0))
-    (if (= (get pool i) r)
-        (+ (fc-save-base fc) i)
-        (find-it (+ i 1)))))
+  (+ (fc-save-base fc)
+     (if (< r scratch)
+         r
+         (- r 1))))
 
 (def (location fc v)
   (or (get (fc-location fc) v)

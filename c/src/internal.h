@@ -866,7 +866,13 @@ uint32_t oti_import_global(ot_state* rt, const char* name, size_t length);
 uint32_t oti_alias_namespace(ot_state* rt, const char* name, size_t length);
 /* The alias owner gave namespace target, or NULL. */
 const char* oti_namespace_alias(ot_state* rt, uint32_t owner, uint32_t target);
+/* The slot holding value, which is added when it has none. */
 uint32_t oti_constant(ot_state* rt, ot_value value);
+/* A slot nothing else shares. */
+uint32_t oti_new_constant(ot_state* rt, ot_value value);
+/* A slot for a unit's literal. Units share symbols and keywords, which are
+ * indexed. Finding any other value would mean searching every slot. */
+uint32_t oti_literal_constant(ot_state* rt, ot_value value);
 /* A string, symbol, keyword or bytevector with room for length bytes, all
  * zero. Text gets a NUL after them, and a symbol its gensym serial. */
 ot_value oti_bytes_alloc(ot_state* rt, uint32_t kind, size_t length);

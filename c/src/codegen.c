@@ -418,7 +418,7 @@ ot_value oti_bytecode_install(ot_state* rt, size_t slot) {
           m.cells[i] < rt->global_count) ||
          bytecode_malformed(rt);
   for (size_t i = 0; ok && i < m.constant_count; i++)
-    ok = (m.constants[i] = oti_constant(rt, bytecode_item(UNIT_PART(1), i))) != UINT32_MAX;
+    ok = (m.constants[i] = oti_literal_constant(rt, bytecode_item(UNIT_PART(1), i))) != UINT32_MAX;
   for (size_t i = 0; ok && i < builtin_count; i++) {
     ot_value pair = bytecode_item(UNIT_PART(3), i), builtin;
     uint32_t literal;

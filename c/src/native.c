@@ -935,23 +935,6 @@ static bool translate(oti_bridge* b) {
 
 /* --- Function records -------------------------------------------------- */
 
-/* A constant slot nothing else shares, for a unit's static closures. */
-static uint32_t fresh_constant(ot_state* rt, ot_value value) {
-  size_t index = rt->constant_free;
-  while (index < rt->constant_count && rt->constant_state[index]) index++;
-  if (index >= OTI_CONSTANT_RESERVE ||
-      !oti_grow(rt, (void**)&rt->constant_state, &rt->constant_state_capacity, index + 1, 1)) {
-    oti_error(rt, "too many constants");
-    return UINT32_MAX;
-  }
-  if (index == rt->constant_count) rt->constant_count++;
-  rt->constant_state[index] = 1;
-  rt->constants[index] = value;
-  rt->constant_free = index + 1;
-  rt->constant_roots.count = rt->constant_count;
-  return (uint32_t)index;
-}
-
 oti_function* oti_closure_fn(ot_state* rt, ot_value closure) {
   if (!rt->native_mode) return rt->functions[oti_closure_function(closure)];
   uintptr_t entry = oti_as_closure(closure)->code;
@@ -1046,7 +1029,7 @@ ot_value oti_native_install(ot_state* rt, size_t slot) {
       uint32_t literal;
       if (n == 2 && unit_int(entry[1], &literal) && literal == i) fixed = true;
     }
-    constants[i] = fixed ? fresh_constant(rt, OT_NIL) : oti_constant(rt, literals[i]);
+    constants[i] = fixed ? oti_new_constant(rt, OT_NIL) : oti_literal_constant(rt, literals[i]);
     ok = constants[i] != UINT32_MAX;
   }
   for (size_t i = 0; ok && i < cell_count; i++) {

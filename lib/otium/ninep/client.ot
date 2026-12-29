@@ -1,0 +1,267 @@
+;; ninep/client.ot -- use files served over 9P2000.
+;;
+;; Threads can share a client. Each request has a tag, and one thread reads the
+;; replies and hands them out by it. A caller that stops waiting, killed or out
+;; of time, has its request flushed. The tag can't be used before the server
+;; answers that, and it answers in its own time, so nobody waits for it.
+
+(ns otium.ninep.client)
+"Use files that another program serves over 9P2000.
+
+  (with ((c (client/connect \"unix:/tmp/app.sock\")))
+    (client/read-file c \"/count\"))
+
+Any number of threads can use a client at once, and thread/with-timeout limits
+how long they wait. What the server refuses is a ninep-error with its message."
+
+(require otium.ninep.connection :as connection)
+(require otium.ninep.message :as message)
+(require otium.process :as process)
+(require otium.socket :as socket)
+(require otium.thread :as thread)
+
+;; The fid of the server's root directory.
+(def- ROOT 0)
+
+(defclass Client
+  connection
+  ;; What waits for a reply, by tag.
+  (waiting :init {})
+  (next-tag :init 0)
+  (next-fid :init (+ ROOT 1))
+  (over? :init #f)
+  (lock :init (thread/mutex)))
+
+;; A request. One that nobody waits for has a function to call with the reply.
+;; One that was given up keeps its tag until its flush is answered.
+(defclass Pending
+  (reply :init nil)
+  (arrived :init (thread/condvar))
+  (then :init nil)
+  (given-up? :init #f))
+
+(def- (fail-over)
+  (message/fail "the connection is closed"))
+
+;; --- Requests ---------------------------------------------------------------
+
+;; Tags go around, so that one is used again as late as possible.
+(def- (free-tag c)
+  (when (>= (length (c :waiting)) message/NOTAG) (message/fail "too many requests at once"))
+  (let loop ()
+    (let ((tag (c :next-tag)))
+      (set! (c :next-tag) (remainder (+ tag 1) message/NOTAG))
+      (if (get (c :waiting) tag)
+          (loop)
+          tag))))
+
+;; Send a request and return its tag. Call it with the lock.
+(def- (send-request! c pending fields)
+  (when (c :over?) (fail-over))
+  (let ((tag (if (eq? (fields :type) :Tversion)
+                 message/NOTAG
+                 (free-tag c))))
+    (connection/send! (c :connection) (put! fields :tag tag))
+    (put! (c :waiting) tag pending)
+    tag))
+
+(def- (send-unwatched! c fields then)
+  "Send a request that nobody waits for. then is called with the reply, holding the lock."
+  (send-request! c (make Pending :then then) fields))
+
+;; Let go of a fid that may not exist, without waiting.
+(def- (drop-fid! c number)
+  (thread/with-lock (c :lock) (unless (c :over?) (send-unwatched! c {:type :Tclunk :fid number} (fn (_) nil)))))
+
+(def- (request c fields)
+  "Send a request and wait for its reply."
+  (thread/with-lock (c :lock)
+                    (let ((pending (make Pending))
+                          (tag (send-request! c pending fields)))
+                      (defer
+                        (while (not (or (pending :reply) (c :over?)))
+                          (thread/condvar-wait (pending :arrived) (c :lock)))
+                        ;; The tag stays taken until the flush is answered.
+                        (unless (or (pending :reply) (c :over?))
+                          (set! (pending :given-up?) #t)
+                          (send-unwatched! c {:type :Tflush :oldtag tag} (fn (_) (put! (c :waiting) tag nil)))))
+                      (let ((reply (or (pending :reply) (fail-over))))
+                        (when (eq? (reply :type) :Rerror) (message/fail (reply :ename)))
+                        (unless (eq? (reply :type) (REPLIES (fields :type)))
+                          (message/fail "the server sent the wrong reply"))
+                        reply))))
+
+(def- REPLIES
+  {:Tversion :Rversion :Tattach :Rattach :Twalk :Rwalk :Topen :Ropen :Tread :Rread :Tstat :Rstat :Tclunk :Rclunk})
+
+(def- (deliver! c message)
+  (thread/with-lock (c :lock)
+                    (let ((tag (message :tag))
+                          (pending (get (c :waiting) tag)))
+                      (when pending
+                        (cond
+                          ((pending :given-up?) nil)
+                          ((pending :then) (put! (c :waiting) tag nil) ((pending :then) message))
+                          (else (put! (c :waiting) tag nil)
+                                (set! (pending :reply) message)
+                                (thread/condvar-signal! (pending :arrived))))))))
+
+(def- (read-replies c)
+  (defer
+    (let loop ()
+      (let ((message (try
+                       (connection/receive! (c :connection))
+                       (catch (message/failure? _) nil))))
+        (when message
+          (deliver! c message)
+          (loop))))
+    (connection/close! (c :connection))
+    (thread/with-lock (c :lock)
+                      (set! (c :over?) #t)
+                      (for ((pending :in (values (c :waiting))))
+                        (thread/condvar-signal! (pending :arrived))))))
+
+;; --- Connecting -------------------------------------------------------------
+
+(def (connect address &optional (options {}))
+  "(client/connect address [options])\nConnect to a 9P server on an address as otium.socket has them. options has:\n  :user  who to say you are; the USER environment variable\n  :tree  which of the server's trees to use, if it has several; \"\""
+  (let ((c (make Client :connection (connection/connection (socket/connect address))))
+        (done? #f))
+    (thread/daemon! (thread/spawn-named 'ninep-client read-replies c))
+    (defer
+      (let ((reply (request c {:type :Tversion :msize connection/MESSAGE-SIZE :version message/VERSION}))
+            (size (reply :msize)))
+        (unless (equal? (reply :version) message/VERSION)
+          (message/fail (str "the server speaks another version: " (reply :version))))
+        (unless (<= connection/SMALLEST size connection/MESSAGE-SIZE)
+          (message/fail "the server wants a bad message size"))
+        (set! ((c :connection) :limit) size)
+        (request c
+                 {:type :Tattach
+                  :fid ROOT
+                  :afid message/NOFID
+                  :uname (get options :user (or (process/getenv "USER") "none"))
+                  :aname (get options :tree "")})
+        (set! done? #t)
+        c)
+      (unless done? (disconnect! c)))))
+
+(def (disconnect! c)
+  "Close the connection. Threads that wait for a reply get an error."
+  (connection/close! (c :connection)))
+
+(defmethod (close (c Client) outcome)
+  (disconnect! c))
+
+;; --- Files ------------------------------------------------------------------
+
+;; Names or a path, as an array of names.
+(def- (names-of path)
+  (if (string? path)
+      (filter (fn (name) (not (equal? name ""))) (string-split path "/"))
+      path))
+
+(def- (new-fid c)
+  (thread/atomically (let ((number (c :next-fid)))
+                       (set! (c :next-fid) (+ number 1))
+                       number)))
+
+;; Call (f fid) with a fid for the file at path. f closes it if it returns, and
+;; otherwise it is let go of here.
+(def- (with-fid c path f)
+  (let ((fid (new-fid c))
+        (done? #f))
+    (defer
+      (begin
+        ;; At most so many names go in one message. The first walk makes the
+        ;; fid and the others move it.
+        (let loop ((from ROOT)
+                   (left (names-of path)))
+          (let ((names (take (min message/MAX-NAMES (length left)) left))
+                (reply (request c {:type :Twalk :fid from :newfid fid :names names})))
+            (when (< (length (reply :qids)) (length names)) (message/fail "file not found"))
+            (when (> (length left) (length names)) (loop fid (drop (length names) left)))))
+        (let ((value (f fid)))
+          (set! done? #t)
+          value))
+      (unless done? (drop-fid! c fid)))))
+
+(def- (clunk c fid)
+  (request c {:type :Tclunk :fid fid}))
+
+(defclass File
+  client
+  fid
+  ;; The most bytes one request reads.
+  most
+  (closed? :init #f))
+
+(def (open c path)
+  "(client/open c path)\nOpen a file for reading at any offset. Close it with close!, or use it in with."
+  (with-fid c
+            path
+            (fn (fid)
+              (let ((iounit ((request c {:type :Topen :fid fid :mode 0}) :iounit))
+                    (room (- ((c :connection) :limit) message/OVERHEAD)))
+                (make File
+                      :client c
+                      :fid fid
+                      :most (if (= iounit 0)
+                                room
+                                (min iounit room)))))))
+
+(def (read-at file offset count)
+  "(client/read-at file offset count)\nAt most count bytes from offset on. There can be fewer, and none at the end. This waits if the server does. When a read that waits is given up, by a timeout for one, what arrives before the server hears of it is lost."
+  (when (file :closed?) (message/fail "the file is closed"))
+  (let ((count (min count (file :most)))
+        (data ((request (file :client) {:type :Tread :fid (file :fid) :offset offset :count count}) :data)))
+    (when (> (bytevector-length data) count) (message/fail "the server sent more than was asked for"))
+    data))
+
+(def (close! file)
+  "Close a file. Closing it again does nothing."
+  (unless (file :closed?)
+    (set! (file :closed?) #t)
+    (clunk (file :client) (file :fid)))
+  nil)
+
+(defmethod (close (file File) outcome)
+  ;; After an error, such as a timeout, the server may not answer either.
+  (if (nil? outcome)
+      (close! file)
+      (unless (file :closed?)
+        (set! (file :closed?) #t)
+        (drop-fid! (file :client) (file :fid)))))
+
+(def (read-bytes c path)
+  "(client/read-bytes c path)\nEverything in a file, as a bytevector."
+  (with ((file (open c path)))
+        (let loop ((offset 0)
+                   (parts '()))
+          (let ((data (read-at file offset (file :most))))
+            (if (= (bytevector-length data) 0)
+                (apply bytevector-append (reverse parts))
+                (loop (+ offset (bytevector-length data)) (cons data parts)))))))
+
+;; lint: allow(shadowed-core-name) called as client/read-file
+(def (read-file c path)
+  "(client/read-file c path)\nEverything in a file, as a string."
+  (utf8->string (read-bytes c path)))
+
+(def (stats c path)
+  "(client/stats c path)\nWhat the server says of each file in a directory, as an array of stats: see stat."
+  (message/decode-stats (read-bytes c path)))
+
+;; lint: allow(shadowed-core-name) called as client/list-directory
+(def (list-directory c path)
+  "(client/list-directory c path)\nThe names of the files in a directory, in the server's order."
+  (map (fn (stat) (stat :name)) (stats c path)))
+
+(def (stat c path)
+  "(client/stat c path)\nWhat the server says of a file: a record with :name, :length in bytes, which servers often give as 0 for files they make up, :mtime and :atime in Unix seconds, :mode, :uid, :gid, :muid and :qid."
+  (with-fid c
+            path
+            (fn (fid)
+              (let ((reply (request c {:type :Tstat :fid fid})))
+                (clunk c fid)
+                (reply :stat)))))

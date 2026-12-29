@@ -23,6 +23,8 @@
    {:name 'otium.file :file "lib/otium/file.ot"}
    {:name 'otium.format :file "lib/otium/format.ot"}
    {:name 'otium.json :file "lib/otium/json.ot"}
+   {:name 'otium.ninep.client :file "lib/otium/ninep/client.ot"}
+   {:name 'otium.ninep.server :file "lib/otium/ninep/server.ot"}
    {:name 'otium.path :file "lib/otium/path.ot"}
    {:name 'otium.random :file "lib/otium/random.ot"}
    {:name 'otium.resource :file "lib/otium/resource.ot"}

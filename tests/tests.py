@@ -22,6 +22,7 @@ case('command', 'tests/command/checks.ot')
 case('socket', 'tests/socket/checks.ot')
 case('bytes', 'tests/bytes/checks.ot')
 case('9p messages', 'tests/ninep/message.ot')
+case('9p', 'tests/ninep/checks.ot')
 
 
 @test('path')

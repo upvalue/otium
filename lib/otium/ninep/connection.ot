@@ -1,0 +1,91 @@
+;; ninep/connection.ot -- whole messages over a socket, for both ends.
+;;
+;; One thread sends for everyone, so a thread that is killed or times out can't
+;; leave half a message behind.
+
+(ns otium.ninep.connection)
+
+(require otium.bytes :as bytes)
+(require otium.ninep.message :as message)
+(require otium.socket :as socket)
+(require otium.thread :as thread)
+
+(def MESSAGE-SIZE
+  "The largest message to use unless told otherwise."
+  65560)
+
+;; Below this there is hardly room for a stat.
+(def SMALLEST 512)
+
+;; How many messages can wait to be sent before wait-for-room waits.
+(def- QUEUE-LIMIT 64)
+
+(defclass Connection
+  socket
+  ;; The largest message, which both ends agree on with a version message.
+  (limit :init MESSAGE-SIZE)
+  (writer :init nil)
+  (queued :init 0)
+  (lock :init (thread/mutex))
+  (sent :init (thread/condvar)))
+
+(def- (write-messages c)
+  (defer
+    (let loop ()
+      (thread/receive ({:bytes b} (socket/send! (c :socket) b)))
+      (thread/with-lock (c :lock) (set! (c :queued) (- (c :queued) 1)))
+      (thread/condvar-broadcast! (c :sent))
+      (loop))
+    ;; Whoever reads from the connection finds out that it is over.
+    (socket/close! (c :socket))
+    (thread/condvar-broadcast! (c :sent))))
+
+(def (connection s)
+  "Send and receive messages over a socket."
+  (let ((c (make Connection :socket s)))
+    (set! (c :writer)
+          (thread/daemon! (thread/spawn-named 'ninep-writer
+                                              (fn ()
+                                                (try
+                                                  (write-messages c)
+                                                  (catch ((type-pred 'socket-error) _) nil))))))
+    c))
+
+(def (close! c)
+  "Close the connection, with what is still to be sent."
+  (socket/close! (c :socket))
+  (thread/kill! (c :writer))
+  nil)
+
+(def (send! c message)
+  "Send a message, without waiting for it to go. Nothing happens once the connection is over."
+  (let ((encoded (message/encode message)))
+    (when (> (bytevector-length encoded) (c :limit)) (message/fail "message too large"))
+    (thread/atomically (set! (c :queued) (+ (c :queued) 1)) (thread/send (c :writer) {:bytes encoded}))
+    nil))
+
+(def (wait-for-room c)
+  "Wait while the other end is too far behind with reading."
+  (thread/with-lock (c :lock)
+                    (while (and (> (c :queued) QUEUE-LIMIT)
+                                (not (memq (thread/status (c :writer)) '(:done :failed :killed))))
+                      ;; The writer may end between the test and the wait.
+                      (thread/condvar-wait (c :sent) (c :lock) 1))))
+
+;; Fill bytes from at on. #f if the connection ends first.
+(def- (fill! c bytes at)
+  (let loop ((at at))
+    (or (= at (bytevector-length bytes))
+        (let ((n (socket/receive! (c :socket) bytes at))) (and (> n 0) (loop (+ at n)))))))
+
+(def (receive! c)
+  "Wait for the next message. nil when the connection is over, and a ninep-error when what came isn't a message."
+  (try
+    (let ((start (make-bytevector 4)))
+      (when (fill! c start 0)
+        (let ((size (bytes/uint-ref start 0 4)))
+          (unless (<= 7 size (c :limit)) (message/fail "message has a bad size"))
+          (let ((whole (make-bytevector size)))
+            (bytevector-copy! whole 0 start)
+            (when (fill! c whole 4) (message/decode whole))))))
+    (catch ((type-pred 'socket-error) _) nil)))

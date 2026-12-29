@@ -1,0 +1,306 @@
+;; otium.ninep.server and otium.ninep.client, with each other.
+(require otium.ninep.client :as client)
+(require otium.ninep.connection :as connection)
+(require otium.ninep.message :as message)
+(require otium.ninep.server :as ninep)
+(require otium.process :as process)
+(require otium.socket :as socket)
+(require otium.test :refer (check report))
+(require otium.thread :as thread :refer (spawn sleep))
+
+(def (problem thunk)
+  (try
+    (thunk)
+    :nothing (catch (error? c) (condition-message c))))
+
+(def (wait-until name test)
+  (let loop ((left 400))
+    (cond
+      ((test) nil)
+      ((= left 0) (check name :happened :did-not))
+      (else (sleep 0.01) (loop (- left 1))))))
+
+(def address (str "unix:/tmp/otium-ninep-" (process/id)))
+
+;; --- A tree -----------------------------------------------------------------
+
+(def count 0)
+
+(def big (make-bytevector 200000))
+
+(dotimes (i 200000)
+  (bytevector-u8-set! big i (modulo i 251)))
+
+;; Lines that are read as they are logged. closed counts the handles closed.
+(defclass Journal
+  :is ninep/File
+  (lines :init [])
+  (lock :init (thread/mutex))
+  (changed :init (thread/condvar))
+  (closed :init 0))
+
+(defclass Tail
+  journal
+  (next :init 0))
+
+(defmethod (ninep/open (j Journal) access)
+  (make Tail :journal j))
+
+(defmethod (ninep/read-at (tail Tail) offset count)
+  (let ((j (tail :journal)))
+    (thread/with-lock (j :lock)
+                      (while (= (tail :next) (length (j :lines))) (thread/condvar-wait (j :changed) (j :lock)))
+                      (let ((line ((j :lines) (tail :next))))
+                        (set! (tail :next) (+ (tail :next) 1))
+                        (string->utf8 line)))))
+
+(defmethod (close (tail Tail) outcome)
+  (let ((j (tail :journal))) (set! (j :closed) (+ (j :closed) 1))))
+
+(def (log! j line)
+  (thread/with-lock (j :lock) (push! (j :lines) line))
+  (thread/condvar-broadcast! (j :changed)))
+
+(def journal (make Journal))
+
+;; A directory without an end: every name is there.
+(defclass Echo
+  :is ninep/Dir)
+
+(defmethod (ninep/entries (_ Echo))
+  {})
+
+(defmethod (ninep/lookup (_ Echo) name)
+  (ninep/file {:read (fn () name)}))
+
+(defclass Described
+  :is ninep/File)
+
+(defmethod (ninep/info (_ Described))
+  {:size 5 :modified 1000.5 :mode 0x100 :owner "ann" :group "staff" :version 3 :id 77})
+
+(def (nested depth)
+  (if (= depth 0)
+      (ninep/dir {"end" (ninep/file {:read (fn () "deep")})})
+      (ninep/dir {"d" (nested (- depth 1))})))
+
+(def (root user)
+  (ninep/dir {"count" (ninep/file {:read (fn ()
+                                           (set! count (+ count 1))
+                                           (str count "\n"))})
+              "user" (ninep/file {:read (fn () user)})
+              "big" (ninep/file {:read (fn () big)})
+              "empty" (ninep/file {:read (fn () "")})
+              "broken" (ninep/file {:read (fn () (error "it broke"))})
+              "raises" (ninep/file {:read (fn () (error 42))})
+              "log" journal
+              "echo" (make Echo)
+              "described" (make Described)
+              "nested" (nested 40)
+              "many" (ninep/dir (fn ()
+                                  (for ((i :range 3000) (out := {} (put! out (str "file" i) (ninep/file {})))) => out)))
+              "é" (ninep/file {:read (fn () "accent")})}))
+
+(def server (ninep/serve address root))
+
+(def c (client/connect address {:user "phil"}))
+
+;; --- Reading ----------------------------------------------------------------
+
+(check "1\n" (client/read-file c "/count"))
+(check "read again" "2\n" (client/read-file c "count"))
+(check "phil" (client/read-file c "/user"))
+(check "" (client/read-file c "/empty"))
+(check "accent" (client/read-file c "/é"))
+(check "several messages" #t (equal? big (client/read-bytes c "/big")))
+(check "looked up" "anything" (client/read-file c "/echo/anything"))
+(check "more names than one walk has" "deep" (client/read-file c (str "/nested" (string-repeat "/d" 40) "/end")))
+(check "above" "phil" (client/read-file c "/nested/d/../../user"))
+(check "above the root" "phil" (client/read-file c "/../../user"))
+(check "one open sees one version"
+       ["3\n" "\n" ""]
+       (with ((f (client/open c "/count")))
+             (map utf8->string [(client/read-at f 0 10) (client/read-at f 1 10) (client/read-at f 2 10)])))
+(check ["count" "user" "big" "empty" "broken" "raises" "log" "echo" "described" "nested" "many" "é"]
+       (client/list-directory c "/"))
+(check "a long listing" (map (fn (i) (str "file" i)) (range 0 3000)) (client/list-directory c "/many"))
+(check [] (client/list-directory c "/echo"))
+
+(let ((s (client/stat c "/described")))
+  (check ["described" 5 1000 0x100 "ann" "staff" 77 3 0]
+         [(s :name)
+          (s :length)
+          (s :mtime)
+          (s :mode)
+          (s :uid)
+          (s :gid)
+          ((s :qid) :path)
+          ((s :qid) :version)
+          ((s :qid) :type)]))
+(let ((s (client/stat c "/nested"))
+      (r (client/stat c "/")))
+  (check ["nested" (+ 0x80000000 0x16d) 128] [(s :name) (s :mode) ((s :qid) :type)])
+  (check "/" (r :name)))
+
+;; Files keep their numbers, and no two have the same.
+(let ((ids (map (fn (s) ((s :qid) :path)) (client/stats c "/many")))
+      (seen {}))
+  (for ((id :in ids))
+    (put! seen id #t))
+  (check 3000 (length seen))
+  (check (ids 7) (((client/stat c "/many/file7") :qid) :path)))
+
+;; --- Refusals ---------------------------------------------------------------
+
+(check "file not found" (problem (fn () (client/read-file c "/nothing"))))
+(check "file not found" (problem (fn () (client/read-file c "/nested/d/nothing"))))
+(check "file not found" (problem (fn () (client/read-file c "/count/below"))))
+(check "it broke" (problem (fn () (client/read-file c "/broken"))))
+(check "42" (problem (fn () (client/read-file c "/raises"))))
+(check "permission denied" (problem (fn () (client/read-file c "/described"))))
+(check "still works" "phil" (client/read-file c "/user"))
+
+;; --- Waiting and giving up --------------------------------------------------
+
+(def tail (client/open c "/log"))
+
+(def (next-line)
+  (utf8->string (client/read-at tail 0 100)))
+
+(let ((reader (spawn next-line)))
+  (sleep 0.02)
+  (check "others go on while one waits" "phil" (client/read-file c "/user"))
+  (log! journal "one\n")
+  (check "one\n" (thread/join reader 2)))
+(check 'timeout
+       (try
+         (thread/with-timeout 0.05 (next-line))
+         (catch c (c :type))))
+
+(let ((reader (spawn next-line)))
+  (sleep 0.02)
+  (thread/kill! reader)
+  (thread/join reader))
+
+;; Once the server knows, neither of them takes the line.
+(wait-until "the tags are free" (fn () (= (length (c :waiting)) 0)))
+(log! journal "two\n")
+(check "two\n" (thread/with-timeout 2 (next-line)))
+
+(client/close! tail)
+(client/close! tail)
+(check "closed once" 1 (journal :closed))
+(check "the file is closed" (problem (fn () (client/read-at tail 0 1))))
+
+;; Many at once, each with its own answer.
+(let ((readers (map (fn (i) (spawn (fn () (client/read-file c (str "/echo/name" i))))) (range 0 100))))
+  (for ((t :in readers) (i :range 0 100))
+    (check (str "name" i) (thread/join t 5))))
+
+;; --- Leaving ----------------------------------------------------------------
+
+;; The server lets go of all that a client had, even what it waits for.
+(let ((other (client/connect address)))
+  (def waiting (client/open other "/log"))
+  (client/read-at waiting 0 100)
+  (client/read-at waiting 0 100)
+  (let ((reader (spawn (fn () (problem (fn () (client/read-at waiting 0 100)))))))
+    (sleep 0.02)
+    (check 2 (length (server :sessions)))
+    (client/disconnect! other)
+    (check "the connection is closed" (thread/join reader 2))
+    (wait-until "the server closes its file" (fn () (= (journal :closed) 2)))
+    (wait-until "the server forgets it" (fn () (= (length (server :sessions)) 1)))
+    (check "the connection is closed" (problem (fn () (client/read-file other "/user"))))))
+
+(def session (((server :sessions) 0) 0))
+
+(check "no fids are left but the root" [0] (keys (session :fids)))
+(check "no requests are left" [0 0] [(length (session :requests)) (length (session :last))])
+
+;; --- Changing a running server ----------------------------------------------
+
+(def described (client/open c "/log"))
+
+(client/read-at described 0 100)
+
+(defmethod (ninep/read-at (tail Tail) offset count)
+  (string->utf8 "changed"))
+
+(check "an open file follows" "changed" (utf8->string (client/read-at described 0 100)))
+(client/close! described)
+
+;; --- Requests a good client doesn't make ------------------------------------
+
+(def raw (connection/connection (socket/connect address)))
+
+(def (ask fields)
+  (connection/send! raw fields)
+  (let ((reply (thread/with-timeout 2 (connection/receive! raw)))) (or (get reply :ename) (reply :type))))
+
+(def (version size text)
+  (connection/send! raw {:type :Tversion :tag message/NOTAG :msize size :version text})
+  (let ((reply (connection/receive! raw))) (or (get reply :ename) [(reply :msize) (reply :version)])))
+
+(check "expected a version first" (ask {:type :Tclunk :tag 1 :fid 0}))
+(check "message size is too small" (version 100 "9P2000"))
+(check [8192 "unknown"] (version 8192 "8P"))
+(check "expected a version first" (ask {:type :Tclunk :tag 1 :fid 0}))
+(check [8192 "9P2000"] (version 8192 "9P2000.L"))
+(check "no authentication here" (ask {:type :Tauth :tag 1 :afid 1 :uname "" :aname ""}))
+(check "no authentication here" (ask {:type :Tattach :tag 1 :fid 0 :afid 1 :uname "" :aname ""}))
+(check :Rattach (ask {:type :Tattach :tag 1 :fid 0 :afid message/NOFID :uname "" :aname ""}))
+(check "fid is in use" (ask {:type :Tattach :tag 1 :fid 0 :afid message/NOFID :uname "" :aname ""}))
+(check "unknown fid" (ask {:type :Tread :tag 1 :fid 9 :offset 0 :count 1}))
+(check "not a request" (ask {:type :Rclunk :tag 1}))
+(check :Rwalk (ask {:type :Twalk :tag 1 :fid 0 :newfid 1 :names ["user"]}))
+(check "fid is in use" (ask {:type :Twalk :tag 1 :fid 0 :newfid 1 :names []}))
+(check "file is not open for reading" (ask {:type :Tread :tag 1 :fid 1 :offset 0 :count 1}))
+(check "permission denied" (ask {:type :Topen :tag 1 :fid 1 :mode 1}))
+(check "permission denied" (ask {:type :Topen :tag 1 :fid 1 :mode 16}))
+(check :Ropen (ask {:type :Topen :tag 1 :fid 1 :mode 0}))
+(check "file is open already" (ask {:type :Topen :tag 1 :fid 1 :mode 0}))
+(check "file is open" (ask {:type :Twalk :tag 1 :fid 1 :newfid 2 :names []}))
+(check "permission denied" (ask {:type :Twrite :tag 1 :fid 1 :offset 0 :data (bytevector 1)}))
+(check "permission denied" (ask {:type :Tremove :tag 1 :fid 1}))
+(check "removing forgets the fid" "unknown fid" (ask {:type :Tclunk :tag 1 :fid 1}))
+(check "nothing to flush" :Rflush (ask {:type :Tflush :tag 1 :oldtag 77}))
+
+;; A walk that stops part of the way gives what it found, and no fid.
+(connection/send! raw {:type :Twalk :tag 1 :fid 0 :newfid 5 :names ["nested" "nothing"]})
+(check 1 (length ((connection/receive! raw) :qids)))
+(check "unknown fid" (ask {:type :Tclunk :tag 1 :fid 5}))
+
+;; Directories are read from the start or on from the last read.
+(check :Rwalk (ask {:type :Twalk :tag 1 :fid 0 :newfid 1 :names []}))
+(check :Ropen (ask {:type :Topen :tag 1 :fid 1 :mode 0}))
+(check "count is too small for a directory entry" (ask {:type :Tread :tag 1 :fid 1 :offset 0 :count 10}))
+(check :Rread (ask {:type :Tread :tag 1 :fid 1 :offset 0 :count 100}))
+(check "bad offset in a directory" (ask {:type :Tread :tag 1 :fid 1 :offset 5 :count 100}))
+(check :Rread (ask {:type :Tread :tag 1 :fid 1 :offset 0 :count 100}))
+
+;; Sent without waiting for replies, requests on one fid still run in order.
+(dotimes (round 30)
+  (connection/send! raw {:type :Twalk :tag 1 :fid 0 :newfid 7 :names ["user"]})
+  (connection/send! raw {:type :Topen :tag 2 :fid 7 :mode 0})
+  (connection/send! raw {:type :Tread :tag 3 :fid 7 :offset 0 :count 10})
+  (connection/send! raw {:type :Tclunk :tag 4 :fid 7})
+  (check [[:Rwalk 1] [:Ropen 2] [:Rread 3] [:Rclunk 4]]
+         (for ((_ :range 4) (out :collect-array (let ((r (connection/receive! raw))) [(r :type) (r :tag)]))) => out)))
+
+;; A new version closes what was open.
+(check [8192 "9P2000"] (version 8192 "9P2000"))
+(check "unknown fid" (ask {:type :Tclunk :tag 1 :fid 0}))
+
+;; What isn't a message ends the connection, and only that one.
+(socket/send! (raw :socket) (bytevector 255 255 255 255 1 2 3))
+(check nil (thread/with-timeout 2 (connection/receive! raw)))
+(connection/close! raw)
+(check "others go on" "phil" (client/read-file c "/user"))
+
+(ninep/stop! server)
+(check "stopped" "the connection is closed" (problem (fn () (client/read-file c "/user"))))
+(check "nobody is left" [] (server :sessions))
+(client/disconnect! c)
+
+(report "9p")

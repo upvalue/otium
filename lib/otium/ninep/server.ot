@@ -1,0 +1,524 @@
+;; ninep/server.ot -- serve files over 9P2000.
+;;
+;; A client's connection has a Session, whose thread reads requests and starts
+;; a thread for each. A fid is a number the client chose for a file; requests
+;; on one fid run in the order they came.
+
+(ns otium.ninep.server)
+"Serve files that a program makes up over 9P2000, the file protocol of Plan 9.
+
+  (def (root)
+    (ninep/dir {\"count\" (ninep/file {:read (fn () (str count \"\\n\"))})}))
+  (def server (ninep/serve \"unix:/tmp/app.sock\" (fn (user) (root))))
+
+For more than dir and file do, define a class that is a Dir or a File, with
+methods for the generic functions here. Redefining one changes servers that are
+running. Requests run on threads of their own, so what they share needs a lock."
+
+(require otium.ninep.connection :as connection)
+(require otium.ninep.message :as message)
+(require otium.process :as process)
+(require otium.socket :as socket)
+(require otium.thread :as thread)
+
+(def (fail message)
+  "Refuse a request. The client gets the message as its error."
+  (message/fail message))
+
+(def- DENIED "permission denied")
+
+;; --- Files ------------------------------------------------------------------
+
+(defabstract Node)
+
+(defabstract Dir
+  :is Node)
+
+(defabstract File
+  :is Node)
+
+(defgeneric (entries dir)
+  "The files in a directory, as a table from names to nodes.")
+
+(defgeneric (lookup dir name)
+  "The file in a directory with that name, or nil. Looks in entries unless defined.")
+
+(defgeneric (info node)
+  "What there is to say about a file, as a table, which can have :size in bytes, :modified in Unix seconds, :mode for its permissions, :owner, :group, :version, a number that changes with its contents, and :id, a number that no other file has.")
+
+(defgeneric (open node access)
+  "Open a file with :read, :write or :read-write access. What it returns is given to read-at and write-at, and to close, if that has a method for it, when the client is done.")
+
+(defgeneric (read-at handle offset count)
+  "At most count bytes of an open file from offset on, as a bytevector. An empty one is the end. It can wait: the client can give up, which kills the thread.")
+
+(defmethod (lookup (dir Dir) name)
+  (get (entries dir) name))
+
+(defmethod (info (_ Node))
+  {})
+
+(defmethod (open (_ Node) access)
+  (fail DENIED))
+
+(defmethod (read-at (_ Object) offset count)
+  (fail DENIED))
+
+(defmethod (read-at (bytes Bytevector) offset count)
+  (let ((size (bytevector-length bytes))
+        (start (min offset size)))
+    (bytevector-copy bytes start (min size (+ start count)))))
+
+;; --- Files from functions ---------------------------------------------------
+
+(defclass FunctionDir
+  :is Dir
+  source)
+
+(defclass FunctionFile
+  :is File
+  options)
+
+(def (dir source)
+  "A directory with the files in source, a table from names to nodes, or a function that returns one each time it is needed."
+  (make FunctionDir :source source))
+
+(def (file options)
+  "(ninep/file {:read f})\nA file whose contents are what (f) returns, a string or a bytevector. It is called each time a client opens the file, which then reads that."
+  (make FunctionFile :options options))
+
+(defmethod (entries (dir FunctionDir))
+  (let ((source (dir :source)))
+    (if (table? source)
+        source
+        (source))))
+
+(defmethod (open (file FunctionFile) access)
+  (let ((read (get (file :options) :read)))
+    (unless (and read (eq? access :read)) (fail DENIED))
+    (let ((contents (read)))
+      (if (bytevector? contents)
+          contents
+          (string->utf8 contents)))))
+
+;; --- Paths ------------------------------------------------------------------
+
+;; Where a fid is: a node, its name, a number made from its path, and the place
+;; of the directory it was found in. The root is in itself.
+(defrecord Place (node name id above))
+
+(def- LARGEST 4611686018427387903)
+
+;; FNV-1a, in the 62 bits that a positive integer has.
+(def- (hash-name id name)
+  (let ((bytes (string->utf8 name)))
+    (for ((i :range (bytevector-length bytes))
+          (h := (* (bitwise-xor id 47) 1099511628211) (* (bitwise-xor h (get bytes i)) 1099511628211)))
+      => (bitwise-and h LARGEST))))
+
+(def- (root-place node)
+  (let ((place (make-place :node node :name "/" :id (hash-name 0 "/"))))
+    (set! (place :above) place)
+    place))
+
+(def- (dir? node)
+  (is-a? node Dir))
+
+(def- (step place name)
+  "The place that name leads to, or nil."
+  (cond
+    ((not (dir? (place :node))) (fail "not a directory"))
+    ((equal? name "..") (place :above))
+    (else (let ((node (lookup (place :node) name)))
+            (and node (make-place :node node :name name :id (hash-name (place :id) name) :above place))))))
+
+(def- DIRECTORY-TYPE 128)
+
+(def- DIRECTORY-BIT 0x80000000)
+
+;; Permissions: r--r--r-- and r-xr-xr-x.
+(def- ALL-READ 0x124)
+
+(def- ALL-SEARCH 0x16d)
+
+(def- (qid-of place info)
+  (message/make-qid :type (if (dir? (place :node))
+                              DIRECTORY-TYPE
+                              0)
+                    :version (get info :version 0)
+                    :path (get info :id (place :id))))
+
+(def- (place-qid place)
+  (qid-of place (info (place :node))))
+
+(def- (stat-of server place)
+  (let ((node (place :node))
+        (info (info node))
+        (dir? (dir? node))
+        (modified (exact (floor (get info :modified (server :started)))))
+        (owner (get info :owner (server :owner))))
+    (message/make-stat :type 0
+                       :dev 0
+                       :qid (qid-of place info)
+                       :mode (+ (if dir?
+                                    DIRECTORY-BIT
+                                    0)
+                                (get info
+                                     :mode (if dir?
+                                               ALL-SEARCH
+                                               ALL-READ)))
+                       :atime modified
+                       :mtime modified
+                       :length (if dir?
+                                   0
+                                   (get info :size 0))
+                       :name (place :name)
+                       :uid owner
+                       :gid (get info :group owner)
+                       :muid owner)))
+
+;; --- Sessions ---------------------------------------------------------------
+
+(defclass Fid
+  place
+  ;; nil until it is opened, and then :read, :write or :read-write.
+  (access :init nil)
+  (handle :init nil)
+  ;; For an open directory: the stats still to be read, and the offset of the
+  ;; first of them.
+  (listing :init '())
+  (offset :init 0))
+
+(defclass Request
+  tag
+  type
+  ;; The numbers of the fids it uses.
+  fids
+  ;; Those it has to wait for.
+  (after :init '())
+  (thread :init nil))
+
+(defclass Session
+  server
+  connection
+  ;; Whether the client has sent its version.
+  (ready? :init #f)
+  ;; By number.
+  (fids :init {})
+  ;; Those running, by tag.
+  (requests :init {})
+  ;; The last request on each fid, by its number.
+  (last :init {}))
+
+(defclass Server
+  listener
+  attach
+  owner
+  started
+  (sessions :init [])
+  (thread :init nil))
+
+(def- (find-fid session number)
+  (or (get (session :fids) number) (fail "unknown fid")))
+
+(def- (check-unused session number)
+  (when (get (session :fids) number) (fail "fid is in use")))
+
+(def- (close-handle fid)
+  (let ((handle (fid :handle)))
+    (set! (fid :handle) nil)
+    (when (and handle (resource-closable? handle)) (close handle nil))))
+
+(def- (forget-fid session number)
+  (let ((fid (find-fid session number)))
+    (put! (session :fids) number nil)
+    (close-handle fid)))
+
+;; --- What requests do -------------------------------------------------------
+
+;; Each returns the fields of its reply.
+
+(def- (attach session number afid user)
+  (unless (= afid message/NOFID) (fail "no authentication here"))
+  (check-unused session number)
+  (let ((place (root-place (((session :server) :attach) user)))
+        (qid (place-qid place)))
+    (put! (session :fids) number (make Fid :place place))
+    {:type :Rattach :qid qid}))
+
+(def- (walk session number new-number names)
+  (let ((fid (find-fid session number)))
+    (when (fid :access) (fail "file is open"))
+    (unless (= number new-number) (check-unused session new-number))
+    ;; Only a failure at the first name is an error. After that the client
+    ;; gets the qids as far as they go, and there is no new fid.
+    (let loop ((place (fid :place))
+               (left names)
+               (qids []))
+      (if (empty? left)
+          (begin
+            (put! (session :fids) new-number (make Fid :place place))
+            {:type :Rwalk :qids qids})
+          (let ((next (try
+                        (let ((next (or (step place (get left 0)) (fail "file not found"))))
+                          (push! qids (place-qid next))
+                          next)
+                        (catch (error? c)
+                          (when (empty? qids) (error c))
+                          nil))))
+            (if next
+                (loop next (drop 1 left) qids)
+                {:type :Rwalk :qids qids}))))))
+
+(def- ACCESS [:read :write :read-write :read])
+
+(def- (open-fid session number mode)
+  (let ((fid (find-fid session number))
+        (place (fid :place))
+        (access (ACCESS (bitwise-and mode 3))))
+    (when (fid :access) (fail "file is open already"))
+    ;; Truncating, and removing on close.
+    (unless (= 0 (bitwise-and mode 0x50)) (fail DENIED))
+    (if (dir? (place :node))
+        (unless (eq? access :read) (fail DENIED))
+        (set! (fid :handle) (open (place :node) access)))
+    (set! (fid :access) access)
+    {:type :Ropen :qid (place-qid place) :iounit (- ((session :connection) :limit) message/OVERHEAD)}))
+
+;; Reading a directory gives the stats of its files, each of them whole. Reads
+;; start at 0 or go on where the last one ended.
+(def- (read-directory session fid offset count)
+  (when (= offset 0)
+    (let ((place (fid :place)))
+      (set! (fid :offset) 0)
+      (set! (fid :listing)
+            (for ((name node :in (entries (place :node)))
+                  (out :collect (message/encode-stat (stat-of (session :server)
+                                                              (make-place :node node
+                                                                          :name name
+                                                                          :id (hash-name (place :id) name)
+                                                                          :above place)))))
+              => out))))
+  (unless (= offset (fid :offset)) (fail "bad offset in a directory"))
+  (let loop ((left (fid :listing))
+             (size 0)
+             (stats '()))
+    (let ((next (if (null? left)
+                    0
+                    (bytevector-length (car left)))))
+      (if (or (null? left) (> (+ size next) count))
+          (begin
+            (when (and (pair? left) (= size 0)) (fail "count is too small for a directory entry"))
+            (set! (fid :listing) left)
+            (set! (fid :offset) (+ offset size))
+            (apply bytevector-append (reverse stats)))
+          (loop (cdr left) (+ size next) (cons (car left) stats))))))
+
+(def- (read-fid session number offset count)
+  (let ((fid (find-fid session number))
+        (count (min count (- ((session :connection) :limit) message/OVERHEAD))))
+    (unless (memq (fid :access) '(:read :read-write)) (fail "file is not open for reading"))
+    (let ((data (if (dir? ((fid :place) :node))
+                    (read-directory session fid offset count)
+                    (read-at (fid :handle) offset count))))
+      (unless (and (bytevector? data) (<= (bytevector-length data) count))
+        (fail "the server read more than was asked for, or not bytes"))
+      {:type :Rread :data data})))
+
+(def- (answer session message)
+  (match message
+    ({:type :Tattach :fid fid :afid afid :uname user} (attach session fid afid user))
+    ({:type :Twalk :fid fid :newfid new :names names} (walk session fid new names))
+    ({:type :Topen :fid fid :mode mode} (open-fid session fid mode))
+    ({:type :Tread :fid fid :offset offset :count count} (read-fid session fid offset count))
+    ({:type :Tstat :fid fid} {:type :Rstat :stat (stat-of (session :server) ((find-fid session fid) :place))})
+    ({:type :Tclunk :fid fid} (forget-fid session fid) {:type :Rclunk})
+    ;; Removing a file forgets its fid, even when it can't be removed.
+    ({:type :Tremove :fid fid} (forget-fid session fid) (fail DENIED))
+    ({:type :Tauth} (fail "no authentication here"))
+    ({:type (or :Tcreate :Twrite :Twstat)} (fail DENIED))
+    (_ (fail "not a request"))))
+
+;; --- Running requests -------------------------------------------------------
+
+(def- (error-text c)
+  (let ((text (or (condition-message c) (str c))))
+    ;; Leave room for it in the smallest message.
+    (if (> (string-length text) 100)
+        (string-append (substring text 0 100) "...")
+        text)))
+
+(def- (reply! session tag fields)
+  (connection/send! (session :connection) (put! fields :tag tag)))
+
+(def- (reply-error! session tag text)
+  (reply! session tag {:type :Rerror :ename text}))
+
+;; The client can use a tag again once it has the reply, so the request is
+;; forgotten first. No other thread runs in between, so a flush finds either
+;; the request or its reply sent.
+(def- (finish! session request fields)
+  (thread/atomically (forget-request! session request)
+                     (try
+                       (reply! session (request :tag) fields)
+                       (catch (error? c) (reply-error! session (request :tag) (error-text c))))))
+
+(def- (forget-request! session request)
+  (when (eq? (get (session :requests) (request :tag)) request) (put! (session :requests) (request :tag) nil))
+  (for ((number :in (request :fids)))
+    (when (eq? (get (session :last) number) request) (put! (session :last) number nil))))
+
+(def- (run-request session request message)
+  (for ((before :in (request :after)))
+    (thread/join (before :thread)))
+  ;; Or each request would keep all those before it.
+  (set! (request :after) '())
+  (finish! session
+           request
+           (try
+             (answer session message)
+             (catch c {:type :Rerror :ename (error-text c)}))))
+
+(def- (start-request! session message)
+  (let ((tag (message :tag))
+        (fids (filter (fn (x) x) [(get message :fid) (get message :newfid)]))
+        (request (make Request
+                       :tag tag
+                       :type (message :type)
+                       :fids fids
+                       :after (filter (fn (x) x) (map (fn (number) (get (session :last) number)) fids)))))
+    (thread/atomically (put! (session :requests) tag request)
+                       (for ((number :in fids))
+                         (put! (session :last) number request))
+                       (set! (request :thread)
+                             (thread/daemon! (thread/spawn-named (message :type)
+                                                                 run-request
+                                                                 session
+                                                                 request
+                                                                 message))))))
+
+;; A request that lets go of a fid does so whatever happens, or its file would
+;; never be closed.
+(def- (stop-request! request)
+  (unless (memq (request :type) '(:Tclunk :Tremove)) (thread/kill! (request :thread)))
+  (thread/join (request :thread)))
+
+(def- (flush session tag old-tag)
+  (let ((request (get (session :requests) old-tag)))
+    (when request
+      (stop-request! request)
+      (thread/atomically (forget-request! session request)))
+    (reply! session tag {:type :Rflush})))
+
+(def- (end-requests! session)
+  (for ((request :in (values (session :requests))))
+    (stop-request! request))
+  (set! (session :requests) {})
+  (set! (session :last) {})
+  (let ((fids (values (session :fids))))
+    (set! (session :fids) {})
+    (for ((fid :in fids))
+      (try
+        (close-handle fid)
+        ;; There is nobody left to tell.
+        (catch (error? _) nil)))))
+
+;; A version starts over.
+(def- (set-version session message)
+  (end-requests! session)
+  (let ((size (min (message :msize) connection/MESSAGE-SIZE))
+        (known? (string-starts-with? (message :version) message/VERSION)))
+    (if (< size connection/SMALLEST)
+        (reply-error! session (message :tag) "message size is too small")
+        (begin
+          (set! (session :ready?) known?)
+          (reply! session
+                  (message :tag)
+                  {:type :Rversion
+                   :msize size
+                   :version (if known?
+                                message/VERSION
+                                "unknown")})
+          (set! ((session :connection) :limit) size)))))
+
+(def- (dispatch session message)
+  (let ((tag (message :tag))
+        (type (message :type)))
+    (cond
+      ((eq? type :Tversion) (set-version session message))
+      ((not (session :ready?)) (reply-error! session tag "expected a version first"))
+      ((get (session :requests) tag) (reply-error! session tag "tag is in use"))
+      ;; Not here, as what it waits for may take a while to unwind.
+      ((eq? type :Tflush) (thread/daemon! (thread/spawn-named type flush session tag (message :oldtag))))
+      (else (start-request! session message)))))
+
+(def- (run-session session)
+  (let ((c (session :connection)))
+    (defer
+      (let loop ()
+        (connection/wait-for-room c)
+        ;; What isn't a message leaves no way to tell where the next one starts.
+        (let ((message (try
+                         (connection/receive! c)
+                         (catch (message/failure? _) nil))))
+          (when message
+            (dispatch session message)
+            (loop))))
+      (connection/close! c)
+      (end-requests! session)
+      (thread/atomically (remove-session! (session :server) session)))))
+
+(def- (remove-session! server session)
+  (set! (server :sessions) (filter (fn (entry) (not (eq? (entry 0) session))) (server :sessions))))
+
+;; --- Serving ----------------------------------------------------------------
+
+(def- (accept-clients server)
+  (let ((s (try
+             (socket/accept (server :listener))
+             (catch ((type-pred 'socket-error) c)
+               (if (eq? (c :reason) :closed)
+                   nil
+                   ;; Such as too many open files, which may pass.
+                   (begin
+                     (thread/sleep 0.1)
+                     :again))))))
+    (when s
+      (unless (eq? s :again)
+        (let ((session (make Session :server server :connection (connection/connection s))))
+          (thread/atomically (push! (server :sessions)
+                                    [session
+                                     (thread/daemon! (thread/spawn-named 'ninep-session run-session session))]))))
+      (accept-clients server))))
+
+(def (serve address attach)
+  "(ninep/serve address attach)\nServe files on address, as otium.socket has them, and return the server at once. (attach user) returns the root directory for a client. user is only what the client says it is. Stop the server with stop!, or use it in with."
+  (let ((server (make Server
+                      :listener (socket/listen address)
+                      :attach attach
+                      :owner (or (process/getenv "USER") "none")
+                      :started (current-second))))
+    (set! (server :thread) (thread/daemon! (thread/spawn-named 'ninep-server accept-clients server)))
+    server))
+
+(def (address server)
+  "Where a server listens, with the TCP port that the system chose for port 0."
+  (socket/local-address (server :listener)))
+
+(def (wait server)
+  "Wait until the server is stopped. A program that only serves files ends with this."
+  (thread/join (server :thread))
+  nil)
+
+(def (stop! server)
+  "Stop serving, disconnect the clients and close the files they have open."
+  (socket/close! (server :listener))
+  (thread/join (server :thread))
+  (let ((sessions (server :sessions)))
+    (for ((entry :in sessions))
+      (connection/close! ((entry 0) :connection)))
+    (for ((entry :in sessions))
+      (thread/join (entry 1)))))
+
+(defmethod (close (server Server) outcome)
+  (stop! server))

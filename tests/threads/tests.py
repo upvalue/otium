@@ -68,6 +68,7 @@ threads_test('threads mailbox drain')(real('tests/threads/mailbox-drain.ot'))
 threads_test('stack segments', native_only='the VM has no stack segments')(real('tests/threads/segments.ot'))
 threads_test('threads shared reader')(seeded('tests/threads/shared-reader.ot'))
 threads_test('threads closing sockets')(seeded('tests/socket/closing.ot'))
+threads_test('threads 9p')(seeded('tests/ninep/checks.ot'))
 threads_test('threads closing sockets real scheduler')(real('tests/socket/closing.ot'))
 
 

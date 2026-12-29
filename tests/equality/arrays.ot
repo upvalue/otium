@@ -23,12 +23,37 @@
   (check #f (equal? a [1])))
 
 ;; Mutable table keys retain identity, including inside pair keys.
-(let ((a [1]) (b [1]) (t (table)))
+(let ((a [1])
+      (b [1])
+      (t (table)))
   (put! t a :array)
   (put! t (list a) :pair)
   (check :array (get t a))
   (check nil (get t b))
   (check :pair (get t (list a)))
   (check nil (get t (list b))))
+
+;; Bytevectors compare by contents too, and as keys keep their identity.
+(check #t (equal? (bytevector) (bytevector)))
+(check #t (equal? (bytevector 1 0 2) (bytevector 1 0 2)))
+(check #f (equal? (bytevector 1 0 2) (bytevector 1 0 3)))
+(check #f (equal? (bytevector 1) (bytevector 1 0)))
+(check #f (equal? (bytevector 97) "a"))
+(check #f (equal? (bytevector 1) [1]))
+(check #f (eq? (bytevector 1) (bytevector 1)))
+(check #t (equal? [(bytevector 1)] [(bytevector 1)]))
+(check #t (contains? (list (bytevector 1)) (bytevector 1)))
+
+(let ((a (bytevector 1))
+      (b (bytevector 1))
+      (t (table)))
+  (put! t a :bytes)
+  (put! t (list a) :pair)
+  (check :bytes (get t a))
+  (check nil (get t b))
+  (check :pair (get t (list a)))
+  (check nil (get t (list b)))
+  (bytevector-u8-set! b 0 2)
+  (check #f (equal? a b)))
 
 (report "array equality")

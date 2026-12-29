@@ -48,7 +48,7 @@
    "defparam" "(defparam name [\"docstring\"] default)\nDefine a named dynamically scoped parameter. Call (name) to read it; use with-params to override it temporarily."
    "display" "(display value ...)\nWrite display representations to the current output port sink, separated by spaces, without a newline. Return nil. Writes to current-output-port."
    "eq?" "(eq? a b)\nCompare immediate values by value and heap objects by identity. Use equal? for structural comparison."
-   "equal?" "(equal? a b)\nCompare values structurally, including pairs, arrays, tables, and string contents."
+   "equal?" "(equal? a b)\nCompare strings, bytevectors, pairs and arrays by contents, and numbers of one type by value. Tables, records and instances are equal only to themselves."
    "error" "(error condition-or-message argument ...)\nRaise an error condition containing the message and optional arguments; does not return normally."
    "eval" "(eval form)\nMacroexpand and evaluate a datum in the current namespace, without the caller's lexical bindings."
    "even?" "(even? number)\nReturn #t when the argument is an even integer, otherwise #f."

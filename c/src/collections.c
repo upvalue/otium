@@ -80,7 +80,9 @@ static size_t pair_hash(oti_comparison p) {
   return x;
 }
 
-/* No managed allocation occurs during equality. The work list and seen set can
+/* As equal? compares, or with keys, as table keys do: there arrays and
+ * bytevectors, which can change, are equal only to themselves.
+ * No managed allocation occurs during equality. The work list and seen set can
  * safely hold heap addresses, including cycles, until this call returns. */
 ot_value oti_equal(ot_state* rt, ot_value a, ot_value b, bool keys) {
   if (a == b) return OT_TRUE;
@@ -107,7 +109,8 @@ ot_value oti_equal(ot_state* rt, ot_value a, ot_value b, bool keys) {
       }
       continue;
     }
-    if (kind == K_STRING || kind == K_SYMBOL || kind == K_KEYWORD) {
+    if (kind == K_STRING || kind == K_SYMBOL || kind == K_KEYWORD ||
+        (kind == K_BYTEVECTOR && !keys)) {
       size_t x = oti_bytes_length(p.a), y = oti_bytes_length(p.b);
       if (x != y || memcmp(oti_bytes_data(p.a), oti_bytes_data(p.b), x)) {
         result = OT_FALSE;

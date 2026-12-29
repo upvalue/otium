@@ -56,8 +56,8 @@ Prefer expressing features in Otium over adding runtime escape hatches.
   shallow copy. `push!` and `pop!` mutate arrays. **Putting `nil` in a table deletes
   the key**; use `#f` when a stored false value is needed. Shared mutable values
   stay shared, and `copy` is shallow. `assoc` means association-list lookup.
-- Use `equal?` to compare strings, lists and arrays by contents, `eq?` for
-  identity, and `=` for numbers only. **Tables, records and class instances are
+- Use `equal?` to compare strings, bytevectors, lists and arrays by contents,
+  `eq?` for identity, and `=` for numbers only. **Tables, records and class instances are
   `equal?` only to themselves**; compare their fields, or for tables
   their `str` text in tests.
 - Prefer `map`, `filter`, and `(reduce f initial sequence)` for transformations;

@@ -1,7 +1,10 @@
 ;; The server's part of otium.dev, loaded after lib/otium/dev.ot when --dev
 ;; starts the server. It defines the server primitives that file uses that are
-;; simpler in Otium than in C, and the framed stdio server behind --c.server. The C primitives are in c/src/dev.c.
+;; simpler in Otium than in C, and the framed stdio server behind --c.server. The
+;; C primitives are in c/src/dev.c, and those for sockets in c/src/sockets.c.
 (ns otium.dev)
+
+(require otium.socket :as socket)
 
 ;; Text printed outside requests, not yet sent to clients.
 (defonce %output "")
@@ -24,6 +27,11 @@
 ;; client that sends a bad frame, or falls too far behind, is dropped.
 (defonce %listener nil)
 
+;; The socket file, and what tells it from another put in its place.
+(defonce %listener-path nil)
+
+(defonce %listener-id nil)
+
 (defonce %clients '())
 
 (defonce %last-client 0)
@@ -31,20 +39,20 @@
 (def- FRAME_LIMIT (* 4 1024 1024))
 
 (def- (drop-client! c)
-  (%close-socket (c :fd))
+  (socket/%close (c :fd))
   (set! %clients (filter (fn (other) (not (eq? other c))) %clients)))
 
 (def- (transmit! c)
   "Send c as much of its output as it takes now."
   (let loop ()
     (when (c :output)
-      (let ((n (%transmit (c :fd) (c :output) (c :sent))))
+      (let ((n (socket/%transmit (c :fd) (c :output) (c :sent) (length (c :output)))))
         (cond
-          ((not n) (drop-client! c))
-          ((> n 0)
-           (put! c :sent (+ (c :sent) n))
-           (when (= (c :sent) (length (c :output))) (put! c :output nil :sent 0))
-           (loop)))))))
+          ((nil? n) nil)
+          ((< n 0) (drop-client! c))
+          (else (put! c :sent (+ (c :sent) n))
+                (when (= (c :sent) (length (c :output))) (put! c :output nil :sent 0))
+                (loop)))))))
 
 (def- (text-frame text)
   (let ((body (string->utf8 text))
@@ -103,10 +111,10 @@
   "The requests that have arrived from c."
   (when (= (c :used) (length (c :input)))
     (put! c :input (bytevector-append (c :input) (make-bytevector (c :used) 0))))
-  (let ((n (%receive! (c :fd) (c :input) (c :used)))
+  (let ((n (socket/%receive! (c :fd) (c :input) (c :used) (length (c :input))))
         (texts (cond
-                 ((not n) #f)
-                 ((= n 0) '())
+                 ((nil? n) '())
+                 ((<= n 0) #f)
                  (else (put! c :used (+ (c :used) n)) (take-frames! c)))))
     (unless texts (drop-client! c))
     (map (fn (text) (list (c :id) text)) (or texts '()))))
@@ -117,8 +125,8 @@
   (thread/atomically
     (for-each transmit! %clients)
     (let accept ()
-      (let ((fd (%accept %listener)))
-        (when fd
+      (let ((fd (socket/%accept %listener)))
+        (when (and fd (>= fd 0))
           (set! %last-client (+ %last-client 1))
           (set! %clients
                 (cons {:id %last-client :fd fd :input (make-bytevector 8192 0) :used 0 :sent 0} %clients))
@@ -137,11 +145,18 @@
     fds))
 
 (def (%open path)
-  (set! %listener (%listen path)))
+  "Listen on a socket at path. #f if that fails."
+  (let ((fd (socket/%listen-unix path)))
+    (when (and fd (>= fd 0))
+      (set! %listener fd)
+      (set! %listener-path path)
+      (set! %listener-id (socket/%file-id path))
+      #t)))
 
 (def- (close-transport!)
   (for-each drop-client! %clients)
-  (%close-socket %listener))
+  (socket/%close %listener)
+  (when (eq? (socket/%file-id %listener-path) %listener-id) (delete-file %listener-path)))
 
 (def- (each-form code f)
   ;; Read one byte at a time so the line count stays at the form being read.

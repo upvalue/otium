@@ -1,0 +1,90 @@
+;; otium.socket: closing sockets, killing threads and timeouts while threads wait.
+(require otium.process :as process)
+(require otium.socket :as socket)
+(require otium.test :refer (check report))
+(require otium.thread :as thread :refer (spawn sleep))
+
+(def (reason thunk)
+  (try
+    (thunk)
+    :nothing (catch (error? c) (get c :reason (get c :type)))))
+
+(def address (str "unix:/tmp/otium-closing-" (process/id)))
+
+(def (receive s)
+  (let ((bytes (make-bytevector 100))) (utf8->string bytes 0 (socket/receive! s bytes))))
+
+(def waiting (socket/listen address))
+
+(def acceptors (map (fn (_) (spawn (fn () (reason (fn () (socket/accept waiting)))))) (range 0 3)))
+
+(sleep 0.02)
+
+;; The descriptor stays open until all have stopped waiting for it.
+(let ((fd (waiting :fd))) (check "still held" fd (thread/atomically (socket/close! waiting) (waiting :fd))))
+(for-each (fn (t) (check "closed under accept" :closed (thread/join t 2))) acceptors)
+(check "let go" nil (waiting :fd))
+(check "used after closing" :closed (reason (fn () (socket/accept waiting))))
+
+;; Closing takes effect at once, even while a killed thread still waits.
+(let ((l (socket/listen "tcp:localhost:0"))
+      (where (socket/local-address l))
+      (t (spawn socket/accept l)))
+  (sleep 0.02)
+  (thread/kill! t)
+  (socket/close! l)
+  (check "refused at once" :refused (reason (fn () (socket/connect where)))))
+
+(def pair-listener (socket/listen address))
+
+(def client (socket/connect address))
+
+(def peer (socket/accept pair-listener))
+
+(def reader (spawn (fn () (reason (fn () (receive client))))))
+
+(sleep 0.02)
+(socket/close! client)
+(check "closed under receive" :closed (thread/join reader 2))
+(check "the other side sees the end" "" (receive peer))
+
+(check "sending to nobody"
+       :disconnected (reason (fn ()
+                               (dotimes (_ 100)
+                                 (socket/send! peer (make-bytevector 65536 0))))))
+(socket/close! peer)
+
+;; A thread that is killed or times out leaves the socket usable.
+(def again (socket/connect address))
+
+(def other (socket/accept pair-listener))
+
+(def killed (spawn (fn () (receive again))))
+
+(sleep 0.02)
+(thread/kill! killed)
+(thread/join killed)
+(check "times out" 'timeout (reason (fn () (thread/with-timeout 0.02 (receive again)))))
+(check "nobody is waiting" 0 (length (again :waiting)))
+(socket/send! other (string->utf8 "still here"))
+(check "still here" (receive again))
+(for-each socket/close! [again other pair-listener])
+
+;; Closing and opening quickly, so numbers of descriptors are used again while
+;; threads are still being told.
+(let ((l (socket/listen address)))
+  (dotimes (_ 50)
+    (let ((a (socket/connect address))
+          (b (socket/accept l))
+          (stuck (spawn (fn () (reason (fn () (receive a)))))))
+      (thread/yield)
+      (socket/close! a)
+      (let ((c (socket/connect address))
+            (d (socket/accept l)))
+        (socket/send! d (string->utf8 "new"))
+        (unless (and (eq? (thread/join stuck 2) :closed) (equal? (receive c) "new"))
+          (check "descriptors used again" #t #f))
+        (for-each socket/close! [b c d]))))
+  (socket/close! l))
+
+(report "closing sockets")

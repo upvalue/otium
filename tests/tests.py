@@ -19,6 +19,7 @@ case('format corpus', 'tests/format/corpus.ot',
 case('date', 'tests/date/checks.ot')
 case('random', 'tests/random/checks.ot')
 case('command', 'tests/command/checks.ot')
+case('socket', 'tests/socket/checks.ot')
 
 
 @test('path')

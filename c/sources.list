@@ -29,6 +29,7 @@ tables
 reclaim
 modules
 dev
+sockets
 diagnostics
 natives
 codegen

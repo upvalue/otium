@@ -1,0 +1,180 @@
+;; socket.ot -- stream sockets.
+;;
+;; The primitives in c/src/sockets.c never wait. Here a call that would have to
+;; parks its thread in %wait-fds until the descriptor is ready.
+
+(ns otium.socket)
+"Connections to other programs, over Unix sockets and TCP. Waiting parks only
+the thread that waits, and thread/with-timeout limits how long.
+
+An address is a string: \"unix:/tmp/app.sock\", \"tcp:127.0.0.1:564\" or
+\"tcp:[::1]:564\". A TCP host is a number or localhost, since looking up other
+names would hold up every thread."
+
+(require otium.thread :as thread)
+
+(def- (fail reason message address)
+  (error {:type 'socket-error
+          :message (str "socket: "
+                        message
+                        (if address
+                            (str ": " address)
+                            ""))
+          :reason reason
+          :address address}))
+
+;; What a primitive returned, unless the system refused it.
+(def- (checked n address)
+  (if (and (int? n) (< n 0))
+      (fail (%error-reason (- n)) (%error-text (- n)) address)
+      n))
+
+;; --- Addresses --------------------------------------------------------------
+
+;; [:unix path] or [:tcp host port], with the port as text.
+(def- (parse address)
+  (def (bad)
+    (fail :address "expected unix:PATH or tcp:HOST:PORT" address))
+  (cond
+    ((not (string? address)) (bad))
+    ((string-starts-with? address "unix:") [:unix (substring address 5 (string-length address))])
+    ((string-starts-with? address "tcp:")
+     (let ((end (string-length address))
+           (colon (let loop ((i (- end 1)))
+                    (if (eq? (string-ref address i) #\:)
+                        i
+                        (loop (- i 1)))))
+           (port (substring address (+ colon 1) end))
+           (number (string->number port)))
+       (unless (and (> colon 4) (int? number) (<= 0 number 65535)) (bad))
+       (let ((host (substring address 4 colon)))
+         [:tcp (cond
+                 ((equal? host "localhost") "127.0.0.1")
+                 ((and (string-starts-with? host "[") (string-ends-with? host "]"))
+                  (substring host 1 (- (string-length host) 1)))
+                 (else host))
+          port])))
+    (else (bad))))
+
+;; --- Sockets ----------------------------------------------------------------
+
+(defclass Socket
+  ;; The descriptor, or nil once it is closed.
+  fd
+  address
+  (closed? :init #f)
+  ;; The threads parked on fd.
+  (waiting :init [])
+  ;; What tells a listening socket's file from another put in its place.
+  (file-id :init nil))
+
+(def- (fail-closed s)
+  (fail :closed "the socket is closed" (s :address)))
+
+;; The number of a closed descriptor can be given to another file at once, and
+;; a thread still waiting for it would then wait for that file. So it is
+;; closed only when no thread is. Until then nothing is connected to it.
+(def- (release! s)
+  (when (and (s :closed?) (s :fd) (empty? (s :waiting)))
+    (let ((fd (s :fd)))
+      (set! (s :fd) nil)
+      (%close fd))))
+
+(def- (wait s events)
+  (let ((me (thread/self)))
+    (defer
+      (begin
+        (thread/atomically (when (s :closed?) (fail-closed s)) (push! (s :waiting) me))
+        (%wait-fds [(s :fd) events] nil))
+      (thread/atomically (set! (s :waiting) (filter (fn (t) (not (eq? t me))) (s :waiting))) (release! s)))))
+
+;; Call operation with the descriptor until it doesn't have to wait for events,
+;; which are 1 to read and 2 to write.
+(def- (complete s events operation)
+  ;; With no other thread running, so that none can close fd before its use.
+  (let ((n (thread/atomically (when (s :closed?) (fail-closed s)) (operation (s :fd)))))
+    (if (nil? n)
+        (begin
+          (wait s events)
+          (complete s events operation))
+        (checked n (s :address)))))
+
+(def (close! s)
+  "Close a socket. Threads waiting for it get an error whose :reason is :closed. A listening Unix socket's file is deleted. Closing it again does nothing."
+  (thread/atomically (unless (s :closed?)
+                       (set! (s :closed?) #t)
+                       ;; This wakes the threads that wait, which then find it closed.
+                       (unless (empty? (s :waiting)) (%disconnect (s :fd)))
+                       (let ((address (s :address)))
+                         (when (s :file-id)
+                           (let ((path ((parse address) 1)))
+                             (when (eq? (%file-id path) (s :file-id)) (delete-file path)))))
+                       (release! s)))
+  nil)
+
+(defmethod (close (s Socket) outcome)
+  (close! s))
+
+;; --- Connecting -------------------------------------------------------------
+
+(def- (open address unix tcp)
+  (let ((parts (parse address))
+        (fd (if (eq? (parts 0) :unix)
+                (unix (parts 1))
+                (tcp (parts 1) (parts 2)))))
+    (when (eq? fd #f) (fail :address "expected localhost or a numeric host" address))
+    (checked fd address)))
+
+(def (listen address)
+  "(socket/listen address)\nA socket that waits for connections, for accept. TCP port 0 picks a free one, which local-address tells. Only this user can connect to a Unix socket. Its file is replaced if a program that has ended left it behind."
+  (let ((s (make Socket :fd (open address %listen-unix %listen-tcp) :address address))
+        (parts (parse address)))
+    (when (eq? (parts 0) :unix) (set! (s :file-id) (%file-id (parts 1))))
+    s))
+
+(def (accept listener)
+  "(socket/accept listener)\nWait for the next connection and return its socket."
+  (make Socket :fd (complete listener 1 %accept) :address (listener :address)))
+
+(def (connect address)
+  "(socket/connect address)\nA socket connected to a program that listens on address."
+  (let ((fd (open address %connect-unix %connect-tcp)))
+    (if (nil? fd)
+        ;; On Linux, a Unix socket with too many clients waiting.
+        (begin
+          (thread/sleep 0.01)
+          (connect address))
+        (let ((s (make Socket :fd fd :address address))
+              (done? #f))
+          (defer
+            (begin
+              (wait s 2)
+              (checked (%connected fd) address)
+              (set! done? #t)
+              s)
+            (unless done? (close! s)))))))
+
+(def (local-address s)
+  "The address of this side of a TCP socket, with the port the system chose. For a Unix socket, the address it was opened with."
+  (let ((parts (parse (s :address))))
+    (if (eq? (parts 0) :unix)
+        (s :address)
+        (let ((host (parts 1)))
+          (str "tcp:"
+               (if (string-contains? host ":")
+                   (str "[" host "]")
+                   host)
+               ":"
+               (complete s 1 %port))))))
+
+;; --- Transfers --------------------------------------------------------------
+
+(def (receive! s bytes &optional (start 0) (end (bytevector-length bytes)))
+  "(socket/receive! s bytes [start [end]])\nWait for bytes to arrive and put them in bytes. Returns how many, which can be fewer than there is room for, or 0 when the other side has finished."
+  (if (= start end)
+      0
+      (complete s 1 (fn (fd) (%receive! fd bytes start end)))))
+
+(def (send! s bytes &optional (start 0) (end (bytevector-length bytes)))
+  "(socket/send! s bytes [start [end]])\nSend all of bytes. When several threads send on one socket, what they send can be mixed up."
+  (let loop ((at start)) (when (< at end) (loop (+ at (complete s 2 (fn (fd) (%transmit fd bytes at end))))))))

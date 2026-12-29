@@ -1,0 +1,93 @@
+;; otium.socket
+(require otium.file :as file)
+(require otium.path :as path)
+(require otium.process :as process)
+(require otium.socket :as socket)
+(require otium.test :refer (check report))
+(require otium.thread :as thread :refer (spawn))
+
+(def (reason thunk)
+  (try
+    (thunk)
+    :nothing (catch (error? c) (get c :reason (get c :type)))))
+
+(def file (path/join "/tmp" (str "otium-socket-" (process/id))))
+
+(def address (str "unix:" file))
+
+(def (receive s &optional (limit 100))
+  (let ((bytes (make-bytevector limit))) (utf8->string bytes 0 (socket/receive! s bytes))))
+
+;; Send back what each client sends, until it finishes.
+(def (serve listener)
+  (let ((s (socket/accept listener)))
+    (spawn (fn ()
+             (with ((s s))
+                   (let ((bytes (make-bytevector 65536)))
+                     (let loop ()
+                       (let ((n (socket/receive! s bytes)))
+                         (when (> n 0)
+                           (socket/send! s bytes 0 n)
+                           (loop)))))))))
+  (serve listener))
+
+(def (echoes name listener)
+  (let ((server (spawn serve listener))
+        (where (socket/local-address listener)))
+    (with ((a (socket/connect where)) (b (socket/connect where)))
+          (socket/send! a (string->utf8 "one"))
+          (socket/send! b (string->utf8 "two"))
+          (check (str name " second client") "two" (receive b))
+          (check (str name " first client") "one" (receive a))
+          ;; Much more than the system holds for a socket, so both sides wait.
+          (let ((size 1000000)
+                (sent (make-bytevector size))
+                (got (make-bytevector size)))
+            (dotimes (i size)
+              (bytevector-u8-set! sent i (modulo i 251)))
+            (let ((sender (spawn (fn () (socket/send! a sent)))))
+              (let loop ((at 0)) (when (< at size) (loop (+ at (socket/receive! a got at)))))
+              (thread/join sender 10))
+            (check (str name " large transfer") #t (equal? sent got))))
+    (thread/kill! server)))
+
+(def listener (socket/listen address))
+
+(echoes "unix" listener)
+(check "a live socket is kept" :in-use (reason (fn () (socket/listen address))))
+(socket/close! listener)
+(socket/close! listener)
+(check "closing deletes the file" #f (file-exists? file))
+
+(def tcp (socket/listen "tcp:localhost:0"))
+
+(echoes "tcp" tcp)
+(check "tcp port in use" :in-use (reason (fn () (socket/listen (socket/local-address tcp)))))
+
+(def closed-port (socket/local-address tcp))
+
+(socket/close! tcp)
+(check "refused" :refused (reason (fn () (socket/connect closed-port))))
+
+;; --- Files ------------------------------------------------------------------
+
+(check "no socket" :not-found (reason (fn () (socket/connect address))))
+(write-file file "precious")
+(check "other files are kept" :in-use (reason (fn () (socket/listen address))))
+(check "precious" (read-file file))
+(delete-file file)
+
+;; Another file that took the place of a socket's is not deleted.
+(let ((s (socket/listen address)))
+  (delete-file file)
+  (write-file file "precious")
+  (socket/close! s)
+  (check "a replaced file is kept" #t (file-exists? file))
+  (delete-file file))
+
+;; --- Addresses --------------------------------------------------------------
+
+(for-each (fn (bad) (check bad :address (reason (fn () (socket/connect bad)))))
+          ["" "tcp:" "tcp:1" "tcp::1" "tcp:127.0.0.1:" "tcp:127.0.0.1:70000" "tcp:example.com:80" "udp:1:2"])
+
+(report "socket")

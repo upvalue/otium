@@ -25,6 +25,7 @@
    {:name 'otium.path :file "lib/otium/path.ot"}
    {:name 'otium.random :file "lib/otium/random.ot"}
    {:name 'otium.resource :file "lib/otium/resource.ot"}
+   {:name 'otium.socket :file "lib/otium/socket.ot"}
    {:name 'otium.test :file "lib/otium/test.ot"}
    {:name 'otium.thread :file "lib/otium/thread.ot"}
    {:name 'otium.ffi :file "lib/otium/ffi.ot"}

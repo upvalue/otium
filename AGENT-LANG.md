@@ -152,7 +152,7 @@ Prefer expressing features in Otium over adding runtime escape hatches.
 - Load optional helpers explicitly: `(require otium.extra :as extra)` provides
   `extra/->`, `extra/->>`, `extra/partial`, `extra/comp`, `extra/group-by`, and
   `extra/frequencies`. Others include `otium.json`, `otium.process`,
-  `otium.socket`, `otium.ffi`, `ext.http`, and `ext.sqlite`.
+  `otium.socket`, `otium.bytes`, `otium.ffi`, `ext.http`, and `ext.sqlite`.
 - `otium.thread` provides threads that take turns on one native thread:
   `spawn`, `join`, `sleep`, `with-lock`, and `group`. Actors are in the same
   namespace (there is no `otium.actor`): `send`, `receive`, `call`, and

@@ -1,0 +1,307 @@
+;; ninep/message.ot -- the messages of 9P2000 as bytes.
+;;
+;; A message is a table with :type, :tag and its fields, such as
+;;
+;;   {:type :Tread :tag 3 :fid 1 :offset 0 :count 8192}
+;;
+;; MESSAGES says what fields each type has, and TYPES how to size, write and
+;; read each type of field. Section 5 of the Plan 9 manual has the format:
+;; https://9fans.github.io/plan9port/man/man9/intro.html
+
+(ns otium.ninep.message)
+
+(require otium.bytes :as bytes)
+
+(def VERSION "9P2000")
+
+(def NOTAG
+  "The tag of a version message."
+  65535)
+
+(def NOFID
+  "The fid that stands for none."
+  4294967295)
+
+;; The most names in one walk.
+(def MAX-NAMES 16)
+
+;; Twrite has the most: size, type, tag, fid, offset and count, which are 23.
+;; 24 is what other implementations use.
+(def OVERHEAD
+  "The most bytes a read or write message has besides its data."
+  24)
+
+(def (fail message)
+  "Raise a ninep-error with that message. In a server, the client gets it."
+  (error {:type 'ninep-error :message message}))
+
+(def (failure? c)
+  "Whether c is a ninep-error."
+  (and (table? c) (eq? (get c :type) 'ninep-error)))
+
+;; A file's identity: type has the high bits of its mode, version changes with
+;; its contents, and path is a number no other file of the server has. A path
+;; too large for an integer is its eight bytes.
+(defrecord Qid (type version path))
+
+;; What a server says of a file. In a request to change it, nil leaves a field
+;; as it is.
+(defrecord Stat (type dev qid mode atime mtime length name uid gid muid))
+
+;; --- Reading ----------------------------------------------------------------
+
+;; What is read or written, and how far it has got. end is where it must stop.
+(defrecord Cursor (bytes at end))
+
+;; Move past size bytes and return where they start.
+(def- (advance! c size)
+  (let ((at (c :at))
+        (next (+ at size)))
+    (when (> next (c :end)) (fail "message too short"))
+    (set! (c :at) next)
+    at))
+
+(def- (get-uint c size)
+  (or (bytes/uint-ref (c :bytes) (advance! c size) size) (fail "number too large")))
+
+(def- (get-string c)
+  (let ((size (get-uint c 2))
+        (at (advance! c size))
+        (text (try
+                (utf8->string (c :bytes) at (+ at size))
+                (catch (error? _) (fail "text is not UTF-8")))))
+    (when (string-contains? text "\x0;") (fail "text has a NUL"))
+    text))
+
+(def- (get-data c)
+  (let ((size (get-uint c 4))
+        (at (advance! c size)))
+    (bytevector-copy (c :bytes) at (+ at size))))
+
+(def- (get-qid c)
+  (let ((type (get-uint c 1))
+        (version (get-uint c 4))
+        (at (advance! c 8)))
+    (make-qid :type type
+              :version version
+              :path (or (bytes/uint-ref (c :bytes) at 8) (bytevector-copy (c :bytes) at (+ at 8))))))
+
+(def- (get-many c limit get-one)
+  (let ((count (get-uint c 2)))
+    (when (> count limit) (fail "too many names in a walk"))
+    (for ((_ :range count) (out :collect-array (get-one c))) => out)))
+
+;; --- Writing ----------------------------------------------------------------
+
+(def- (put-uint! c size n)
+  (bytes/uint-set! (c :bytes) (advance! c size) size n))
+
+(def- (put-bytes! c from)
+  (bytevector-copy! (c :bytes) (advance! c (bytevector-length from)) from))
+
+(def- (put-string! c text)
+  (let ((from (string->utf8 text)))
+    (when (> (bytevector-length from) 65535) (fail "text too long"))
+    (put-uint! c 2 (bytevector-length from))
+    (put-bytes! c from)))
+
+(def- (put-data! c data)
+  (put-uint! c 4 (bytevector-length data))
+  (put-bytes! c data))
+
+(def- (put-qid! c qid)
+  (put-uint! c 1 (qid :type))
+  (put-uint! c 4 (qid :version))
+  (let ((path (qid :path)))
+    (if (bytevector? path)
+        (put-bytes! c path)
+        (put-uint! c 8 path))))
+
+(def- (put-many! c values put-one!)
+  (put-uint! c 2 (length values))
+  (for-each (fn (v) (put-one! c v)) values))
+
+(def- (string-size text)
+  (+ 2 (bytevector-length (string->utf8 text))))
+
+(def- (sum-sizes values size-of)
+  (for ((v :in values) (total :sum (size-of v))) => total))
+
+;; --- Types ------------------------------------------------------------------
+
+;; Each is [size-of put! get].
+(def- (uint size)
+  [(fn (_) size) (fn (c n) (put-uint! c size n)) (fn (c) (get-uint c size))])
+
+(def- QID-SIZE 13)
+
+(def- TYPES
+  {:u8 (uint 1)
+   :u16 (uint 2)
+   :u32 (uint 4)
+   :u64 (uint 8)
+   :string [string-size put-string! get-string]
+   :data [(fn (data) (+ 4 (bytevector-length data))) put-data! get-data]
+   :qid [(fn (_) QID-SIZE) put-qid! get-qid]
+   :names [(fn (names) (+ 2 (sum-sizes names string-size)))
+           (fn (c names) (put-many! c names put-string!))
+           (fn (c) (get-many c MAX-NAMES get-string))]
+   :qids [(fn (qids) (+ 2 (* QID-SIZE (length qids))))
+          (fn (c qids) (put-many! c qids put-qid!))
+          (fn (c) (get-many c MAX-NAMES get-qid))]
+   ;; Its size comes twice: once as part of the stat, and once before that.
+   :stat [(fn (stat) (+ 2 (stat-size stat)))
+          (fn (c stat)
+            (put-uint! c 2 (stat-size stat))
+            (put-stat! c stat))
+          (fn (c)
+            (let ((size (get-uint c 2))
+                  (end (+ (c :at) size))
+                  (stat (get-stat c)))
+              (unless (= (c :at) end) (fail "stat has the wrong size"))
+              stat))]})
+
+;; --- Stats ------------------------------------------------------------------
+
+;; The fields of a stat that are numbers, with their sizes, in two runs with
+;; the qid between them. Four texts follow.
+(def- BEFORE-QID [[:type 2] [:dev 4]])
+
+(def- AFTER-QID [[:mode 4] [:atime 4] [:mtime 4] [:length 8]])
+
+(def- TEXTS [:name :uid :gid :muid])
+
+;; What the numbers take, with the size at the start.
+(def- STAT-FIXED 41)
+
+(def- NO-QID (make-qid :type 255 :version NOFID :path (make-bytevector 8 255)))
+
+(def- (stat-size stat)
+  (+ STAT-FIXED (sum-sizes TEXTS (fn (key) (string-size (or (stat key) ""))))))
+
+;; All ones say to leave a number as it is.
+(def- (put-numbers! c stat fields)
+  (for ((field :in fields))
+    (let ((n (stat (field 0)))
+          (size (field 1)))
+      (if (nil? n)
+          (put-bytes! c (make-bytevector size 255))
+          (put-uint! c size n)))))
+
+(def- (get-numbers! c stat fields)
+  (for ((field :in fields))
+    (let ((size (field 1))
+          (at (advance! c size))
+          (ones? (equal? (bytevector-copy (c :bytes) at (+ at size)) (make-bytevector size 255))))
+      (unless ones? (set! (stat (field 0)) (or (bytes/uint-ref (c :bytes) at size) (fail "number too large")))))))
+
+(def- (put-stat! c stat)
+  (put-uint! c 2 (- (stat-size stat) 2))
+  (put-numbers! c stat BEFORE-QID)
+  (put-qid! c (or (stat :qid) NO-QID))
+  (put-numbers! c stat AFTER-QID)
+  (for ((key :in TEXTS))
+    (put-string! c (or (stat key) ""))))
+
+(def- (get-stat c)
+  (let ((size (get-uint c 2))
+        (end (+ (c :at) size))
+        (stat (make-stat)))
+    (get-numbers! c stat BEFORE-QID)
+    (let ((qid (get-qid c)))
+      (unless (and (= (qid :type) 255) (= (qid :version) NOFID) (equal? (qid :path) (NO-QID :path)))
+        (set! (stat :qid) qid)))
+    (get-numbers! c stat AFTER-QID)
+    (for ((key :in TEXTS))
+      (set! (stat key) (get-string c)))
+    (unless (= (c :at) end) (fail "stat has the wrong size"))
+    stat))
+
+(def (encode-stat stat)
+  "The bytes of a stat, as reading a directory returns them."
+  (let ((out (make-bytevector (stat-size stat))))
+    (put-stat! (make-cursor :bytes out :at 0 :end (bytevector-length out)) stat)
+    out))
+
+(def (decode-stats bytes)
+  "The stats in what was read from a directory, as an array."
+  (let ((c (make-cursor :bytes bytes :at 0 :end (bytevector-length bytes)))
+        (out []))
+    (while (< (c :at) (c :end)) (push! out (get-stat c)))
+    out))
+
+;; --- Messages ---------------------------------------------------------------
+
+(def- MESSAGES
+  [[:Tversion 100 [:msize :u32] [:version :string]]
+   [:Rversion 101 [:msize :u32] [:version :string]]
+   [:Tauth 102 [:afid :u32] [:uname :string] [:aname :string]]
+   [:Rauth 103 [:aqid :qid]]
+   [:Tattach 104 [:fid :u32] [:afid :u32] [:uname :string] [:aname :string]]
+   [:Rattach 105 [:qid :qid]]
+   [:Rerror 107 [:ename :string]]
+   [:Tflush 108 [:oldtag :u16]]
+   [:Rflush 109]
+   [:Twalk 110 [:fid :u32] [:newfid :u32] [:names :names]]
+   [:Rwalk 111 [:qids :qids]]
+   [:Topen 112 [:fid :u32] [:mode :u8]]
+   [:Ropen 113 [:qid :qid] [:iounit :u32]]
+   [:Tcreate 114 [:fid :u32] [:name :string] [:perm :u32] [:mode :u8]]
+   [:Rcreate 115 [:qid :qid] [:iounit :u32]]
+   [:Tread 116 [:fid :u32] [:offset :u64] [:count :u32]]
+   [:Rread 117 [:data :data]]
+   [:Twrite 118 [:fid :u32] [:offset :u64] [:data :data]]
+   [:Rwrite 119 [:count :u32]]
+   [:Tclunk 120 [:fid :u32]]
+   [:Rclunk 121]
+   [:Tremove 122 [:fid :u32]]
+   [:Rremove 123]
+   [:Tstat 124 [:fid :u32]]
+   [:Rstat 125 [:stat :stat]]
+   [:Twstat 126 [:fid :u32] [:stat :stat]]
+   [:Rwstat 127]])
+
+;; By name and by number: {:name :number :fields}, with each field as
+;; [key size-of put! get].
+(def- KINDS
+  (for ((m :in MESSAGES)
+        (kinds := {}
+               (let ((kind {:name (m 0)
+                            :number (m 1)
+                            :fields (map (fn (field) (concat [(field 0)] (TYPES (field 1)))) (drop 2 m))}))
+                 (put! kinds (m 0) kind (m 1) kind))))
+    => kinds))
+
+;; Size, type and tag.
+(def- HEADER 7)
+
+(def (encode message)
+  "The bytes of a message, which start with how many there are."
+  (let ((kind (or (get KINDS (message :type)) (fail (str "no message type " (message :type)))))
+        (fields (kind :fields))
+        (size (+ HEADER
+                 (sum-sizes fields
+                            (fn (field)
+                              (let ((value (get message (field 0))))
+                                (when (nil? value) (fail (str (kind :name) " needs " (field 0))))
+                                ((field 1) value))))))
+        (c (make-cursor :bytes (make-bytevector size) :at 0 :end size)))
+    (put-uint! c 4 size)
+    (put-uint! c 1 (kind :number))
+    (put-uint! c 2 (message :tag))
+    (for ((field :in fields))
+      ((field 2) c (message (field 0))))
+    (c :bytes)))
+
+(def (decode bytes)
+  "The message in bytes, which must be all of one. A ninep-error if it isn't right."
+  (let ((c (make-cursor :bytes bytes :at 0 :end (bytevector-length bytes))))
+    (unless (= (get-uint c 4) (c :end)) (fail "message has the wrong size"))
+    (let ((number (get-uint c 1))
+          (tag (get-uint c 2))
+          (kind (or (get KINDS number) (fail (str "no message type " number))))
+          (message {:type (kind :name) :tag tag}))
+      (for ((field :in (kind :fields)))
+        (put! message (field 0) ((field 3) c)))
+      (unless (= (c :at) (c :end)) (fail "message too long"))
+      message)))

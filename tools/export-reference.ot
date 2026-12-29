@@ -16,6 +16,7 @@
 ;; Add a module here with its source path.
 (def- modules
   [{:name 'otium.core :file "lib/otium/core.ot"}
+   {:name 'otium.bytes :file "lib/otium/bytes.ot"}
    {:name 'otium.command :file "lib/otium/command.ot"}
    {:name 'otium.date :file "lib/otium/date.ot"}
    {:name 'otium.extra :file "lib/otium/extra.ot"}

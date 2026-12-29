@@ -20,6 +20,8 @@ case('date', 'tests/date/checks.ot')
 case('random', 'tests/random/checks.ot')
 case('command', 'tests/command/checks.ot')
 case('socket', 'tests/socket/checks.ot')
+case('bytes', 'tests/bytes/checks.ot')
+case('9p messages', 'tests/ninep/message.ot')
 
 
 @test('path')

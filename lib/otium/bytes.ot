@@ -1,0 +1,27 @@
+(ns otium.bytes)
+"Unsigned integers in bytevectors, lowest byte first, as many file formats and
+protocols have them."
+
+;; Integers end at 2^62 - 1, so an eight byte one can be too large. Its highest
+;; byte tells: it has the bits from 2^56 on.
+(def- TOO-HIGH 64)
+
+(def (uint-ref bytes at size)
+  "(bytes/uint-ref bytes at size)\nThe unsigned integer in the size bytes from at on, up to 8. nil when it is more than an Otium integer holds, which only 8 bytes can."
+  (if (and (= size 8) (>= (bytevector-u8-ref bytes (+ at 7)) TOO-HIGH))
+      nil
+      (let loop ((i (- size 1))
+                 (n 0))
+        (if (< i 0)
+            n
+            (loop (- i 1) (+ (* n 256) (bytevector-u8-ref bytes (+ at i))))))))
+
+(def (uint-set! bytes at size n)
+  "(bytes/uint-set! bytes at size n)\nPut n in the size bytes from at on. An error if it doesn't fit."
+  (unless (and (int? n) (>= n 0) (or (= size 8) (< n (bitwise-arithmetic-shift 1 (* 8 size)))))
+    (error (str "bytes/uint-set!: expected an unsigned integer of " size " bytes") n))
+  (let loop ((i 0)
+             (n n))
+    (when (< i size)
+      (bytevector-u8-set! bytes (+ at i) (bitwise-and n 255))
+      (loop (+ i 1) (bitwise-arithmetic-shift n -8)))))

@@ -1,0 +1,181 @@
+;; otium.ninep.message: the bytes here are written out from the manual.
+(require otium.ninep.message :as message)
+(require otium.random :as random)
+(require otium.test :refer (check report))
+
+(def (problem thunk)
+  (try
+    (thunk)
+    :nothing (catch (message/failure? c) (c :message))))
+
+(def (ints . parts)
+  "One bytevector from numbers, texts and bytevectors."
+  (apply bytevector-append
+         (map (fn (p)
+                (cond
+                  ((string? p) (string->utf8 p))
+                  ((bytevector? p) p)
+                  (else (bytevector p))))
+              parts)))
+
+(def ones (make-bytevector 8 255))
+
+(def (first-ones n)
+  (bytevector-copy ones 0 n))
+
+(def qid (message/make-qid :type 128 :version 7 :path 258))
+
+(def qid-bytes (bytevector 128 7 0 0 0 2 1 0 0 0 0 0 0))
+
+;; Tables and records are only equal to themselves, so compare how they print.
+;; Encoding must give the bytes, and decoding them the message.
+(def samples [])
+
+(def (same fields bytes)
+  (push! samples bytes)
+  (check (str (fields :type) " encodes") bytes (message/encode fields))
+  (check (str (fields :type) " decodes") (str fields) (str (message/decode bytes))))
+
+(same {:type :Tversion :tag message/NOTAG :msize 8192 :version "9P2000"}
+      (ints 19 0 0 0 100 255 255 0 32 0 0 6 0 "9P2000"))
+(same {:type :Rversion :tag message/NOTAG :msize 8192 :version "9P2000"}
+      (ints 19 0 0 0 101 255 255 0 32 0 0 6 0 "9P2000"))
+(same {:type :Tauth :tag 1 :afid 2 :uname "phil" :aname ""} (ints 19 0 0 0 102 1 0 2 0 0 0 4 0 "phil" 0 0))
+(same {:type :Rauth :tag 1 :aqid qid} (ints 20 0 0 0 103 1 0 qid-bytes))
+(same {:type :Tattach :tag 1 :fid 0 :afid message/NOFID :uname "é" :aname "/"}
+      (ints 22 0 0 0 104 1 0 0 0 0 0 255 255 255 255 2 0 195 169 1 0 "/"))
+(same {:type :Rattach :tag 1 :qid qid} (ints 20 0 0 0 105 1 0 qid-bytes))
+(same {:type :Rerror :tag 258 :ename "no"} (ints 11 0 0 0 107 2 1 2 0 "no"))
+(same {:type :Tflush :tag 1 :oldtag 513} (ints 9 0 0 0 108 1 0 1 2))
+(same {:type :Rflush :tag 1} (ints 7 0 0 0 109 1 0))
+(same {:type :Twalk :tag 1 :fid 1 :newfid 2 :names ["a" "bc"]}
+      (ints 24 0 0 0 110 1 0 1 0 0 0 2 0 0 0 2 0 1 0 "a" 2 0 "bc"))
+(same {:type :Twalk :tag 1 :fid 1 :newfid 2 :names []} (ints 17 0 0 0 110 1 0 1 0 0 0 2 0 0 0 0 0))
+(same {:type :Rwalk :tag 1 :qids [qid qid]} (ints 35 0 0 0 111 1 0 2 0 qid-bytes qid-bytes))
+(same {:type :Topen :tag 1 :fid 1 :mode 17} (ints 12 0 0 0 112 1 0 1 0 0 0 17))
+(same {:type :Ropen :tag 1 :qid qid :iounit 4096} (ints 24 0 0 0 113 1 0 qid-bytes 0 16 0 0))
+(same {:type :Tcreate :tag 1 :fid 1 :name "d" :perm 2147484141 :mode 0}
+      (ints 19 0 0 0 114 1 0 1 0 0 0 1 0 "d" 237 1 0 128 0))
+(same {:type :Rcreate :tag 1 :qid qid :iounit 0} (ints 24 0 0 0 115 1 0 qid-bytes 0 0 0 0))
+(same {:type :Tread :tag 1 :fid 1 :offset 4294967296 :count 100}
+      (ints 23 0 0 0 116 1 0 1 0 0 0 0 0 0 0 1 0 0 0 100 0 0 0))
+(same {:type :Rread :tag 1 :data (bytevector 0 255)} (ints 13 0 0 0 117 1 0 2 0 0 0 0 255))
+(same {:type :Twrite :tag 1 :fid 1 :offset 3 :data (string->utf8 "hi")}
+      (ints 25 0 0 0 118 1 0 1 0 0 0 3 0 0 0 0 0 0 0 2 0 0 0 "hi"))
+(same {:type :Rwrite :tag 1 :count 2} (ints 11 0 0 0 119 1 0 2 0 0 0))
+(same {:type :Tclunk :tag 1 :fid 1} (ints 11 0 0 0 120 1 0 1 0 0 0))
+(same {:type :Rclunk :tag 1} (ints 7 0 0 0 121 1 0))
+(same {:type :Tremove :tag 1 :fid 1} (ints 11 0 0 0 122 1 0 1 0 0 0))
+(same {:type :Rremove :tag 1} (ints 7 0 0 0 123 1 0))
+(same {:type :Tstat :tag 1 :fid 1} (ints 11 0 0 0 124 1 0 1 0 0 0))
+(same {:type :Rwstat :tag 1} (ints 7 0 0 0 127 1 0))
+
+;; --- Stats ------------------------------------------------------------------
+
+(def stat
+  (message/make-stat :type 0
+                     :dev 0
+                     :qid qid
+                     :mode 493
+                     :atime 1
+                     :mtime 2
+                     :length 3
+                     :name "file"
+                     :uid "u"
+                     :gid "g"
+                     :muid ""))
+
+(def stat-bytes
+  (ints 53 0 0 0 0 0 0 0 qid-bytes 237 1 0 0 1 0 0 0 2 0 0 0 3 0 0 0 0 0 0 0 4 0 "file" 1 0 "u" 1 0 "g" 0 0))
+
+(same {:type :Rstat :tag 1 :stat stat} (ints 64 0 0 0 125 1 0 55 0 stat-bytes))
+(check stat-bytes (message/encode-stat stat))
+(check (str [stat stat]) (str (message/decode-stats (bytevector-append stat-bytes stat-bytes))))
+(check [] (message/decode-stats (bytevector)))
+
+;; A request that only renames: everything else is all ones, or an empty text.
+(def rename
+  (ints 63
+        0
+        0
+        0
+        126
+        1
+        0
+        1
+        0
+        0
+        0
+        50
+        0
+        48
+        0
+        (first-ones 6)
+        ones
+        (first-ones 5)
+        ones
+        ones
+        (first-ones 4)
+        1
+        0
+        "n"
+        0
+        0
+        0
+        0
+        0
+        0))
+
+(push! samples rename)
+(check "Twstat encodes" rename (message/encode {:type :Twstat :tag 1 :fid 1 :stat (message/make-stat :name "n")}))
+(let ((changes ((message/decode rename) :stat)))
+  (check ["n" "" nil nil nil nil]
+         [(changes :name) (changes :uid) (changes :qid) (changes :mode) (changes :mtime) (changes :length)]))
+
+;; --- Numbers past the largest integer ---------------------------------------
+
+(def far (ints 20 0 0 0 105 1 0 0 0 0 0 0 1 2 3 4 5 6 7 255))
+
+(push! samples far)
+(check (bytevector 1 2 3 4 5 6 7 255) (((message/decode far) :qid) :path))
+(check "keeps a large path" far (message/encode (message/decode far)))
+(check "number too large" (problem (fn () (message/decode (ints 23 0 0 0 116 1 0 1 0 0 0 0 0 0 0 0 0 0 64 100 0 0 0)))))
+
+;; --- Bad messages -----------------------------------------------------------
+
+(def (bad expected bytes)
+  (check expected (problem (fn () (message/decode bytes)))))
+
+(bad "message too short" (bytevector))
+(bad "message has the wrong size" (ints 8 0 0 0 109 1 0))
+(bad "message too long" (ints 8 0 0 0 109 1 0 0))
+(bad "no message type 106" (ints 7 0 0 0 106 1 0))
+(bad "message too short" (ints 11 0 0 0 107 1 0 3 0 "no"))
+(bad "text is not UTF-8" (ints 10 0 0 0 107 1 0 1 0 255))
+(bad "text has a NUL" (ints 10 0 0 0 107 1 0 1 0 0))
+(bad "too many names in a walk" (bytevector-append (ints 51 0 0 0 110 1 0 1 0 0 0 2 0 0 0 17 0) (make-bytevector 34 0)))
+(bad "stat has the wrong size" (ints 64 0 0 0 125 1 0 54 0 stat-bytes))
+(bad "message too short" (ints 13 0 0 0 117 1 0 255 255 255 255 0 0))
+
+(check ":Tread needs :fid" (problem (fn () (message/encode {:type :Tread :tag 1 :offset 0 :count 1}))))
+(check "text too long" (problem (fn () (message/encode {:type :Rerror :tag 1 :ename (string-repeat "x" 65536)}))))
+
+;; Cut short or damaged, a message is a ninep-error or another message, never
+;; any other error.
+(def (with-size bytes)
+  (let ((out (bytevector-copy bytes)))
+    (when (>= (bytevector-length out) 4)
+      (bytevector-u8-set! out 0 (modulo (bytevector-length out) 256))
+      (bytevector-u8-set! out 1 (quotient (bytevector-length out) 256)))
+    out))
+
+(for ((bytes :in samples))
+  (let ((size (bytevector-length bytes)))
+    (dotimes (n size)
+      (check "cut short" #t (string? (problem (fn () (message/decode (with-size (bytevector-copy bytes 0 n))))))))
+    (dotimes (_ 40)
+      (let ((damaged (bytevector-copy bytes)))
+        (bytevector-u8-set! damaged (+ 4 (random/integer (- size 4))) (random/integer 256))
+        (problem (fn () (message/decode damaged)))))))
+
+(report "9p messages")

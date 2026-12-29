@@ -1,0 +1,33 @@
+;; otium.bytes
+(require otium.bytes :as bytes)
+(require otium.test :refer (check fails? report))
+
+(def b (bytevector 1 2 3 4 5 6 7 8))
+
+(check 1 (bytes/uint-ref b 0 1))
+(check 513 (bytes/uint-ref b 0 2))
+(check 0x04030201 (bytes/uint-ref b 0 4))
+(check 0x0807060504030201 (bytes/uint-ref b 0 8))
+(check 0x0706 (bytes/uint-ref b 5 2))
+(check 4294967295 (bytes/uint-ref (make-bytevector 4 255) 0 4))
+(check "outside" #t (fails? (fn () (bytes/uint-ref b 7 2))))
+
+;; The largest Otium integer, and one more.
+(def largest 4611686018427387903)
+
+(check largest (bytes/uint-ref (bytevector 255 255 255 255 255 255 255 63) 0 8))
+(check nil (bytes/uint-ref (bytevector 0 0 0 0 0 0 0 64) 0 8))
+(check nil (bytes/uint-ref (make-bytevector 8 255) 0 8))
+
+(for ((size :in '(1 2 4 8)) (most :in (list 255 65535 4294967295 largest)))
+  (for ((n :in (list 0 1 most)))
+    (let ((out (make-bytevector (+ size 2) 9)))
+      (bytes/uint-set! out 1 size n)
+      (check n (bytes/uint-ref out 1 size))
+      (check "neighbours" [9 9] [(get out 0) (get out (+ size 1))])))
+  (check "negative" #t (fails? (fn () (bytes/uint-set! (make-bytevector 8) 0 size -1))))
+  (check "a float" #t (fails? (fn () (bytes/uint-set! (make-bytevector 8) 0 size 1.0)))))
+(for ((size :in '(1 2 4)) (n :in '(256 65536 4294967296)))
+  (check "too large" #t (fails? (fn () (bytes/uint-set! (make-bytevector 8) 0 size n)))))
+
+(report "bytes")

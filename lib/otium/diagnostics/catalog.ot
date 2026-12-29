@@ -278,6 +278,22 @@
             :explanation "A named helper that does not depend on enclosing local bindings can be a private top-level definition. This reduces nesting and makes its independence explicit. Keep it local with a suppression when that makes the code easier to read. This rule checks explicit named function definitions after macro expansion; it skips ambiguous source locations and reassigned helpers. It does not suggest lifting groups of mutually dependent helpers."
             :example "(def (calculate)\n  (def (plus a b) (+ a b))\n  (plus 2 2))"
             :fixed "(def- (plus a b) (+ a b))\n\n(def (calculate)\n  (plus 2 2))"}
+   "L0003" {:title "let whose whole body is another let"
+            :name "nested-let"
+            :group :style
+            :level :warn
+            :message "this `let` is the whole body of the `let` around it; bind its names there"
+            :explanation "Plain `let` binds in order, so each initializer sees the names before it. A `let` whose body is nothing but another `let` can list all the bindings at once and save a level of nesting. The rule does not fire when there is other code between the two, or when the inner `let` rebinds a name from the outer one."
+            :example "(let ((width (measure text)))\n  (let ((height (* width ratio)))\n    (area width height)))"
+            :fixed "(let ((width (measure text))\n      (height (* width ratio)))\n  (area width height))"}
+   "L0004" {:title "when, unless or one-armed if of a not"
+            :name "negated-condition"
+            :group :style
+            :level :warn
+            :message "`({form} (not ...))` reads more simply as `({replacement} ...)`"
+            :explanation "`unless` is `when` with the test negated, and the other way round, and an `if` with no else is a `when`. Writing the opposite form drops the `not`. An `if` with both branches is not reported, since putting one case first may read better, and `not` used elsewhere, such as to turn a value into a boolean, is fine."
+            :example "(when (not (ready? job)) (wait job))"
+            :fixed "(unless (ready? job) (wait job))"}
    "L0101" {:title "Scheme or Clojure definition form"
             :name "foreign-definition"
             :group :foreign
@@ -414,6 +430,22 @@
             :explanation "Runtime rest parameters collect extra arguments into a list. In frequently called functions this creates avoidable allocation. Use &optional (name default) for a bounded set of positional arguments. Keep genuinely variadic APIs with a documented lint suppression. This rule checks fn, def and def- in dotted, & and single-symbol forms; macro parameter lists are exempt."
             :example "(def (paint node . colors) (draw node (if (null? colors) :white (car colors))))"
             :fixed "(def (paint node &optional (color :white)) (draw node color))"}
+   "L0402" {:title "loop grows a value by copying it"
+            :name "append-in-loop"
+            :group :performance
+            :level :warn
+            :message "`{op}` copies all of `{name}` on every pass, so the loop takes time quadratic in its length"
+            :explanation "`append`, `string-append` and `concat` build a new value holding everything in their first argument. Assigning the result back to the same name on each pass of a `while`, `for`, `dotimes`, named `let`, or the function given to `for-each`, `map`, `filter` or `reduce`, or passing it to the next pass of a named `let`, copies the whole value each time. Push onto an array, collect with `for`, `cons` onto a list and reverse it at the end, or write strings into a `buffer`."
+            :example "(let ((out '()))\n  (for-each (fn (x) (set! out (append out (list (* x x))))) xs)\n  out)"
+            :fixed "(for ((x :in xs) (out :collect (* x x))) => out)"}
+   "L0403" {:title "for-each sets a flag instead of stopping"
+            :name "for-each-search"
+            :group :performance
+            :level :warn
+            :message "this `for-each` only notes that an element passed a test, and keeps going after it finds one"
+            :explanation "A `for-each` whose function only sets a variable to a constant when a test passes is a search, but it walks the whole sequence even after the answer is known. `exists` and `find` stop at the first match, and `member` does for `equal?` elements."
+            :example "(let ((found #f))\n  (for-each (fn (x) (when (negative? x) (set! found #t))) xs)\n  found)"
+            :fixed "(exists negative? xs)"}
    "L0501" {:title "nothing uses a definition"
             :name "unused-definition"
             :group :program

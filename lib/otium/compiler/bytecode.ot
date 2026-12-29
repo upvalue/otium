@@ -186,14 +186,14 @@
   (when (or (> a 65535) (> b 65535) (> k 65535)) (fail "function too large"))
   (let ((words (code-words c))
         (points (code-points c))
-        (off (code-offset c)))
-    (let ((pc (quotient (length words) 5))
-          (n (length points)))
-      (when (or (= n 0) (not (= (get points (- n 1)) off)))
-        (push! points pc)
-        (push! points off))
-      (push! words op x a b k)
-      pc)))
+        (off (code-offset c))
+        (pc (quotient (length words) 5))
+        (n (length points)))
+    (when (or (= n 0) (not (= (get points (- n 1)) off)))
+      (push! points pc)
+      (push! points off))
+    (push! words op x a b k)
+    pc))
 
 ;; An instruction with a 32-bit operand in b and c.
 (def- (emit-bc! c op a bc)
@@ -212,16 +212,16 @@
 ;; since start, unless a jump lands after it.
 (def- (drop-unused! c start t)
   (let ((words (code-words c))
-        (points (code-points c)))
-    (let ((n (here c)))
-      (when (and (> n start) (< (code-label c) n))
-        (let ((op (get words (* (- n 1) 5))))
-          (when (and (or (= op op-imm) (= op op-const) (= op op-move)) (= (get words (+ (* (- n 1) 5) 2)) t))
-            (dotimes (i 5)
-              (pop! words))
-            (when (= (get points (- (length points) 2)) (- n 1))
-              (pop! points)
-              (pop! points))))))))
+        (points (code-points c))
+        (n (here c)))
+    (when (and (> n start) (< (code-label c) n))
+      (let ((op (get words (* (- n 1) 5))))
+        (when (and (or (= op op-imm) (= op op-const) (= op op-move)) (= (get words (+ (* (- n 1) 5) 2)) t))
+          (dotimes (i 5)
+            (pop! words))
+          (when (= (get points (- (length points) 2)) (- n 1))
+            (pop! points)
+            (pop! points)))))))
 
 (def- (patch-all! c jumps)
   (for ((at :in jumps))
@@ -655,17 +655,17 @@
   (let ((saved (code-top c))
         (n (length args))
         (temps []))
-    (let ((last (and (> n 0) (get args (- n 1)))))
-      (let ((in-place (and last (or (leaf? last) (eq? (get last 0) :prim)))))
-        (dotimes (i n)
-          (let ((a (get args i))
-                (r (+ first i)))
-            (cond
-              ((same-register? c a r) (push! temps #f))
-              ((and in-place (= i (- n 1))) (expr! c a r #f) (push! temps #f))
-              (else (let ((t (next-reg! c)))
-                      (expr! c a t #f)
-                      (push! temps t))))))))
+    (let ((last (and (> n 0) (get args (- n 1))))
+          (in-place (and last (or (leaf? last) (eq? (get last 0) :prim)))))
+      (dotimes (i n)
+        (let ((a (get args i))
+              (r (+ first i)))
+          (cond
+            ((same-register? c a r) (push! temps #f))
+            ((and in-place (= i (- n 1))) (expr! c a r #f) (push! temps #f))
+            (else (let ((t (next-reg! c)))
+                    (expr! c a t #f)
+                    (push! temps t)))))))
     (dotimes (i n)
       (when (get temps i) (move! c (+ first i) (get temps i))))
     (set-code-top! c saved)
@@ -684,13 +684,13 @@
   (constant! c nil dst tail))
 
 (def- (seq! c node dst tail)
-  (let ((nodes (get node 2)))
-    (let ((n (length nodes)))
-      (dotimes (i (- n 1))
-        (effect! c (get nodes i)))
-      (if (= n 0)
-          (constant! c nil dst tail)
-          (expr! c (get nodes (- n 1)) dst tail)))))
+  (let ((nodes (get node 2))
+        (n (length nodes)))
+    (dotimes (i (- n 1))
+      (effect! c (get nodes i)))
+    (if (= n 0)
+        (constant! c nil dst tail)
+        (expr! c (get nodes (- n 1)) dst tail))))
 
 ;; Compile node for its effects only.
 (def- (effect! c node)
@@ -759,25 +759,25 @@
 ;; reading it before.
 (def- (global-call! c cell args dst tail)
   (let ((saved (code-top c))
-        (n (length args)))
-    (let ((base (call-base! c dst tail))
-          (direct (and (<= n 255) (all? (fn (a) (simple? c a)) args))))
-      (unless direct (emit-bc! c op-global base (cell! c cell)))
-      (for ((a :in args))
-        (expr! c a (next-reg! c) #f))
-      (if direct
-          (begin
-            (emit! c
-                   (if tail
-                       op-tail-call-global
-                       op-call-global)
-                   n
-                   base
-                   (lo16 (cell! c cell))
-                   (hi16 (cell! c cell)))
-            (set-code-top! c saved)
-            (unless tail (move! c dst base)))
-          (call-end! c base n saved dst tail)))))
+        (n (length args))
+        (base (call-base! c dst tail))
+        (direct (and (<= n 255) (all? (fn (a) (simple? c a)) args))))
+    (unless direct (emit-bc! c op-global base (cell! c cell)))
+    (for ((a :in args))
+      (expr! c a (next-reg! c) #f))
+    (if direct
+        (begin
+          (emit! c
+                 (if tail
+                     op-tail-call-global
+                     op-call-global)
+                 n
+                 base
+                 (lo16 (cell! c cell))
+                 (hi16 (cell! c cell)))
+          (set-code-top! c saved)
+          (unless tail (move! c dst base)))
+        (call-end! c base n saved dst tail))))
 
 ;; A builtin by value, which a redefined global of the same name doesn't
 ;; change: a literal the unit's builtins name.
@@ -978,11 +978,11 @@
       (when (and rest (boxed? rest)) (emit! c op-box 0 (get (code-regs c) (cv/var-id rest)) 0 0))
       (dotimes (i (length optionals))
         (let ((slot (+ first-optional i))
-              (pair (get optionals i)))
-          (let ((present (emit-bc! c op-jbound slot 0)))
-            (expr! c (get pair 1) slot #f)
-            (patch! c present (here c))
-            (bind! c (get pair 0) slot)))))
+              (pair (get optionals i))
+              (present (emit-bc! c op-jbound slot 0)))
+          (expr! c (get pair 1) slot #f)
+          (patch! c present (here c))
+          (bind! c (get pair 0) slot))))
     (expr! c (cv/fn-body info) (next-reg! c) #t)
     (put! (unit-functions unit)
           index

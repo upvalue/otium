@@ -115,14 +115,14 @@ secret link; make those from random/bytes."
 (def (v7)
   "A UUID that starts with the time and is random after that. Each one sorts after those this program made before it."
   (let ((bytes (random/bytes 16))
-        (tick (tick!)))
-    (let ((millisecond (quotient tick 4096))
-          (part (modulo tick 4096)))
-      (for ((i :range 5 -1 -1) (rest := millisecond (quotient rest 256)))
-        (bytevector-u8-set! bytes i (modulo rest 256)))
-      (bytevector-u8-set! bytes 6 (quotient part 256))
-      (bytevector-u8-set! bytes 7 (modulo part 256))
-      (from-bytes (mark! bytes 7)))))
+        (tick (tick!))
+        (millisecond (quotient tick 4096))
+        (part (modulo tick 4096)))
+    (for ((i :range 5 -1 -1) (rest := millisecond (quotient rest 256)))
+      (bytevector-u8-set! bytes i (modulo rest 256)))
+    (bytevector-u8-set! bytes 6 (quotient part 256))
+    (bytevector-u8-set! bytes 7 (modulo part 256))
+    (from-bytes (mark! bytes 7))))
 
 ;; --- Looking inside ---------------------------------------------------------
 

@@ -33,10 +33,10 @@
 
 (def (timed pass thunk)
   (if times?
-      (let ((start (current-jiffy)))
-        (let ((result (thunk)))
-          (put! times pass (+ (get times pass 0) (- (current-jiffy) start)))
-          result))
+      (let ((start (current-jiffy))
+            (result (thunk)))
+        (put! times pass (+ (get times pass 0) (- (current-jiffy) start)))
+        result)
       (thunk)))
 
 ;; Seconds spent in each pass so far, by name, when OTIUM_OPT_TIMES=1.
@@ -98,17 +98,17 @@
 
 (def (compile-info info)
   (timed :types (fn () (optimize info)))
-  (let ((lowered (timed :lower (fn () (lower/lower-top info)))))
-    (let ((u (get lowered 0))
-          (contexts (get lowered 1)))
-      (when sizes?
-        (for ((fc :in contexts))
-          (display-to (current-error-port)
-                      (str "size " (convert/fn-name (lower/fc-info fc)) " " (length (lower/fc-code fc)) "\n"))))
-      (timed :allocate (fn ()
-                         (for ((fc :in contexts))
-                           (alloc/allocate fc))))
-      (timed :emit (fn () (emit/emit-unit u contexts))))))
+  (let ((lowered (timed :lower (fn () (lower/lower-top info))))
+        (u (get lowered 0))
+        (contexts (get lowered 1)))
+    (when sizes?
+      (for ((fc :in contexts))
+        (display-to (current-error-port)
+                    (str "size " (convert/fn-name (lower/fc-info fc)) " " (length (lower/fc-code fc)) "\n"))))
+    (timed :allocate (fn ()
+                       (for ((fc :in contexts))
+                         (alloc/allocate fc))))
+    (timed :emit (fn () (emit/emit-unit u contexts)))))
 
 ;; The closure that runs a compiled top-level form.
 (def (install-top form)

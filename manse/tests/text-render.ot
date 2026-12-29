@@ -47,16 +47,16 @@
     (let ((offset (u32 10))
           (width (u32 18))
           (height (u32 22))
-          (bpp (quotient (u16 28) 8)))
+          (bpp (quotient (u16 28) 8))
+          (stride (* 4 (quotient (+ (* width bpp) 3) 4))))
       ;; SDL writes bottom-up rows; positive height means bottom-up.
-      (let ((stride (* 4 (quotient (+ (* width bpp) 3) 4))))
-        (list width
-              height
-              (fn (x y)
-                (let ((at (+ offset (* (- height 1 y) stride) (* x bpp))))
-                  (+ (bytevector-u8-ref bytes at)
-                     (* 256 (bytevector-u8-ref bytes (+ at 1)))
-                     (* 65536 (bytevector-u8-ref bytes (+ at 2)))))))))))
+      (list width
+            height
+            (fn (x y)
+              (let ((at (+ offset (* (- height 1 y) stride) (* x bpp))))
+                (+ (bytevector-u8-ref bytes at)
+                   (* 256 (bytevector-u8-ref bytes (+ at 1)))
+                   (* 65536 (bytevector-u8-ref bytes (+ at 2))))))))))
 
 (def pixel nil)
 

@@ -282,7 +282,7 @@
   (let ((object (gensym "object"))
         (names (car (cdr (cdr form))))
         (value (gensym "value")))
-    (if (not (and (list? names) (exp-every? symbol? names))) (exp-fail "E0101" "with-slots: expected slot names" form))
+    (unless (and (list? names) (exp-every? symbol? names)) (exp-fail "E0101" "with-slots: expected slot names" form))
     (exp-expr (list 'let
                     (list (list object (car (cdr form))))
                     (cons 'symbol-macrolet
@@ -324,8 +324,8 @@
 (def- (exp-symbol-macrolet form scope)
   (exp-shape! form 2 #f)
   (let ((bs (car (cdr form))))
-    (if (not (and (list? bs) (exp-every? exp-symbol-binding? bs)))
-        (exp-fail "E0102" "symbol-macrolet: expected ((name expansion [(parameter write-form)]) ...)" form))
+    (unless (and (list? bs) (exp-every? exp-symbol-binding? bs))
+      (exp-fail "E0102" "symbol-macrolet: expected ((name expansion [(parameter write-form)]) ...)" form))
     (let ((forms (exp-body (cdr (cdr form)) (exp-symbol-scope bs scope form))))
       (cond
         ((exp-any? exp-definition? forms) (cons 'let (cons '() forms)))
@@ -359,8 +359,8 @@
   (if (null? ps)
       '()
       (begin
-        (if (not (and (pair? ps) (exp-length-between? (car ps) 2 2)))
-            (exp-fail "E0103" "macroexpand: expected (name default) after &optional" form))
+        (unless (and (pair? ps) (exp-length-between? (car ps) 2 2))
+          (exp-fail "E0103" "macroexpand: expected (name default) after &optional" form))
         (let ((binding (car ps))
               (name (exp-param! (car binding) seen form))
               (default (exp-expr (car (cdr binding)) (exp-append seen scope))))
@@ -453,12 +453,12 @@
       (let ((f (car forms)))
         (cond
           ((exp-head-is? f 'catch)
-           (if (not (exp-length-between? f 2 #f))
-               (exp-fail "E0108" "try: expected (catch name body...) or (catch (predicate name) body...)" f))
+           (unless (exp-length-between? f 2 #f)
+             (exp-fail "E0108" "try: expected (catch name body...) or (catch (predicate name) body...)" f))
            (let ((guard (car (cdr f)))
                  (all? (symbol? guard)))
-             (if (not (or all? (and (exp-length-between? guard 2 2) (symbol? (car (cdr guard))))))
-                 (exp-fail "E0108" "try: expected (catch name body...) or (catch (predicate name) body...)" f))
+             (unless (or all? (and (exp-length-between? guard 2 2) (symbol? (car (cdr guard)))))
+               (exp-fail "E0108" "try: expected (catch name body...) or (catch (predicate name) body...)" f))
              (let ((pred (if all?
                              '(fn (_) #t)
                              (car guard)))
@@ -479,8 +479,8 @@
         (cons (exp-expr (car (cdr form)) scope) (exp-map (fn (c) (exp-restart-clause c scope)) (cdr (cdr form))))))
 
 (def- (exp-restart-clause c scope)
-  (if (not (and (exp-length-between? c 2 #f) (symbol? (car c))))
-      (exp-fail "E0101" "restart-case: expected (name [description] parameters body...)" c))
+  (unless (and (exp-length-between? c 2 #f) (symbol? (car c)))
+    (exp-fail "E0101" "restart-case: expected (name [description] parameters body...)" c))
   (let ((described (exp-doc? (cdr c)))
         (rest (if described
                   (cdr (cdr c))
@@ -666,8 +666,8 @@
         (values (if doc
                     (cdr rest)
                     rest)))
-    (if (not (exp-length-between? values 1 1))
-        (exp-fail "E0101" "macroexpand: expected one value after an optional docstring" form))
+    (unless (exp-length-between? values 1 1)
+      (exp-fail "E0101" "macroexpand: expected one value after an optional docstring" form))
     (let ((value (exp-expr (car values) scope)))
       (if doc
           (list (car form) name (car rest) value)
@@ -800,7 +800,7 @@
                     (cdr (cdr form))
                     '()))
         (parent 'otium.core/Object))
-    (if (not (symbol? name)) (exp-declaration-error "class declaration requires a top-level name" form form #t))
+    (unless (symbol? name) (exp-declaration-error "class declaration requires a top-level name" form form #t))
     (exp-top-name! name form)
     (if (and (pair? fields) (eq? (car fields) :is))
         (if (pair? (cdr fields))
@@ -829,8 +829,8 @@
   (let ((slot (if (pair? p)
                   (car p)
                   p)))
-    (if (not (and (symbol? slot) (or (not (pair? p)) (list? p))))
-        (exp-declaration-error "invalid slot declaration" p form #f))
+    (unless (and (symbol? slot) (or (not (pair? p)) (list? p)))
+      (exp-declaration-error "invalid slot declaration" p form #f))
     (exp-slot-options (if (pair? p)
                           (cdr p)
                           '())
@@ -843,7 +843,7 @@
             (init (car (cdr entry)))
             (state (car (cdr (cdr entry))))
             (getter (car (cdr (cdr (cdr entry))))))
-        (if (not (pair? (cdr options))) (exp-declaration-error "missing slot option value" option form #f))
+        (unless (pair? (cdr options)) (exp-declaration-error "missing slot option value" option form #f))
         (let ((value (car (cdr options))))
           (exp-slot-options (cdr (cdr options))
                             (cond
@@ -901,8 +901,8 @@
     (let ((sig (if (pair? signature)
                    (car signature)
                    #f)))
-      (if (not (and (pair? sig) (list? sig))) (exp-declaration-error "expected a generic signature" form form #t))
-      (if (not (symbol? (car sig))) (exp-declaration-error "generic name must be a symbol" (car sig) form #t))
+      (unless (and (pair? sig) (list? sig)) (exp-declaration-error "expected a generic signature" form form #t))
+      (unless (symbol? (car sig)) (exp-declaration-error "generic name must be a symbol" (car sig) form #t))
       (let ((params (exp-generic-params (cdr sig) method '() form)))
         (cond
           (method (exp-method (car sig) params (cdr signature) around form))
@@ -945,12 +945,12 @@
         (let ((binding (if (pair? (cdr forms))
                            (car (cdr forms))
                            #f)))
-          (if (not (and (symbol? binding)
-                        (not (eq? binding '&))
-                        (not (eq? binding '&optional))
-                        (not (exp-slash? binding))))
-              (exp-declaration-error "next method needs a local binding name" forms form #f))
-          (if (not (pair? (cdr (cdr forms)))) (exp-declaration-error "next method needs a body" forms form #f))
+          (unless (and (symbol? binding)
+                       (not (eq? binding '&))
+                       (not (eq? binding '&optional))
+                       (not (exp-slash? binding)))
+            (exp-declaration-error "next method needs a local binding name" forms form #f))
+          (unless (pair? (cdr (cdr forms))) (exp-declaration-error "next method needs a body" forms form #f))
           (if (exp-memq binding names) (exp-declaration-error "next binding conflicts with parameter" binding form #f))
           (list 'otium.core/%define-method
                 name

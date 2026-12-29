@@ -183,9 +183,9 @@
 (def (primitive-of form site)
   (let ((head (car form)))
     (when (and (symbol? head) (not (lookup (site-env site) head)) (not (improper? form)))
-      (let ((cell (%native-cell head)))
-        (let ((builtin (%native-cell-builtin cell)))
-          (when (and builtin (known/prim? builtin (length (cdr form)))) builtin))))))
+      (let ((cell (%native-cell head))
+            (builtin (%native-cell-builtin cell)))
+        (when (and builtin (known/prim? builtin (length (cdr form)))) builtin)))))
 
 ;; Special forms are recognized by name even where a local shadows it, as in
 ;; compiler.c; primitives only where nothing does.
@@ -536,22 +536,22 @@
 ;; --- let and loops -----------------------------------------------------------
 
 (def (let-form form args site off)
-  (let ((name (and (pair? args) (symbol? (car args)) (car args))))
-    (let ((bindings (if name
-                        (and (pair? (cdr args)) (car (cdr args)))
-                        (and (pair? args) (car args))))
-          (body (if name
-                    (and (pair? (cdr args)) (cdr (cdr args)))
-                    (and (pair? args) (cdr args)))))
-      (cond
-        ((not (and (or (pair? bindings) (null? bindings)) (not (improper? bindings))))
-         (fail "let needs a binding list" form off))
-        ((find (fn (b) (not (and (pair? b) (symbol? (car b)) (pair? (cdr b)) (null? (cdr (cdr b)))))) bindings)
-         (fail "let binding needs a name and initializer"
-               (find (fn (b) (not (and (pair? b) (symbol? (car b)) (pair? (cdr b)) (null? (cdr (cdr b)))))) bindings)
-               off))
-        (name (named-let name bindings body site off))
-        (else (plain-let bindings body site off))))))
+  (let ((name (and (pair? args) (symbol? (car args)) (car args)))
+        (bindings (if name
+                      (and (pair? (cdr args)) (car (cdr args)))
+                      (and (pair? args) (car args))))
+        (body (if name
+                  (and (pair? (cdr args)) (cdr (cdr args)))
+                  (and (pair? args) (cdr args)))))
+    (cond
+      ((not (and (or (pair? bindings) (null? bindings)) (not (improper? bindings))))
+       (fail "let needs a binding list" form off))
+      ((find (fn (b) (not (and (pair? b) (symbol? (car b)) (pair? (cdr b)) (null? (cdr (cdr b)))))) bindings)
+       (fail "let binding needs a name and initializer"
+             (find (fn (b) (not (and (pair? b) (symbol? (car b)) (pair? (cdr b)) (null? (cdr (cdr b)))))) bindings)
+             off))
+      (name (named-let name bindings body site off))
+      (else (plain-let bindings body site off)))))
 
 (def (plain-let bindings body site off)
   (let ((vars [])
@@ -565,11 +565,11 @@
     [:let off vars inits (body-forms body (with-site (scope site) :env env :definitions #t) off)]))
 
 (def (named-let name bindings body site off)
-  (let ((ctx (site-ctx site)))
-    (let ((index (next-loop-index ctx)))
-      (if (or (get (ctx :escaped) index) (assigned-in? name body))
-          (loop-function name bindings body site off)
-          (inline-loop name bindings body site off index)))))
+  (let ((ctx (site-ctx site))
+        (index (next-loop-index ctx)))
+    (if (or (get (ctx :escaped) index) (assigned-in? name body))
+        (loop-function name bindings body site off)
+        (inline-loop name bindings body site off index))))
 
 ;; A loop in the enclosing function. Initializers see the outer scope.
 (def (inline-loop name bindings body site off index)
@@ -610,24 +610,21 @@
         (inits (map (fn (b) (expression (car (cdr b)) (non-tail site) off)) bindings)))
     (if (assigned-in? name body)
         ;; An assigned loop name is a real binding the function captures.
-        (let ((var (new-var name (site-fn site) #f)))
-          (let ((inner (with-site site :env (bind (site-env site) name var))))
-            (let ((info (lambda-form params body inner off name nil)))
-              (set-var-initialized! var #t)
-              (let ((temps (map (fn (p) (new-var p (site-fn site) #t)) params)))
-                [:let off
-                 (list-to-array temps)
-                 (list-to-array inits)
-                 [:let off
-                  [var]
-                  [[:fn off info]]
-                  [:call off
-                   [:lref off var #f]
-                   (list-to-array (map (fn (t) [:lref off t #f]) temps))
-                   (site-tail site)]]]))))
-        (let ((self (new-var name (site-fn site) #t)))
-          (let ((info (lambda-form params body site off name self)))
-            [:call off [:fn off info] (list-to-array inits) (site-tail site)])))))
+        (let ((var (new-var name (site-fn site) #f))
+              (inner (with-site site :env (bind (site-env site) name var)))
+              (info (lambda-form params body inner off name nil)))
+          (set-var-initialized! var #t)
+          (let ((temps (map (fn (p) (new-var p (site-fn site) #t)) params)))
+            [:let off
+             (list-to-array temps)
+             (list-to-array inits)
+             [:let off
+              [var]
+              [[:fn off info]]
+              [:call off [:lref off var #f] (list-to-array (map (fn (t) [:lref off t #f]) temps)) (site-tail site)]]]))
+        (let ((self (new-var name (site-fn site) #t))
+              (info (lambda-form params body site off name self)))
+          [:call off [:fn off info] (list-to-array inits) (site-tail site)]))))
 
 (def (while-form form args site off)
   (if (null? args)
@@ -640,56 +637,53 @@
 
 (def (call form site off)
   (let ((head (car form))
-        (args (cdr form)))
-    (let ((var (and (symbol? head) (lookup (site-env site) head))))
-      (cond
-        ((and var
-              (var-loop var)
-              (memq (var-loop var) (site-loops site))
-              (= (length args) (length ((var-loop var) :vars))))
-         [:recur off (var-loop var) (list-to-array (map (fn (a) (expression a (non-tail site) off)) args))])
-        ((and (symbol? head)
-              (not var)
-              (record-construction (%native-cell head) args)
-              (options/rewrite? "records:make" off))
-         (expression (record-construction (%native-cell head) args) site off))
-        ((and (symbol? head) (not var))
-         (let ((cell (%native-cell head)))
-           (let ((builtin (%native-cell-builtin cell))
-                 (nodes (list-to-array (map (fn (a) (expression a (non-tail site) off)) args))))
-             (cond
-               ((eq? builtin 'eval) [:call off [:evaluator off] nodes (site-tail site)])
-               ((transform? "list" (eq? builtin 'list) cell (<= 1 (length nodes) 6) off)
-                (fold-right (fn (n tail) [:prim off 'cons [n tail]]) (literal '() off) (array-to-list nodes)))
-               ((transform? "equal"
-                            (eq? builtin 'equal?)
-                            cell
-                            (and (= (length nodes) 2) (or (eq-constant? (get nodes 0)) (eq-constant? (get nodes 1))))
-                            off)
-                [:prim off 'eq? nodes])
-               ((transform? "append" (= cell (%native-cell 'otium.core/append)) cell (= (length nodes) 2) off)
-                [:gcall off (%native-cell 'otium.core/%append2) nodes (site-tail site) #f])
-               ;; A field of a record, read or written in place.
-               ((and (record-access cell (length nodes)) (options/rewrite? "records" off))
-                [:known off (record-access cell (length nodes)) cell nodes #f])
-               ((and builtin (direct-builtin? builtin cell off)) [:known off builtin cell nodes (site-tail site)])
-               ;; A builtin of core in tail position runs in its caller's frame, as in
-               ;; the VM, so errors point at the call. apply stays a tail call.
-               ((and builtin (site-tail site) (not (eq? builtin 'apply)) (%native-core-cell? cell))
-                [:gcall off cell nodes #f #f #t])
-               ;; A callee unbound now is checked before the arguments
-               ;; run, so a misspelt function is reported before
-               ;; anything in its arguments is.
-               (else [:gcall off
-                      cell
-                      nodes
-                      (site-tail site)
-                      (not (or (%native-cell-bound? cell) (eq? cell ((site-ctx site) :defining))))])))))
-        (else (let ((f (expression head (non-tail site) off)))
-                [:call off
-                 f
-                 (list-to-array (map (fn (a) (expression a (non-tail site) off)) args))
-                 (site-tail site)]))))))
+        (args (cdr form))
+        (var (and (symbol? head) (lookup (site-env site) head))))
+    (cond
+      ((and var
+            (var-loop var)
+            (memq (var-loop var) (site-loops site))
+            (= (length args) (length ((var-loop var) :vars))))
+       [:recur off (var-loop var) (list-to-array (map (fn (a) (expression a (non-tail site) off)) args))])
+      ((and (symbol? head)
+            (not var)
+            (record-construction (%native-cell head) args)
+            (options/rewrite? "records:make" off))
+       (expression (record-construction (%native-cell head) args) site off))
+      ((and (symbol? head) (not var))
+       (let ((cell (%native-cell head))
+             (builtin (%native-cell-builtin cell))
+             (nodes (list-to-array (map (fn (a) (expression a (non-tail site) off)) args))))
+         (cond
+           ((eq? builtin 'eval) [:call off [:evaluator off] nodes (site-tail site)])
+           ((transform? "list" (eq? builtin 'list) cell (<= 1 (length nodes) 6) off)
+            (fold-right (fn (n tail) [:prim off 'cons [n tail]]) (literal '() off) (array-to-list nodes)))
+           ((transform? "equal"
+                        (eq? builtin 'equal?)
+                        cell
+                        (and (= (length nodes) 2) (or (eq-constant? (get nodes 0)) (eq-constant? (get nodes 1))))
+                        off)
+            [:prim off 'eq? nodes])
+           ((transform? "append" (= cell (%native-cell 'otium.core/append)) cell (= (length nodes) 2) off)
+            [:gcall off (%native-cell 'otium.core/%append2) nodes (site-tail site) #f])
+           ;; A field of a record, read or written in place.
+           ((and (record-access cell (length nodes)) (options/rewrite? "records" off))
+            [:known off (record-access cell (length nodes)) cell nodes #f])
+           ((and builtin (direct-builtin? builtin cell off)) [:known off builtin cell nodes (site-tail site)])
+           ;; A builtin of core in tail position runs in its caller's frame, as in
+           ;; the VM, so errors point at the call. apply stays a tail call.
+           ((and builtin (site-tail site) (not (eq? builtin 'apply)) (%native-core-cell? cell))
+            [:gcall off cell nodes #f #f #t])
+           ;; A callee unbound now is checked before the arguments
+           ;; run, so a misspelt function is reported before
+           ;; anything in its arguments is.
+           (else [:gcall off
+                  cell
+                  nodes
+                  (site-tail site)
+                  (not (or (%native-cell-bound? cell) (eq? cell ((site-ctx site) :defining))))]))))
+      (else (let ((f (expression head (non-tail site) off)))
+              [:call off f (list-to-array (map (fn (a) (expression a (non-tail site) off)) args)) (site-tail site)])))))
 
 ;; A call to a core builtin that compiled code may call without going
 ;; through its cell, since locked core can't change.

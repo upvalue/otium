@@ -192,6 +192,7 @@
         (let ((request (decode-data (read-string (cadr entry)))))
           (unless (and (table? request) (get request :op) (not (eq? (get request :id '%missing) '%missing)))
             (error "expected a request table with :id and :op"))
+          ;; lint: allow(append-in-loop) a short first-in first-out queue
           (set! pending (append pending (list (list client request)))))
         (catch c (reply! client {:id #f :ok #f :condition (condition-data c) :output ""}))))))
 

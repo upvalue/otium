@@ -29,7 +29,7 @@
                               (names (if (pair? (rest parts))
                                          (second parts)
                                          nil)))
-                          (when (not (member (key :text) '(":allow" ":warn" ":deny")))
+                          (unless (member (key :text) '(":allow" ":warn" ":deny"))
                             (fail! (str "invalid lint level in " path ": " (key :text))))
                           (when (and names (get names :children))
                             (for-each (fn (name)
@@ -85,7 +85,7 @@
           (cond
             ((string-starts-with? argument "--format=")
              (set! format (substring argument 9))
-             (when (not (member format '("human" "short" "json"))) (fail! (str "unknown format " format)))
+             (unless (member format '("human" "short" "json")) (fail! (str "unknown format " format)))
              (loop (cdr rest)))
             ((equal? argument "--deny-warnings") (set! deny-warnings #t) (loop (cdr rest)))
             ((equal? argument "--no-expand") (set! expand #f) (loop (cdr rest)))

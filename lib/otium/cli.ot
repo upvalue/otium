@@ -316,6 +316,7 @@
                            positionals
                            literal?)))))
             ((and (not literal?) (pair? (%commands current)))
+             ;; lint: allow(append-in-loop) one pass per subcommand level, which is a handful at most
              (let ((child (assoc (string->symbol (car tokens)) (map (fn (c) (list (cadr c) c)) (%commands current)))))
                (unless child (%fail 'command (car tokens) "unknown subcommand"))
                (set! ancestors (append ancestors (%fields current)))

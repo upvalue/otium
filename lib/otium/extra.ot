@@ -30,12 +30,12 @@
   "Table of key -> array of elements, in first-seen key order."
   (let ((t (table)))
     (for-each (fn (x)
-                (let ((k (keyfn x)))
-                  (let ((a (get t k)))
-                    (when (nil? a)
-                      (set! a (array))
-                      (put! t k a))
-                    (push! a x))))
+                (let ((k (keyfn x))
+                      (a (get t k)))
+                  (when (nil? a)
+                    (set! a (array))
+                    (put! t k a))
+                  (push! a x)))
               seq)
     t))
 

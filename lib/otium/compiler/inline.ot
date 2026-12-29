@@ -163,9 +163,9 @@
   (case (get node 0)
     ((:const) [[] node])
     ((:seq)
-     (let ((nodes (get node 2)))
-       (let ((last (get nodes (- (length nodes) 1))))
-         (when (const? last) [(list-to-array (take (- (length nodes) 1) (array-to-list nodes))) last]))))
+     (let ((nodes (get node 2))
+           (last (get nodes (- (length nodes) 1))))
+       (when (const? last) [(list-to-array (take (- (length nodes) 1) (array-to-list nodes))) last])))
     (else nil)))
 
 ;; --- Folding -----------------------------------------------------------------
@@ -252,19 +252,19 @@
     (if (or (nil? tf) (cv/var-assigned (get tf 0)))
         (thunk)
         (let ((var (get tf 0))
-              (facts (state-facts s)))
-          (let ((id (cv/var-id var))
-                (old (get facts (cv/var-id var))))
-            (put! facts
-                  id
-                  (types/meet (fact s var)
-                              (get tf
-                                   (if true?
-                                       1
-                                       2))))
-            (let ((out (thunk)))
-              (put! facts id old)
-              out))))))
+              (facts (state-facts s))
+              (id (cv/var-id var))
+              (old (get facts (cv/var-id var))))
+          (put! facts
+                id
+                (types/meet (fact s var)
+                            (get tf
+                                 (if true?
+                                     1
+                                     2))))
+          (let ((out (thunk)))
+            (put! facts id old)
+            out)))))
 
 ;; A call of a predicate of locked core through its global, as without
 ;; direct calls, settled by facts like the :known call would be.
@@ -373,31 +373,31 @@
     (set-state-fn! s outer)))
 
 (def (simplify-ref s node ctx)
-  (let ((var (get node 2)))
-    (let ((b (and (not (cv/var-assigned var)) (binding s var))))
-      (cond
-        ((and b (eq? (binding-kind b) :const))
-         (if (eq? ctx :effect)
-             (nothing (get node 1))
-             [:const (get node 1) (get (binding-value b) 2)]))
-        ((and b (eq? (binding-kind b) :copy))
-         (let ((target (binding-value b))) (simplify s [:lref (get node 1) (get target 2) #f] ctx)))
-        ((and (eq? ctx :effect) (not (get node 3))) (nothing (get node 1)))
-        (else (count-ref! s var) node)))))
+  (let ((var (get node 2))
+        (b (and (not (cv/var-assigned var)) (binding s var))))
+    (cond
+      ((and b (eq? (binding-kind b) :const))
+       (if (eq? ctx :effect)
+           (nothing (get node 1))
+           [:const (get node 1) (get (binding-value b) 2)]))
+      ((and b (eq? (binding-kind b) :copy))
+       (let ((target (binding-value b))) (simplify s [:lref (get node 1) (get target 2) #f] ctx)))
+      ((and (eq? ctx :effect) (not (get node 3))) (nothing (get node 1)))
+      (else (count-ref! s var) node))))
 
 ;; An assignment, or the one that runs a body definition.
 (def (simplify-set s node)
   (let ((var (get node 2))
-        (value (simplify s (get node 3) :value)))
-    (let ((b (binding s var))
-          (new [:lset (get node 1) var value]))
-      (if (and b (eq? (binding-kind b) :pending) (not (cv/var-assigned var)))
-          (begin
-            (set-binding-kind! b (kind-of value))
-            (set-binding-value! b value)
-            (set-binding-lset! b new))
-          (count-ref! s var))
-      new)))
+        (value (simplify s (get node 3) :value))
+        (b (binding s var))
+        (new [:lset (get node 1) var value]))
+    (if (and b (eq? (binding-kind b) :pending) (not (cv/var-assigned var)))
+        (begin
+          (set-binding-kind! b (kind-of value))
+          (set-binding-value! b value)
+          (set-binding-lset! b new))
+        (count-ref! s var))
+    new))
 
 ;; How a variable bound to the simplified node can be replaced.
 (def (kind-of node)
@@ -409,40 +409,39 @@
 
 (def (simplify-if s node ctx)
   (let ((off (get node 1))
-        (test (simplify s (get node 2) :test)))
-    (let ((known (constant-after test)))
-      (if known
-          (sequence off
-                    (get known 0)
-                    (simplify s
-                              (get node
-                                   (if (truthy? (get (get known 1) 2))
-                                       3
-                                       4))
-                              ctx))
-          (let ((then (with-test-facts s test #t (fn () (simplify s (get node 3) ctx))))
-                (else (with-test-facts s test #f (fn () (simplify s (get node 4) ctx)))))
-            (cond
-              ((and (eq? ctx :effect) (types/effect-free? then) (types/effect-free? else))
-               (or (drop-value test) (nothing off)))
-              ((and (eq? ctx :test) (const? then) (truthy? (get then 2)) (const? else) (not (truthy? (get else 2))))
-               test)
-              (else [:if off test then else])))))))
+        (test (simplify s (get node 2) :test))
+        (known (constant-after test)))
+    (if known
+        (sequence off
+                  (get known 0)
+                  (simplify s
+                            (get node
+                                 (if (truthy? (get (get known 1) 2))
+                                     3
+                                     4))
+                            ctx))
+        (let ((then (with-test-facts s test #t (fn () (simplify s (get node 3) ctx))))
+              (else (with-test-facts s test #f (fn () (simplify s (get node 4) ctx)))))
+          (cond
+            ((and (eq? ctx :effect) (types/effect-free? then) (types/effect-free? else))
+             (or (drop-value test) (nothing off)))
+            ((and (eq? ctx :test) (const? then) (truthy? (get then 2)) (const? else) (not (truthy? (get else 2)))) test)
+            (else [:if off test then else]))))))
 
 (def (simplify-seq s off nodes ctx)
   (let ((out [])
         (n (length nodes)))
     (dotimes (i n)
-      (let ((last (= i (- n 1))))
-        (let ((x (simplify s
-                           (get nodes i)
-                           (if last
-                               ctx
-                               :effect))))
-          (if (eq? (get x 0) :seq)
-              (for ((y :in (get x 2)))
-                (push! out y))
-              (push! out x)))))
+      (let ((last (= i (- n 1)))
+            (x (simplify s
+                         (get nodes i)
+                         (if last
+                             ctx
+                             :effect))))
+        (if (eq? (get x 0) :seq)
+            (for ((y :in (get x 2)))
+              (push! out y))
+            (push! out x))))
     (let ((kept []))
       (dotimes (i (length out))
         (let ((x (get out i)))
@@ -576,15 +575,15 @@
   (case (get node 0)
     ((:fn) node)
     ((:lref)
-     (let ((var (get node 2)))
-       (let ((b (and (not (cv/var-assigned var)) (not (get node 3)) (binding s var))))
-         (when b
-           (case (binding-kind b)
-             ((:fn)
-              (when (or (<= (or (binding-calls b) 1) 1) (<= (node-size (binding-value b)) shared-fn-size))
-                (binding-value b)))
-             ((:copy) (callee-fn s (binding-value b)))
-             (else nil))))))
+     (let ((var (get node 2))
+           (b (and (not (cv/var-assigned var)) (not (get node 3)) (binding s var))))
+       (when b
+         (case (binding-kind b)
+           ((:fn)
+            (when (or (<= (or (binding-calls b) 1) 1) (<= (node-size (binding-value b)) shared-fn-size))
+              (binding-value b)))
+           ((:copy) (callee-fn s (binding-value b)))
+           (else nil)))))
     (else nil)))
 
 ;; A call of a fn to inline. Its arguments are simplified first, outside the
@@ -594,21 +593,21 @@
   (let ((f (callee-fn s (get node 2)))
         (args (get node 3)))
     (if (and f (inlinable? s (get f 2) args))
-        (let ((ready (list-to-array (map (fn (a) (not (or (eq? (get a 0) :fn) (copyable? a)))) (array-to-list args)))))
-          (let ((prepared (map (fn (i)
-                                 (if (get ready i)
-                                     (simplify s (get args i) :value)
-                                     (get args i)))
-                               (range (length args)))))
-            (or (try-inline s node (get f 2) prepared ready ctx)
-                [:call (get node 1)
-                 (simplify s (get node 2) :value)
-                 (map (fn (i)
-                        (if (get ready i)
-                            (get prepared i)
-                            (simplify s (get args i) :value)))
-                      (range (length args)))
-                 (get node 4)])))
+        (let ((ready (list-to-array (map (fn (a) (not (or (eq? (get a 0) :fn) (copyable? a)))) (array-to-list args))))
+              (prepared (map (fn (i)
+                               (if (get ready i)
+                                   (simplify s (get args i) :value)
+                                   (get args i)))
+                             (range (length args)))))
+          (or (try-inline s node (get f 2) prepared ready ctx)
+              [:call (get node 1)
+               (simplify s (get node 2) :value)
+               (map (fn (i)
+                      (if (get ready i)
+                          (get prepared i)
+                          (simplify s (get args i) :value)))
+                    (range (length args)))
+               (get node 4)]))
         [:call (get node 1) (simplify s (get node 2) :value) (simplify-all s args) (get node 4)])))
 
 (def (inlinable? s info args)
@@ -640,15 +639,15 @@
 ;; The function record of the core function a :gcall calls, or nil.
 (def (core-function node)
   (when (and inline-core? (eq? (get node 0) :gcall) (%native-core-cell? (get node 2)) (%core-locked?))
-    (let ((name (string->symbol (cdr (%native-cell-name (get node 2))))))
-      (let ((text (get otium.core/%inline-bodies name))
-            (parsed (get core-functions name)))
-        (cond
-          ((nil? text) nil)
-          ((and parsed (eq? (get parsed 0) text)) (get parsed 1))
-          (else (let ((info (ir/text->tree text (get node 1))))
-                  (put! core-functions name [text info])
-                  info)))))))
+    (let ((name (string->symbol (cdr (%native-cell-name (get node 2)))))
+          (text (get otium.core/%inline-bodies name))
+          (parsed (get core-functions name)))
+      (cond
+        ((nil? text) nil)
+        ((and parsed (eq? (get parsed 0) text)) (get parsed 1))
+        (else (let ((info (ir/text->tree text (get node 1))))
+                (put! core-functions name [text info])
+                info))))))
 
 ;; A call of a core function inlined, or nil, as simplify-call does for local
 ;; functions.
@@ -657,23 +656,23 @@
         (args (get node 3)))
     (when (and info options/notes? (not (inlinable? s info args))) (not-inlined s node info (why-not s info args)))
     (when (and info (inlinable? s info args))
-      (let ((ready (list-to-array (map (fn (a) (not (or (eq? (get a 0) :fn) (copyable? a)))) (array-to-list args)))))
-        (let ((prepared (map (fn (i)
-                               (if (get ready i)
-                                   (simplify s (get args i) :value)
-                                   (get args i)))
-                             (range (length args)))))
-          (or (try-inline s node info prepared ready ctx)
-              (let ((new (copy node)))
-                (not-inlined s node info "it would grow past the size limit")
-                (put! new
-                      3
-                      (map (fn (i)
+      (let ((ready (list-to-array (map (fn (a) (not (or (eq? (get a 0) :fn) (copyable? a)))) (array-to-list args))))
+            (prepared (map (fn (i)
                              (if (get ready i)
-                                 (get prepared i)
-                                 (simplify s (get args i) :value)))
-                           (range (length args))))
-                new)))))))
+                                 (simplify s (get args i) :value)
+                                 (get args i)))
+                           (range (length args)))))
+        (or (try-inline s node info prepared ready ctx)
+            (let ((new (copy node)))
+              (not-inlined s node info "it would grow past the size limit")
+              (put! new
+                    3
+                    (map (fn (i)
+                           (if (get ready i)
+                               (get prepared i)
+                               (simplify s (get args i) :value)))
+                         (range (length args))))
+              new))))))
 
 ;; A note that a call of a core function wasn't inlined, unless this is
 ;; inside an inline attempt, whose copy may be thrown away.

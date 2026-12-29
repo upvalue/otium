@@ -65,13 +65,13 @@
 (def- (transmit! ws bytes)
   (unless (ws :closed?)
     (let ((size (bytevector-length bytes))
-          (p (ffi/alloc 'u8 (max 1 size))))
-      (let ((result (defer
-                      (begin
-                        (ffi/write-bytes! p bytes)
-                        (%send ((ws :source) :fd) p size))
-                      (ffi/free! p))))
-        (when (< result 0) (finish! ws nil (str "sending failed with errno " (- result))))))))
+          (p (ffi/alloc 'u8 (max 1 size)))
+          (result (defer
+                    (begin
+                      (ffi/write-bytes! p bytes)
+                      (%send ((ws :source) :fd) p size))
+                    (ffi/free! p))))
+      (when (< result 0) (finish! ws nil (str "sending failed with errno " (- result)))))))
 
 ;; Clients must mask what they send, to protect proxies from hostile web
 ;; pages. Neither exists here, so the mask is zero, which changes nothing.

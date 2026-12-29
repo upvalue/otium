@@ -278,16 +278,16 @@ with release-surface!."
                       ((equal? driver "cocoa")
                        (let ((view (sdl/pointer (sdl/metal-create-view window))))
                          (list :surface-source-metal-layer {:layer (sdl/metal-get-layer view)} view)))
-                      (else (error "WebGPU surfaces need a Wayland, X11 or Cocoa window" driver)))))
-        (let ((s (raw/instance-create-surface instance
-                                              (build :surface-descriptor {:next-in-chain (list (list (car source)
-                                                                                                     (cadr source)))}
-                                                     a))))
-          (when (ffi/null-pointer? s) (error "Could not create a WebGPU surface"))
-          {:surface s
-           :metal-view (if (= (length source) 3)
-                           (caddr source)
-                           nil)}))
+                      (else (error "WebGPU surfaces need a Wayland, X11 or Cocoa window" driver))))
+            (s (raw/instance-create-surface instance
+                                            (build :surface-descriptor {:next-in-chain (list (list (car source)
+                                                                                                   (cadr source)))}
+                                                   a))))
+        (when (ffi/null-pointer? s) (error "Could not create a WebGPU surface"))
+        {:surface s
+         :metal-view (if (= (length source) 3)
+                         (caddr source)
+                         nil)})
       (release! a))))
 
 (def (release-surface! s)
@@ -302,10 +302,10 @@ with release-surface!."
       (begin
         (raw/surface-get-capabilities (s :surface) adapter caps)
         (let ((n (ffi/field-ref caps raw/surface-capabilities '(format-count)))
-              (formats (ffi/field-ref caps raw/surface-capabilities '(formats))))
-          (let ((out (for ((i :range n) (f :collect (ffi/ref formats 'u32 i))) => f)))
-            (raw/surface-capabilities-free-members caps)
-            out)))
+              (formats (ffi/field-ref caps raw/surface-capabilities '(formats)))
+              (out (for ((i :range n) (f :collect (ffi/ref formats 'u32 i))) => f)))
+          (raw/surface-capabilities-free-members caps)
+          out))
       (ffi/free! caps))))
 
 (def (configure-surface! s device config)

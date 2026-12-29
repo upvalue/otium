@@ -128,11 +128,11 @@ first word are read first; the rest only when those have none and scan? is true.
         (files (installed)))
     (def (in paths)
       (filter (fn (f) (equal? (string-downcase (f :family)) wanted)) (apply append (map faces-of paths))))
-    (let ((likely (filter (fn (path) (string-contains? (squash (path/name path)) key)) files)))
-      (let ((found (in likely)))
-        (if (or (pair? found) (not scan?))
-            found
-            (in (filter (fn (path) (not (member path likely))) files)))))))
+    (let ((likely (filter (fn (path) (string-contains? (squash (path/name path)) key)) files))
+          (found (in likely)))
+      (if (or (pair? found) (not scan?))
+          found
+          (in (filter (fn (path) (not (member path likely))) files))))))
 
 (def style-names
   "Style names tried for each terminal style, in order."

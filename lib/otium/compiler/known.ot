@@ -31,6 +31,7 @@
 (def known {})
 
 (defmacro defknown (name args result & options)
+  ;; lint: allow(append-in-loop) an entry has a few options, at expansion time
   (let loop ((o options)
              (fields (list :name (list 'quote name) :args (list 'quote args) :result (list 'quote result))))
     (if (null? o)
@@ -71,7 +72,9 @@
 ;; form, for the inline pass. This stands in for (declare inline) in their
 ;; definitions until declarations exist. Each is kept only if inlining it
 ;; measures well.
-(def inline-candidates '(identity inc dec zero? positive? negative? true? false? even? odd? first second third rest))
+(def inline-candidates
+  (append '(identity inc dec zero? positive? negative? true? false? even? odd? first second third rest)
+          '(caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr cadddr)))
 
 (def (inline-candidate? name)
   (and (memq name inline-candidates) #t))

@@ -467,10 +467,7 @@ Includes runtime builtins, special forms, and the Otium prelude."
     ((nil? coll) #f)
     ((table? coll) (not (nil? (get coll x))))
     ((string? coll) (string-contains? coll x))
-    ((or (null? coll) (pair? coll) (array? coll))
-     (let ((found #f))
-       (for-each (fn (e) (when (equal? e x) (set! found #t))) coll)
-       found))
+    ((or (null? coll) (pair? coll) (array? coll)) (not (nil? (find-index (fn (e) (equal? e x)) coll))))
     (else (error "contains?: unsupported collection"))))
 
 ;; --- sorting ----------------------------------------------------------------
@@ -729,9 +726,9 @@ Includes runtime builtins, special forms, and the Otium prelude."
      (pat-hold st
                e
                (fn (t)
-                 (let ((c (pat-isolated st (cadr p) t)))
-                   (let ((shared (pat-share st (map car (cdr c)))))
-                     (list #`(or (nil? ,t) (and ,@(car c) ,@(pat-copy-out shared (cdr c))))))))))
+                 (let ((c (pat-isolated st (cadr p) t))
+                       (shared (pat-share st (map car (cdr c)))))
+                   (list #`(or (nil? ,t) (and ,@(car c) ,@(pat-copy-out shared (cdr c)))))))))
     (else (pat-error "invalid opt" p))))
 
 ;; A table value pattern against e, the looked-up value.
@@ -743,14 +740,14 @@ Includes runtime builtins, special forms, and the Otium prelude."
 
 (def- (pat-table st args v)
   (let loop ((rest args)
-             (tests (list #`(table? ,v))))
+             (chunks (list (list #`(table? ,v)))))
     (cond
-      ((null? rest) tests)
+      ((null? rest) (apply append (reverse chunks)))
       ((null? (cdr rest)) (pat-error "table pattern needs key/pattern pairs" (cons 'table args)))
       (else (let ((k (car rest)))
               (unless (or (pat-literal? k) (and (pair? k) (eq? (car k) 'quote)))
                 (pat-error "table pattern keys must be literals" k))
-              (loop (cddr rest) (append tests (pat-table-value st (cadr rest) #`(get ,v ,k)))))))))
+              (loop (cddr rest) (cons (pat-table-value st (cadr rest) #`(get ,v ,k)) chunks)))))))
 
 (def- (pat-list st args v)
   (let loop ((rest args)
@@ -781,26 +778,31 @@ Includes runtime builtins, special forms, and the Otium prelude."
                        (append (pat-quasi st (car tmpl) #`(car ,v)) (pat-quasi st (cdr tmpl) #`(cdr ,v)))))))
     (else (list (pat-literal-test e tmpl)))))
 
+;; An array pattern's tests: that v is an array of the size size tests, then
+;; those of each element, which chunks holds in reverse.
+(def- (pat-array-tests v size chunks)
+  (cons #`(array? ,v) (cons size (apply append (reverse chunks)))))
+
 (def- (pat-array st args v)
   (let loop ((rest args)
              (i 0)
-             (tests '()))
+             (chunks '()))
     (cond
-      ((null? rest) (append (list #`(array? ,v) #`(= (length ,v) ,i)) tests))
+      ((null? rest) (pat-array-tests v #`(= (length ,v) ,i) chunks))
       ((eq? (car rest) '&)
        (unless (and (pair? (cdr rest)) (eq? (cadr rest) '_) (null? (cddr rest)))
          (pat-error "array rest patterns only accept _" (cons 'array args)))
-       (append (list #`(array? ,v) #`(>= (length ,v) ,i)) tests))
-      (else (loop (cdr rest) (+ i 1) (append tests (pat-compile st (car rest) #`(get ,v ,i))))))))
+       (pat-array-tests v #`(>= (length ,v) ,i) chunks))
+      (else (loop (cdr rest) (+ i 1) (cons (pat-compile st (car rest) #`(get ,v ,i)) chunks))))))
 
 (def- (pat-class st type args v)
   (let loop ((rest args)
-             (tests (list #`(class-subtype? (dispatch-type ,v) ,type))))
+             (chunks (list (list #`(class-subtype? (dispatch-type ,v) ,type)))))
     (cond
-      ((null? rest) tests)
+      ((null? rest) (apply append (reverse chunks)))
       ((not (and (keyword? (car rest)) (pair? (cdr rest))))
        (pat-error "class patterns take keyword/pattern pairs" (cons type args)))
-      (else (loop (cddr rest) (append tests (pat-compile st (cadr rest) #`(,v ,(car rest)))))))))
+      (else (loop (cddr rest) (cons (pat-compile st (cadr rest) #`(,v ,(car rest))) chunks))))))
 
 (def- (pat-all st ps v)
   (if (pair? ps)
@@ -1063,7 +1065,7 @@ Includes runtime builtins, special forms, and the Otium prelude."
       (error "keyword->string: expected keyword")))
 
 (def- (string-chain who ok? a b more)
-  (if (not (and (string? a) (string? b))) (error (str who ": expected strings")))
+  (unless (and (string? a) (string? b)) (error (str who ": expected strings")))
   (and (ok? a b) (or (null? more) (string-chain who ok? b (car more) (cdr more)))))
 
 ;; lint: allow(rest-arguments) compares any number of values
@@ -1087,7 +1089,7 @@ Includes runtime builtins, special forms, and the Otium prelude."
   (string-chain "string>=?" (fn (x y) (not (string<? x y))) a b more))
 
 (def- (char-chain who ok? a b more)
-  (if (not (and (char? a) (char? b))) (error (str who ": expected chars")))
+  (unless (and (char? a) (char? b)) (error (str who ": expected chars")))
   (and (ok? (char->integer a) (char->integer b)) (or (null? more) (char-chain who ok? b (car more) (cdr more)))))
 
 ;; lint: allow(rest-arguments) compares any number of values
@@ -1150,22 +1152,22 @@ Includes runtime builtins, special forms, and the Otium prelude."
 
 (def (%select-method generic methods types)
   "The method of generic to call for arguments of these classes, as (procedure . next). next is what a method that takes it is given: a generic of the methods left, or #f when none are. It is nil for a method that doesn't."
-  (let ((usable (filter (fn (m) (applicable? (m 0) types)) methods)))
-    (let ((around? (not (nil? (exists (fn (m) (m 2)) usable)))))
-      (let ((level (filter (fn (m) (eq? (m 2) around?)) usable)))
-        (let ((best (filter (fn (m) (not (exists (fn (other) (more-specific? (other 0) (m 0))) level))) level)))
-          (when (null? best) (generic-error "generic-call" 'missing-method "no applicable method"))
-          (when (pair? (cdr best)) (generic-error "generic-call" 'ambiguous-method "ambiguous methods"))
-          (let ((chosen (car best)))
-            (cons (chosen 1)
-                  (if (chosen 3)
-                      (let ((left (filter (fn (m) (and (not (eq? m chosen)) (or around? (not (m 2))))) usable)))
-                        (if (null? left)
-                            #f
-                            (let ((next (%make-generic nil (%generic-arity generic))))
-                              (%generic-methods next left)
-                              next)))
-                      nil))))))))
+  (let ((usable (filter (fn (m) (applicable? (m 0) types)) methods))
+        (around? (not (nil? (exists (fn (m) (m 2)) usable))))
+        (level (filter (fn (m) (eq? (m 2) around?)) usable))
+        (best (filter (fn (m) (not (exists (fn (other) (more-specific? (other 0) (m 0))) level))) level)))
+    (when (null? best) (generic-error "generic-call" 'missing-method "no applicable method"))
+    (when (pair? (cdr best)) (generic-error "generic-call" 'ambiguous-method "ambiguous methods"))
+    (let ((chosen (car best)))
+      (cons (chosen 1)
+            (if (chosen 3)
+                (let ((left (filter (fn (m) (and (not (eq? m chosen)) (or around? (not (m 2))))) usable)))
+                  (if (null? left)
+                      #f
+                      (let ((next (%make-generic nil (%generic-arity generic))))
+                        (%generic-methods next left)
+                        next)))
+                nil)))))
 
 (def (%define-generic name arity reset?)
   (let ((bound (%own-binding name)))
@@ -1216,10 +1218,10 @@ Includes runtime builtins, special forms, and the Otium prelude."
   (let ((signature (method-signature "remove-method!" generic signature #f)))
     (unless (or (eq? qualifier 'primary) (eq? qualifier :around)) (error "invalid method qualifier"))
     (let ((methods (%generic-methods generic))
-          (around? (eq? qualifier :around)))
-      (let ((left (filter (fn (m) (not (same-method? m signature around?))) methods)))
-        (%generic-methods generic left)
-        (< (length left) (length methods))))))
+          (around? (eq? qualifier :around))
+          (left (filter (fn (m) (not (same-method? m signature around?))) methods)))
+      (%generic-methods generic left)
+      (< (length left) (length methods)))))
 
 (def (generic-methods generic)
   "(generic-methods generic)\nReturn detached (qualifier signature) lists. Qualifiers are primary or :around. Signatures contain class descriptors; Object represents an unspecialized argument."
@@ -1547,11 +1549,11 @@ Includes runtime builtins, special forms, and the Otium prelude."
         (lower #f))
     (let loop ((i 0))
       (when (< i (string-length text))
-        (let ((c (string-ref text i)))
-          (let ((down (char-downcase c)))
-            (when (and lower (not (eq? c down))) (buffer-push! out #\-))
-            (buffer-push! out down)
-            (set! lower (eq? c down))))
+        (let ((c (string-ref text i))
+              (down (char-downcase c)))
+          (when (and lower (not (eq? c down))) (buffer-push! out #\-))
+          (buffer-push! out down)
+          (set! lower (eq? c down)))
         (loop (+ i 1))))
     (string->symbol (buffer->string out))))
 

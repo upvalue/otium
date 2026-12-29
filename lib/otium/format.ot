@@ -228,6 +228,7 @@ except that a comment on the same source line as the previous unit stays there."
   (let ((out (string-append "(" (head :text)))
         (remaining args)
         (count 0))
+    ;; lint: allow(append-in-loop) header is a few forms
     (while (and (pair? remaining) (< count header) (not (syntax/comment? (car (car remaining)))))
       (set! out
             (string-append out

@@ -366,56 +366,56 @@
 
 (def (walk-prim st node env)
   (let ((name (get node 2))
-        (args (get node 3)))
-    (let ((types (walk-all st args env)))
-      (case name
-        ((car cdr %car %cdr)
-         (if (and (memq name '(car cdr)) (within? (get types 0) t-pair) (rewrite? st (str "types:" name) node))
-             (put! node
-                   2
-                   (if (eq? name 'car)
-                       '%car
-                       '%cdr))
-             (when (and options/notes? (memq name '(car cdr)) (state-rewrite st) (> (state-depth st) 0))
-               (options/note! (get node 1)
-                              (str "`"
-                                   name
-                                   "` checks for a pair each time round this loop: its argument "
-                                   (if (= (get types 0) t-any)
-                                       "isn't known"
-                                       "may not be a pair")))))
-         (narrow-arguments! 'car args env)
-         (typed st t-any node))
-        ((cons) (typed st t-pair node))
-        ((+ - * < <= > >= = %fx+ %fx- %fx* %fx< %fx<= %fx> %fx>= %fx=)
-         (let ((fixnums (and (within? (get types 0) t-fixnum) (within? (get types 1) t-fixnum))))
-           (when (and fixnums (known/unchecked-name name) (rewrite? st (str "types:" name) node))
-             (put! node 2 (known/unchecked-name name)))
-           (when (and (not fixnums) (state-rewrite st) options/notes?)
+        (args (get node 3))
+        (types (walk-all st args env)))
+    (case name
+      ((car cdr %car %cdr)
+       (if (and (memq name '(car cdr)) (within? (get types 0) t-pair) (rewrite? st (str "types:" name) node))
+           (put! node
+                 2
+                 (if (eq? name 'car)
+                     '%car
+                     '%cdr))
+           (when (and options/notes? (memq name '(car cdr)) (state-rewrite st) (> (state-depth st) 0))
              (options/note! (get node 1)
                             (str "`"
                                  name
-                                 "` stays generic: "
-                                 (if (within? (get types 0) t-fixnum)
-                                     (str "the second operand is " (type-text (get types 1)))
-                                     (str "the first operand is " (type-text (get types 0)))))))
-           (typed st
-                  (cond
-                    ((memq name '(+ - * %fx+ %fx- %fx*))
-                     (if fixnums
-                         t-fixnum
-                         t-number))
-                    (else t-boolean))
-                  node)))
-        ((pair? null?) (typed st (predicate-result (narrows name) (get types 0)) node))
-        ((not)
+                                 "` checks for a pair each time round this loop: its argument "
+                                 (if (= (get types 0) t-any)
+                                     "isn't known"
+                                     "may not be a pair")))))
+       (narrow-arguments! 'car args env)
+       (typed st t-any node))
+      ((cons) (typed st t-pair node))
+      ((+ - * < <= > >= = %fx+ %fx- %fx* %fx< %fx<= %fx> %fx>= %fx=)
+       (let ((fixnums (and (within? (get types 0) t-fixnum) (within? (get types 1) t-fixnum))))
+         (when (and fixnums (known/unchecked-name name) (rewrite? st (str "types:" name) node))
+           (put! node 2 (known/unchecked-name name)))
+         (when (and (not fixnums) (state-rewrite st) options/notes?)
+           (options/note! (get node 1)
+                          (str "`"
+                               name
+                               "` stays generic: "
+                               (if (within? (get types 0) t-fixnum)
+                                   (str "the second operand is " (type-text (get types 1)))
+                                   (str "the first operand is " (type-text (get types 0)))))))
          (typed st
                 (cond
-                  ((within? (get types 0) t-falsy) t-true)
-                  ((= (meet (get types 0) t-falsy) 0) t-false)
+                  ((memq name '(+ - * %fx+ %fx- %fx*))
+                   (if fixnums
+                       t-fixnum
+                       t-number))
                   (else t-boolean))
-                node))
-        (else (typed st t-boolean node))))))
+                node)))
+      ((pair? null?) (typed st (predicate-result (narrows name) (get types 0)) node))
+      ((not)
+       (typed st
+              (cond
+                ((within? (get types 0) t-falsy) t-true)
+                ((= (meet (get types 0) t-falsy) 0) t-false)
+                (else t-boolean))
+              node))
+      (else (typed st t-boolean node)))))
 
 ;; --- Tests -------------------------------------------------------------------
 
@@ -503,23 +503,23 @@
     (walk-all st args env)
     (set-state-type! st t-boolean)
     (let ((a (get args 0))
-          (b (get args 1)))
-      (let ((ref (cond
-                   ((and (eq? (get a 0) :lref) (eq? (get b 0) :const)) a)
-                   ((and (eq? (get b 0) :lref) (eq? (get a 0) :const)) b)
-                   (else nil))))
-        (if (nil? ref)
-            (tested st node env (copy env))
-            (let ((c (constant-type (get (if (eq? ref a)
-                                             b
-                                             a)
-                                         2))))
-              (tested st
-                      node
-                      (narrowed env ref c)
-                      (if (singleton? c)
-                          (narrowed env ref (without t-any c))
-                          (copy env)))))))))
+          (b (get args 1))
+          (ref (cond
+                 ((and (eq? (get a 0) :lref) (eq? (get b 0) :const)) a)
+                 ((and (eq? (get b 0) :lref) (eq? (get a 0) :const)) b)
+                 (else nil))))
+      (if (nil? ref)
+          (tested st node env (copy env))
+          (let ((c (constant-type (get (if (eq? ref a)
+                                           b
+                                           a)
+                                       2))))
+            (tested st
+                    node
+                    (narrowed env ref c)
+                    (if (singleton? c)
+                        (narrowed env ref (without t-any c))
+                        (copy env))))))))
 
 ;; Whether evaluating node can do nothing but produce its value: no effects,
 ;; no raise.

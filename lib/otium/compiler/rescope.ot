@@ -41,14 +41,14 @@
 ;; An assignment. A definition's variable has one assignment for its
 ;; definition; any other makes it assigned.
 (def (assign! r var f)
-  (let ((id (cv/var-id var)))
-    (let ((n (+ (get (r :lsets) id 0) 1)))
-      (put! (r :lsets) id n)
-      (when (> n
-               (if (get (r :defs) id)
-                   1
-                   0))
-        (cv/set-var-assigned! var #t))))
+  (let ((id (cv/var-id var))
+        (n (+ (get (r :lsets) id 0) 1)))
+    (put! (r :lsets) id n)
+    (when (> n
+             (if (get (r :defs) id)
+                 1
+                 0))
+      (cv/set-var-assigned! var #t)))
   (use! r var f))
 
 (def (walk-function r info)

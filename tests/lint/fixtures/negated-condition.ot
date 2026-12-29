@@ -1,0 +1,8 @@
+(def (f x y)
+  (when (not x) (println y)) ;~ L0004
+  (unless (not x) (println y)) ;~ L0004
+  (if (not x) (println y)) ;~ L0004
+  (if (not x) 1 2)
+  (when (not (= x y)) (println y)) ;~ L0004
+  (when (and (not x) y) (println y))
+  (not (not x)))

@@ -20,14 +20,14 @@
         (projects {}))
     (for-each (fn (path)
                 (try
-                  (let ((text (read-file path)))
-                    (let ((formatted (format/format-text text (rules-for projects path))))
-                      (unless (equal? formatted text)
-                        (if check?
-                            (begin
-                              (println path)
-                              (set! status 1))
-                            (write-file path formatted)))))
+                  (let ((text (read-file path))
+                        (formatted (format/format-text text (rules-for projects path))))
+                    (unless (equal? formatted text)
+                      (if check?
+                          (begin
+                            (println path)
+                            (set! status 1))
+                          (write-file path formatted))))
                   (catch (error? problem)
                     (otium.process/write-error (string-append path ": " (condition-message problem) "\n"))
                     (set! status 1))))

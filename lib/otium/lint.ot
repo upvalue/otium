@@ -54,7 +54,7 @@
 (def- (report! context name node fields)
   ;; Record a finding of rule name at node, a syntax node or a span table.
   (let ((rule (rule-named name)))
-    (when (not (eq? (level context rule) :allow))
+    (unless (eq? (level context rule) :allow)
       (let ((d {:code (rule :code)
                 :rule name
                 :severity (if (eq? (level context rule) :deny)
@@ -310,8 +310,166 @@
                              after)
                          #t))))))
 
+(def- (atom-text node)
+  ;; The text of an atom node, or nil for anything else.
+  (and (eq? (node :kind) :atom) (node :text)))
+
+(def- (let-name node)
+  ;; The name of a named let, or nil.
+  (when (equal? (syntax/head-name node) "let")
+    (let ((parts (syntax/forms node))) (and (> (length parts) 2) (atom-text (second parts))))))
+
+(def- (let-bindings node)
+  ;; The binding nodes of a let that is not named and binds something, or nil.
+  (when (equal? (syntax/head-name node) "let")
+    (let ((parts (syntax/forms node))
+          (bindings (and (> (length parts) 2) (eq? ((second parts) :kind) :list) (syntax/forms (second parts)))))
+      (and (pair? bindings) bindings))))
+
+(def- (binding-name binding)
+  (and (get binding :children) (pair? (syntax/forms binding)) (atom-text (first (syntax/forms binding)))))
+
+(def- (nested-let context node _quoted)
+  ;; A let whose whole body is another let can bind everything at once, since
+  ;; let is sequential. Not when the inner let rebinds an outer name.
+  (let ((outer (let-bindings node))
+        (parts (if outer
+                   (syntax/forms node)
+                   '())))
+    (when (= (length parts) 3)
+      (let ((inner (let-bindings (third parts)))
+            (names (map binding-name outer)))
+        (when (and inner (not (exists (fn (binding) (member (binding-name binding) names)) inner)))
+          (report! context "nested-let" (third parts) {}))))))
+
+(def- negated-forms
+  ;; Each form taking a (not test), and what to write without the not.
+  {"when" "unless" "unless" "when" "if" "unless"})
+
+(def- (negated-condition context node _quoted)
+  ;; (if (not x) y) with no else, and when or unless of (not x). An if with
+  ;; both branches is left alone: putting the usual case first can read better.
+  (let ((form (syntax/head-name node))
+        (replacement (and form (get negated-forms form)))
+        (parts (if replacement
+                   (syntax/forms node)
+                   '())))
+    (when (and (> (length parts) 2)
+               (or (not (equal? form "if")) (= (length parts) 3))
+               (equal? (syntax/head-name (second parts)) "not")
+               (= (length (syntax/forms (second parts))) 2))
+      (report! context "negated-condition" node {:form form :replacement replacement}))))
+
+(def- (quoted-data? node)
+  (and (eq? (node :kind) :prefix) (equal? (node :text) "'")))
+
+(def- (loop-passes node)
+  ;; The parts of a loop that run on every pass, or () when node isn't a loop.
+  (let ((form (syntax/head-name node)))
+    (cond
+      ((member form '("while" "for" "dotimes")) (cdr (syntax/forms node)))
+      ((let-name node) (drop 3 (syntax/forms node)))
+      ((member form '("for-each" "map" "filter" "reduce"))
+       (filter (fn (part) (equal? (syntax/head-name part) "fn")) (cdr (syntax/forms node))))
+      (else '()))))
+
+(def- (each-in-pass node visit)
+  ;; Call visit on node and what is beneath it, except quoted data and other
+  ;; loops, which are checked on their own.
+  (unless (or (quoted-data? node) (pair? (loop-passes node)))
+    (visit node)
+    (cond
+      ((eq? (node :kind) :prefix) (each-in-pass (node :child) visit))
+      ((get node :children) (for-each (fn (child) (each-in-pass child visit)) (node :children)))
+      (else nil))))
+
+(def- (grows? node name)
+  ;; Whether node is (append name ...), or the like, which copies name.
+  (let ((form (syntax/head-name node)))
+    (and name
+         (member form '("append" "string-append" "concat"))
+         (let ((parts (syntax/forms node))) (and (> (length parts) 2) (equal? (atom-text (second parts)) name)))
+         form)))
+
+(def- (calls-of node name visit)
+  ;; Call visit on each call of name at or beneath node, except where a named
+  ;; let rebinds name.
+  (unless (or (quoted-data? node) (equal? (let-name node) name))
+    (when (equal? (syntax/head-name node) name) (visit node))
+    (cond
+      ((eq? (node :kind) :prefix) (calls-of (node :child) name visit))
+      ((get node :children) (for-each (fn (child) (calls-of child name visit)) (node :children)))
+      (else nil))))
+
+(def- (append-in-loop context node _quoted)
+  ;; (set! v (append v ...)) on each pass of a loop, or a named let passing
+  ;; (append v ...) for its own v, copies everything gathered so far each time.
+  (let ((grown! (fn (n name)
+                  (let ((op (grows? n name))) (when op (report! context "append-in-loop" n {:op op :name name}))))))
+    (for-each (fn (pass)
+                (each-in-pass pass
+                              (fn (n)
+                                (when (equal? (syntax/head-name n) "set!")
+                                  (let ((parts (syntax/forms n)))
+                                    (when (= (length parts) 3) (grown! (third parts) (atom-text (second parts)))))))))
+              (loop-passes node))
+    (let ((name (let-name node))
+          (bindings (and name (nth (syntax/forms node) 2)))
+          (names (if (and bindings (get bindings :children))
+                     (map binding-name (syntax/forms bindings))
+                     '())))
+      (when (pair? names)
+        (for-each (fn (n)
+                    (calls-of n
+                              name
+                              (fn (call)
+                                (for ((arg :in (cdr (syntax/forms call))) (var :in names))
+                                  (grown! arg var)))))
+                  (drop 3 (syntax/forms node)))))))
+
+(def- (mutates? node)
+  ;; Whether node calls something whose name ends in !, at or beneath it.
+  (let ((found #f))
+    (syntax/walk node
+                 (fn (n)
+                   (let ((name (syntax/head-name n))) (when (and name (string-ends-with? name "!")) (set! found #t)))))
+    found))
+
+(def- (sets-flag? node)
+  ;; Whether node is (when test (set! name constant)), or the same with
+  ;; unless or a one-armed if, and test changes nothing, as far as its names
+  ;; tell, so stopping early would skip no work that matters.
+  (let ((parts (if (member (syntax/head-name node) '("when" "unless" "if"))
+                   (syntax/forms node)
+                   '())))
+    (and (= (length parts) 3)
+         (not (mutates? (second parts)))
+         (equal? (syntax/head-name (third parts)) "set!")
+         (let ((set (syntax/forms (third parts))))
+           (and (= (length set) 3)
+                (atom-text (second set))
+                (let ((value (atom-text (third set))))
+                  (and value
+                       (or (member value '("#t" "#f" "nil"))
+                           (string-starts-with? value ":")
+                           (char-numeric? (string-ref value 0))))))))))
+
+(def- (for-each-search context node _quoted)
+  ;; for-each whose only work is to note that some element passed a test.
+  (when (equal? (syntax/head-name node) "for-each")
+    (let ((parts (syntax/forms node))
+          (f (and (= (length parts) 3) (second parts)))
+          (body (if (and f (equal? (syntax/head-name f) "fn"))
+                    (drop 2 (syntax/forms f))
+                    '())))
+      (when (and (= (length body) 1) (sets-flag? (car body))) (report! context "for-each-search" node {})))))
+
 (def- syntax-checks
   (list if-chain
+        nested-let
+        negated-condition
+        append-in-loop
+        for-each-search
         foreign-definition
         bracket-bindings
         captured-binding
@@ -321,7 +479,7 @@
 
 (def- (check-syntax context node quoted)
   ;; Quoted data is not code, but a quasiquote template usually is.
-  (when (not quoted) (for-each (fn (check) (check context node quoted)) syntax-checks))
+  (unless quoted (for-each (fn (check) (check context node quoted)) syntax-checks))
   (cond
     ((eq? (node :kind) :prefix) (check-syntax context (node :child) (or quoted (equal? (node :text) "'"))))
     ((get node :children)
@@ -463,7 +621,7 @@
 (def- (atoms node quoted out)
   ;; Unquoted atom nodes beneath node, in source order.
   (cond
-    ((eq? (node :kind) :atom) (when (not quoted) (push! out node)))
+    ((eq? (node :kind) :atom) (unless quoted (push! out node)))
     ((eq? (node :kind) :prefix) (atoms (node :child) (or quoted (equal? (node :text) "'")) out))
     ((get node :children) (for-each (fn (child) (atoms child quoted out)) (node :children)))
     (else nil))
@@ -666,9 +824,9 @@
     (cond
       ((expander-template-bare? symbol) nil)
       ((string-starts-with? name (walk :space))
-       (let ((member (substring name (string-length (walk :space)))))
-         (let ((index (note! walk member)))
-           (when (local? scope member) (finding! walk "missed-unquote" member index)))))
+       (let ((member (substring name (string-length (walk :space))))
+             (index (note! walk member)))
+         (when (local? scope member) (finding! walk "missed-unquote" member index))))
       (data nil)
       (else (let ((index (note! walk name)))
               (when (and (get (walk :defined) name) (not (local? scope name)))
@@ -798,13 +956,7 @@
                           (list 'quote (map string->symbol names))))))
 
 (def- (unresolved space names)
-  (let ((bound (bound-in? space names))
-        (out '()))
-    (for-each (fn (name)
-                (when (not (first bound)) (set! out (append out (list name))))
-                (set! bound (rest bound)))
-              names)
-    out))
+  (for ((name :in names) (bound? :in (bound-in? space names)) (out :collect name :when (not bound?))) => out))
 
 ;; Match only unambiguous, explicitly written function definitions. Expanded
 ;; occurrence counts are not reliable source locations when macros add names.
@@ -844,7 +996,7 @@
       (for-each (fn (name)
                   (let ((ref (find (fn (r) (equal? (r :name) name)) free))
                         (atom (occurrence node name (ref :index))))
-                    (when (not (get context :require-failed))
+                    (unless (get context :require-failed)
                       (report! context
                                "unbound-name"
                                (or atom node)

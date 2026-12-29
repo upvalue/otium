@@ -8,12 +8,24 @@
 
 ;; Forms that are run as well as compiled, by the head written.
 (def- definitions
-  '(def def- defonce defparam defmacro defrecord defclass defabstract defgeneric defmethod ns require))
+  '(def def-
+     defonce
+     defparam
+     defmacro
+     defrecord
+     defclass
+     defabstract
+     defgeneric
+     defmethod
+     ns
+     require))
 
-(def (head form) (and (pair? form) (car form)))
+(def (head form)
+  (and (pair? form) (car form)))
 
 (def (notes-for path)
-  (let ((text (read-file path)) (saved (current-ns)))
+  (let ((text (read-file path))
+        (saved (current-ns)))
     (%set-namespace 'user)
     (for ((form :in (%read-forms text)))
       (let ((h (head form)))
@@ -25,16 +37,17 @@
               (options/set-notes! #f)
               (error problem)))
           (options/set-notes! #f))
-        (when (memq h definitions)
-          (%native-evaluate form))))
+        (when (memq h definitions) (%native-evaluate form))))
     (%set-namespace saved)
-    (let ((seen {}) (out []) (starts (syntax/line-starts text)))
+    (let ((seen {})
+          (out [])
+          (starts (syntax/line-starts text)))
       (for ((n :in (sort-by (fn (n) (get n 0)) options/notes)))
-        (let ((i (syntax/offset-line starts (get n 0))))
-          (let ((line (str path ":" (+ i 1) ":" (+ 1 (- (get n 0) (get starts i))) ": note: " (get n 1))))
-            (unless (get seen line)
-              (put! seen line #t)
-              (push! out line)))))
+        (let ((i (syntax/offset-line starts (get n 0)))
+              (line (str path ":" (+ i 1) ":" (+ 1 (- (get n 0) (get starts i))) ": note: " (get n 1))))
+          (unless (get seen line)
+            (put! seen line #t)
+            (push! out line))))
       (while (> (length options/notes) 0) (pop! options/notes))
       out)))
 

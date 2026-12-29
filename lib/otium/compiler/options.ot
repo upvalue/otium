@@ -52,11 +52,14 @@
 ;; unit. 100 is the default, 0 turns inlining off; smaller code against
 ;; speed, for small targets.
 (def inline-budget
-  (let ((value (otium.process/getenv "OTIUM_OPT_INLINE_BUDGET")))
-    (let ((n (and value (string->number value))))
-      (if (and (int? n) (>= n 0)) n 100))))
+  (let ((value (otium.process/getenv "OTIUM_OPT_INLINE_BUDGET"))
+        (n (and value (string->number value))))
+    (if (and (int? n) (>= n 0))
+        n
+        100)))
 
-(def (scaled n) (quotient (* n inline-budget) 100))
+(def (scaled n)
+  (quotient (* n inline-budget) 100))
 
 ;; Efficiency notes: when on, the passes record where they left
 ;; code slow and why, as [offset text] pairs. Off, they cost one test.
@@ -64,7 +67,8 @@
 
 (def notes [])
 
-(def (set-notes! on?) (set! notes? on?))
+(def (set-notes! on?)
+  (set! notes? on?))
 
 (def (note! off text)
   (when notes? (push! notes [off text])))

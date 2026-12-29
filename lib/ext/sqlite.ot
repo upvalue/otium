@@ -188,6 +188,7 @@
                        (let ((name (caar matches)))
                          (when (and (memq name '(from limit offset)) (> (length matches) 1))
                            (error "sql: duplicate clause" name))
+                         ;; lint: allow(append-in-loop) one pass for each of a fixed few clause groups
                          (set! parts
                                (append parts
                                        (if (memq name '(join left-join))

@@ -240,6 +240,6 @@ taking a port argument, bind `current-input-port` to the string port using
 for more on ports and string I/O.
 
 For testing graphical interfaces built with `otium.ui`, see [User
-interface](ui.md).
+interface](../libraries/ui.md).
 
-<!-- generated from testing.md.spec sha256:1c5994bc71e9bfb5a2754abef35d74903a70779aede620a3d2eda138980ba85c -->
+<!-- generated from testing.md.spec sha256:ca4f0d8c386fd926444f51fd0ee0611b9de8ad95106725291e861ba5bc69ec74 -->

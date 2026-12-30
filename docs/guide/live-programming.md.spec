@@ -41,7 +41,7 @@ Then, in order:
    continue or abort.
 
 Also mention `(require name :reload)` for doing the same from the REPL. Link to
-[User interface](ui.md), where this is most useful.
+[User interface](../libraries/ui.md), where this is most useful.
 
 Read `.agents/skills/otium-dev/SKILL.md` for how the client works. run_otium
 stops a program after 20 seconds and can't run the client, so check the Otium

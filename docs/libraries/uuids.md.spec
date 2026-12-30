@@ -40,7 +40,7 @@ Then, in order:
 6. Going between a tagged UUID and the usual form, with a database that stores
    UUIDs as the reason.
 7. When text isn't a UUID, tagged or not: test it first, or catch the error. Link to
-   [Errors and recovery](errors.md).
+   [Errors and recovery](../guide/errors.md).
 
 Say plainly that a `v7`, tagged or not, shows when it was made and isn't a secret, so
 knowing one should never be enough to get at something.

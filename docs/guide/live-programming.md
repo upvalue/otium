@@ -5,7 +5,8 @@ tracking down a bug or tuning how something looks, that state is often what you
 wanted to keep: collected data, an open connection, or a window scrolled to the
 right spot. Otium lets you change code in a running process so you can adjust
 behavior without starting over. This is most useful in interactive programs such
-as a [User interface](ui.md), where getting back to the same screen takes time.
+as a [User interface](../libraries/ui.md), where getting back to the same screen
+takes time.
 
 ## Start a program with the development server
 
@@ -202,4 +203,4 @@ tools/otium-dev abort
 `abort` unwinds the paused evaluation with an error and leaves the rest of the
 process alive.
 
-<!-- generated from live-programming.md.spec sha256:649e12be288c20d68176927f4d5084cfae3dfd2b7ad9c48087187fb45a0759fc -->
+<!-- generated from live-programming.md.spec sha256:7c17209a1647d47fbf7d835b0b6ed8414ac1e0aa39f8d3cbefbbdf73dea90ff8 -->

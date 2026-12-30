@@ -32,5 +32,5 @@ Then, in order:
 6. Testing code that prints or reads: capture the output, or pass in a string
    to read from. Link to [Files and I/O](io.md).
 
-Point to [User interface](ui.md) for testing a UI. `just test` runs Otium's own
+Point to [User interface](../libraries/ui.md) for testing a UI. `just test` runs Otium's own
 tests, not the reader's, so leave it out.

@@ -79,7 +79,8 @@ Rules:
   order a reader would type them, printing each result, and run it with
   run_otium. For a page about several files or a command such as lint, pass
   run_otium the extra files and the arguments. Never run code that opens a
-  window. Run it again only to fix what failed. Make every result comment
+  window. A check without a window doesn't draw anything, so read the code that
+  draws a widget to see which values its options take. Run it again only to fix what failed. Make every result comment
   match what it printed. Don't tell the reader to do something that fails. Prefer examples that return a value over
   ones that print. Mark code blocks as ```otium.
 - Leave out options and alternatives that don't help the reader understand the
@@ -89,6 +90,9 @@ Rules:
   write. Don't write a draft and then revise it. Otium terms such as port, condition, restart, param and
   namespace have exact meanings; keep them. Contrasts with Scheme, Clojure or
   other Lisps correct beliefs the reader holds, so keep them.
+- `./otium` and `tools/otium-dev` are in the top directory of the repository. When
+  the reader saves files and runs them, have them save the files there and run
+  the commands from there.
 - Name a repository file only when the reader would open it. Use backticks
   and a path from the repository root, and only name files that exist.
 - Link to a function or other binding in the API reference with
@@ -97,7 +101,7 @@ Rules:
   these namespaces: {{reference}}. Only link names that exist there,
   and only where the page first mentions them.
   When the page introduces one of these namespaces, link its reference page
-  once, as `[otium.json](/reference/otium.json/)`.
+  once, as `[otium.json](/reference/otium.json/)`, with no backticks around the link.
 - Link an error or lint code to its entry on the error code page, as
   ``[`E0001`](/reference/diagnostics/#E0001)``. The codes are in
   `lib/catalog/diagnostics.json`.

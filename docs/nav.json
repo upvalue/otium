@@ -1,5 +1,5 @@
 [
-  { "items": [{ "file": "index.md", "label": "Introduction" }, "how-to-run.md", "in-15-minutes.md", "reading-these-docs.md"] },
+  { "items": [{ "file": "index.md", "label": "Introduction" }, "how-to-run.md"] },
   {
     "title": "Language guide",
     "items": [
@@ -7,7 +7,22 @@
       "guide/control-flow.md", "guide/loops.md", "guide/strings.md", "guide/data-structures.md",
       "guide/matching.md", "guide/namespaces.md", "guide/macros.md", "guide/errors.md",
       "guide/params.md", "guide/live-programming.md", "guide/concurrency.md", "guide/io.md",
-      "guide/testing.md", "guide/lint.md", "guide/ffi.md", "guide/classes.md", "guide/ui.md"
+      "guide/testing.md", "guide/lint.md", "guide/ffi.md", "guide/classes.md"
+    ]
+  },
+  {
+    "title": "Libraries",
+    "items": [
+      "libraries/overview.md", "libraries/dates.md", "libraries/uuids.md", "libraries/cli.md",
+      "libraries/commands.md", "libraries/sqlite.md", "libraries/http.md", "libraries/llm.md",
+      "libraries/sockets.md", "libraries/ninep.md"
+    ]
+  },
+  {
+    "title": "User interfaces",
+    "items": [
+      "libraries/ui.md", "libraries/ui/layout.md", "libraries/ui/keyboard.md", "libraries/ui/widgets.md",
+      "libraries/ui/drawing.md", "libraries/ui/testing.md", "libraries/tui.md"
     ]
   },
   { "title": "Reference", "generated": "reference" }

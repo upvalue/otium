@@ -1,3 +1,11 @@
+(ns otium.cli)
+"Command-line arguments, options, flags and subcommands.
+
+A program describes its command line as a list, (command name ...), checks it
+once with compile, and gives it to run with a main function. run reads the
+arguments, prints help and mistakes, and exits. parse does the reading alone,
+for tests."
+
 (require otium.process)
 
 (def- (%property spec key fallback)
@@ -113,30 +121,37 @@
     (for-each (fn (child) (%check-spec child (append inherited (%fields spec)))) (%commands spec))))
 
 (def (compile spec)
+  "Check a command description and return it, raising an error if it is malformed. spec is (command name declaration ...); declarations are argument, option, flag, counter, command, summary, version and examples."
   (%check-spec spec '())
   spec)
 
 (def (ref values name &optional (fallback #f))
+  "The value of the argument called name, a symbol, or fallback when there is none. 'command-path gives the names of the command and subcommand that were used."
   (let ((entry (assoc name values)))
     (if entry
         (cadr entry)
         fallback)))
 
 (def (present? values name)
+  "Whether values has an entry called name. In the values main gets, an argument the user left out has its default, so it is present too."
   (if (assoc name values)
       #t
       #f))
 
 (def (outcome-kind outcome)
+  "What parse found: 'ok, 'help, 'version or 'error."
   (car outcome))
 
 (def (outcome-values outcome)
+  "The parsed values, to read with ref. For 'version it is the version."
   (cadr outcome))
 
 (def (outcome-command outcome)
+  "The description of the command or subcommand that was used."
   (caddr outcome))
 
 (def (outcome-diagnostic outcome)
+  "What was wrong, for an 'error outcome: read its 'argument, 'token and 'message with ref. #f otherwise."
   (cadddr outcome))
 
 (def- (%input-error? c)
@@ -260,6 +275,7 @@
                                        (else #f))))))))))
 
 (def (parse command argv)
+  "Read a list of argument strings and return an outcome, without printing or exiting. Take it apart with outcome-kind, outcome-values and outcome-diagnostic."
   (let ((current command)
         (path (list (symbol->string (cadr command))))
         (globals '())
@@ -380,6 +396,7 @@
                  "\n"))
 
 (def (format-help command &optional (values '()))
+  "The help text for a command. values is the outcome's values, which give the full command path and global options."
   (let ((path (ref values 'command-path (list (symbol->string (cadr command)))))
         (fields (append (ref values 'globals '()) (%fields command))))
     (string-append (%property command 'summary "")
@@ -428,6 +445,7 @@
                                                   (%properties command 'examples))))))))
 
 (def (format-error outcome)
+  "The message run prints for an 'error outcome."
   (let ((diagnostic (outcome-diagnostic outcome)))
     (string-append "error: "
                    (%value-text (ref diagnostic 'argument))
@@ -441,6 +459,7 @@
                    " --help' for more information.\n")))
 
 (def (run command main &optional (arguments (otium.process/arguments)))
+  "Read the program's arguments, call main with the values, and exit with the status it returns. Help and the version exit with 0; a mistake prints to standard error and exits with 2."
   (let ((outcome (parse command arguments)))
     (cond
       ((eq? (outcome-kind outcome) 'ok) (exit (main (outcome-values outcome))))

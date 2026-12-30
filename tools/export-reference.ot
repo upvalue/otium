@@ -17,6 +17,7 @@
 (def- modules
   [{:name 'otium.core :file "lib/otium/core.ot"}
    {:name 'otium.bytes :file "lib/otium/bytes.ot"}
+   {:name 'otium.cli :file "lib/otium/cli.ot"}
    {:name 'otium.command :file "lib/otium/command.ot"}
    {:name 'otium.date :file "lib/otium/date.ot"}
    {:name 'otium.extra :file "lib/otium/extra.ot"}
@@ -35,8 +36,10 @@
    {:name 'otium.uuid :file "lib/otium/uuid.ot"}
    {:name 'otium.tui :file "lib/otium/tui.ot"}
    {:name 'otium.ui :file "lib/otium/ui.ot"}
+   {:name 'ext.gfx :file "lib/ext/gfx.ot"}
    {:name 'ext.http :file "lib/ext/http.ot"}
    {:name 'ext.llm :file "lib/ext/llm.ot"}
+   {:name 'ext.sqlite :file "lib/ext/sqlite.ot"}
    {:name 'ext.ui.window :file "lib/ext/ui/window.ot"}])
 
 (def- catalog-file "lib/catalog/runtime.json")

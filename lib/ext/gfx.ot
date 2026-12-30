@@ -1,7 +1,15 @@
 (ns ext.gfx)
+"Drawing for widgets in a window: rectangles, text and SVG images.
+
+ui/paint gets a paint context and draws with it. Coordinates are logical pixels
+from the top left of the window, and drawing is clipped to the widget. Colors
+are integers, 0xRRGGBBAA; otium.ui/color looks up a palette name."
+
 (require (ext.ui.native :as native))
 (require (ext.sdl :as sdl))
 
+;; What ui/paint draws on. The flags say whether the widget has the focus, is
+;; pressed, and so on.
 (defclass Context
   renderer
   clip
@@ -118,7 +126,9 @@ face ID; flags 1 underlines and 2 strikes through."
 ;; frames. Each cache has a renderer-wide id; the renderer frees recordings
 ;; that go unused for a while.
 
-(defonce cache-ids 0)
+(defonce cache-ids
+  "The last cache ID given out."
+  0)
 
 (def (cache)
   "Return a new paint cache. Keep one per widget, e.g. in a state slot."

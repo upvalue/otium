@@ -57,6 +57,8 @@
   :is plugin/Plugin
   ;; :macos or :linux
   system
+  ;; The path of sandbox-exec or bwrap.
+  program
   home
   ;; Where conversations are kept, which have the output of other commands.
   sessions
@@ -80,8 +82,14 @@
            (apply str (map (fn (path) (str " (" kind " " (quoted path) ")")) (array-to-list paths)))
            ")\n")))
 
+;; Where these really are, as a link to one can't be hidden, only what it leads to.
 (def- (in-home box names)
-  (map (fn (name) (path/join (box :home) name)) names))
+  (map (fn (name)
+         (let ((path (path/join (box :home) name)))
+           (if (file-exists? path)
+               (file/real-path path)
+               path)))
+       names))
 
 (def- (secrets box)
   (concat (in-home box SECRETS) [(box :sessions)]))
@@ -116,7 +124,7 @@
 ;; Later mounts cover earlier ones.
 (def (bwrap-arguments box)
   "bwrap and what it is told, before the command."
-  (let ((out [BWRAP
+  (let ((out [(box :program)
               "--ro-bind"
               "/"
               "/"
@@ -131,9 +139,17 @@
               "--new-session"]))
     (def (add! words)
       (for-each (fn (word) (push! out word)) words))
+    ;; Without permissions, what is in a directory can't be mistaken for missing.
+    ;; One with something that can be changed in it has to let commands through.
     (def (hide! path)
       (cond
-        ((file-directory? path) (add! ["--tmpfs" path]))
+        ((file-directory? path)
+         (add! ["--perms"
+                (if (exists (fn (open) (path/inside? open path)) (box :writable))
+                    "0111"
+                    "0000")
+                "--tmpfs"
+                path]))
         ((file-exists? path) (add! ["--ro-bind" "/dev/null" path]))
         (else nil)))
     (for-each hide! (in-home box PERSONAL))
@@ -147,9 +163,18 @@
 
 ;; --- Setting up -------------------------------------------------------------
 
-(def- BWRAP "/usr/bin/bwrap")
-
 (def- SANDBOX-EXEC "/usr/bin/sandbox-exec")
+
+(def- (find-program system)
+  "The path of the system's sandbox program, or nil."
+  (find file/executable?
+        (case system
+          ((:macos) [SANDBOX-EXEC])
+          ((:linux)
+           (map (fn (directory) (path/join directory "bwrap"))
+                (cons "/usr/bin"
+                      (filter path/absolute? (array-to-list (path/split-list (or (process/getenv "PATH") "")))))))
+          (else []))))
 
 ;; The rules see what symbolic links lead to.
 (def- (real-directory directory)
@@ -164,6 +189,7 @@
 (def (make-sandbox)
   "The sandbox for a project in the current directory, or nil when this system has none."
   (let ((system (process/system))
+        (program (find-program (process/system)))
         (here (file/real-path (current-directory)))
         (home (or (real-directory (file/home)) (error "the sandbox needs a home directory to protect")))
         ;; A home directory that is kept in git is too much to open up.
@@ -180,14 +206,13 @@
                            (and (eq? system :macos) (real-directory (answer ["getconf" "DARWIN_USER_TEMP_DIR"])))])))
     ;; The repository of a worktree is somewhere else.
     (when (and git (not (path/inside? git project))) (push! writable git))
-    (when (or (and (eq? system :macos) (file/executable? SANDBOX-EXEC))
-              (and (eq? system :linux) (file/executable? BWRAP)))
-      (make Sandbox :system system :home home :sessions (session/home) :writable writable :git git))))
+    (when program
+      (make Sandbox :system system :program program :home home :sessions (session/home) :writable writable :git git))))
 
 (def (wrap box command)
   "The command that runs a command in the sandbox."
   (if (eq? (box :system) :macos)
-      (concat [SANDBOX-EXEC "-p" (profile box)] command)
+      (concat [(box :program) "-p" (profile box)] command)
       (concat (bwrap-arguments box) ["--"] command)))
 
 ;; --- What was stopped -------------------------------------------------------

@@ -8,7 +8,7 @@
 
 (def (sh script)
   (let ((out (buffer))
-        (result (command/run (sandbox/wrap box ["/bin/bash" "-c" script])
+        (result (command/run (sandbox/wrap box ["/bin/sh" "-c" script])
                              {:timeout 20 :on-output (fn (text) (buffer-push! out text))})))
     (put! result :out (buffer->string out))))
 
@@ -28,7 +28,7 @@
 (works "temporary files" "f=$(mktemp) && echo x > $f && echo x > /tmp/otium-sandbox-$$ && rm $f /tmp/otium-sandbox-$$")
 (works "devices" "echo x > /dev/null && head -c 1 /dev/urandom > /dev/null")
 (works "a commit" "echo x > f && git add f && git -c user.name=a -c user.email=a@b commit -qm x && git log --oneline")
-(works "reading elsewhere" "cat ~/code/other/file && ls /usr/bin > /dev/null")
+(works "reading elsewhere" "cat ~/code/other/file && ls /usr > /dev/null")
 (works "talking to this machine"
        "python3 -c 'import socket; s = socket.create_server((\"127.0.0.1\", 0)); socket.create_connection(s.getsockname())'")
 (works "a quote in the command" "test \"it's \\\"so\\\"\" = \"it's \\\"so\\\"\"")
@@ -40,8 +40,10 @@
 (stopped "moving it here" "mv ~/code/other/file .")
 (stopped "reading a key" "cat ~/.ssh/id")
 (stopped "changing a key" "echo x > ~/.ssh/id")
+(stopped "reading a key that is a link" "cat ~/.aws/key")
+(stopped "or by its real name" "cat ~/dotfiles/aws/key")
 (stopped "reading personal files" "cat ~/Documents/letter")
-(stopped "the network" "curl -sS -m 5 https://example.com")
+(stopped "the network" "python3 -c 'import socket; socket.create_connection((\"1.1.1.1\", 443), 5)'")
 (stopped "a git hook" "echo x > .git/hooks/post-commit")
 (stopped "git's settings" "echo x >> .git/config")
 

@@ -205,10 +205,11 @@ def gone(pid):
 
 @option('agent interrupt')
 def interrupt(t):
+    # In a sandbox $$ isn't the process number that the rest of the system sees.
     # ^C stops a running command, and the conversation goes on from there.
     mark = t.scratch / 'pid'
     model = Model(t, runs(sh(f'echo $$ > {mark}; sleep 30'), sh('echo never')), says('ok'))
-    process = model.start('--yes')
+    process = model.start('--yes', '--no-sandbox')
     process.stdin.write('go\n')
     process.stdin.flush()
     wait_for(t, lambda: mark.exists() and mark.read_text().endswith('\n'), 'the command')
@@ -253,7 +254,7 @@ def interrupt(t):
     t.check(process.returncode == 130, process.returncode)
     mark.unlink()
     model = Model(t, runs(sh(f'trap "" TERM; echo $$ > {mark}; while :; do sleep 0.1; done')))
-    process = model.start('--yes', 'go')
+    process = model.start('--yes', '--no-sandbox', 'go')
     wait_for(t, lambda: mark.exists() and mark.read_text().endswith('\n'), 'the command')
     process.send_signal(signal.SIGINT)
     time.sleep(0.3)
@@ -454,7 +455,8 @@ def session(t):
     # A command can't read what was saved.
     model, run = again(runs(sh(f'cat {sessions}/*/*.sqlite')), says('one'))
     t.expect(run('--yes', 'first'), stdout='one\n')
-    t.check('Operation not permitted' in model.results()[0] or 'No such file' in model.results()[0], model.results())
+    t.check(any(why in model.results()[0] for why in ('Operation not permitted', 'Permission denied', 'No such file')),
+            model.results())
     before = model.requests[-1]['messages']
     [saved] = sessions.rglob('*.sqlite')
     t.check(saved.parent.stat().st_mode & 0o77 == 0 and sessions.stat().st_mode & 0o77 == 0, 'others can read it')
@@ -476,9 +478,10 @@ def session(t):
 
 @option('agent crash')
 def crash(t):
+    # On Linux a command in the sandbox ends with the agent, and $$ isn't its real process number.
     mark = t.scratch / 'pid'
     model = Model(t, runs(sh('echo done')), runs(sh(f'echo $$ > {mark}; exec sleep 20'), sh('echo never')))
-    process = model.start('--yes', 'go')
+    process = model.start('--yes', '--no-sandbox', 'go')
     wait_for(t, lambda: mark.exists() and mark.read_text().endswith('\n'), 'the command')
     pid = int(mark.read_text())
     t.defer(lambda: gone(pid) or os.kill(pid, signal.SIGKILL))
@@ -501,7 +504,7 @@ def crash(t):
     # A command that is gone by then, and a reply that never came.
     mark.unlink()
     model = Model(t, runs(sh(f'echo $$ > {mark}; exec sleep 20')))
-    process = model.start('--yes', 'go')
+    process = model.start('--yes', '--no-sandbox', 'go')
     wait_for(t, lambda: mark.exists() and mark.read_text().endswith('\n'), 'the command')
     process.kill()
     process.communicate(timeout=20)
@@ -563,15 +566,16 @@ def elsewhere(t):
 def sandbox(t):
     home = elsewhere(t)
     project, temporary = home / 'code/it', t.scratch
-    for path in (project, home / '.ssh', home / 'Documents', home / 'code/other'):
+    for path in (project, home / '.ssh', home / 'Documents', home / 'code/other', home / 'dotfiles/aws'):
         path.mkdir(parents=True)
-    for path in ('.ssh/id', 'Documents/letter', 'code/other/file'):
+    for path in ('.ssh/id', 'Documents/letter', 'code/other/file', 'dotfiles/aws/key'):
         (home / path).write_text('precious')
+    (home / '.aws').symlink_to(home / 'dotfiles/aws')
     subprocess.run(['git', 'init', '-q', str(project)], check=True)
     result = t.run(t.command('-L', os.getcwd(), os.path.abspath('agent/tests/sandbox.ot')), cwd=project,
                    env={'HOME': str(home), 'TMPDIR': str(temporary)})
     t.expect(result, contains=['checks passed'])
-    for path in ('.ssh/id', 'Documents/letter', 'code/other/file'):
+    for path in ('.ssh/id', 'Documents/letter', 'code/other/file', 'dotfiles/aws/key'):
         t.check((home / path).read_text() == 'precious', path)
 
 

@@ -97,6 +97,5 @@ And load it into the running application to make the rectangle clickable:
 # What's next
 
 - [How to run](./how-to-run.md): Get started running Otium locally
-- [In 15 minutes](./in-15-minutes.md): A 15 minute introduction to the language
 
 <!-- LLMs should never edit this file! -->

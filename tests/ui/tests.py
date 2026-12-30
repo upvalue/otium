@@ -8,6 +8,7 @@ import ui_capture as runner
 defaults(suite='native', needs=['ui'])
 
 case('ui icons', 'tests/ui/icons.ot')
+case('ui palette', 'tests/ui/palette.ot')
 case('ui demand', 'tests/ui/demand.ot')
 case('ui application', 'tests/ui/application.ot', needs=['ffi'], env={'OTIUM_UI_APP_ID': None})
 case('ui application app id', 'tests/ui/application.ot', needs=['ffi'],

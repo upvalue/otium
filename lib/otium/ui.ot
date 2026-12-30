@@ -136,7 +136,8 @@ otium.tui."
   (color :init :text))
 
 ;; Lays out children in a row or column. Controls spacing, padding,
-;; alignment, and background decoration. `on-press` makes the box interactive.
+;; alignment, and background decoration. `background`, `border` and `hover` are
+;; palette names or packed RGBA colors. `on-press` makes the box interactive.
 (defclass Box
   :is Widget
   (direction :init :column)

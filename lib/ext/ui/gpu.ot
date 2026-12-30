@@ -525,11 +525,11 @@ changes; see ui/paint-key."
     (for-each (fn (node) (paint-node! node g clip frame)) (ui/children tree))))
 
 (def- (paint-box w g bounds)
-  (let ((border (w :border))
+  (let ((border (ui/color (w :border)))
         (radius (w :radius))
-        (fill (if (and (g :hovered?) (w :hover))
-                  (w :hover)
-                  (w :background))))
+        (fill (ui/color (if (and (g :hovered?) (w :hover))
+                            (w :hover)
+                            (w :background)))))
     (cond
       ((and border fill) (gfx/rect g bounds border radius) (gfx/rect g (inset bounds 1 1) fill (max 0 (- radius 1))))
       (border
@@ -619,8 +619,8 @@ changes; see ui/paint-key."
        (if accent?
            (ui/color :accent-pressed)
            (ui/color :selection)))
-      ((and (w :hover) (or (g :hovered?) (g :focused?))) (w :hover))
-      ((w :background) (w :background))
+      ((and (w :hover) (or (g :hovered?) (g :focused?))) (ui/color (w :hover)))
+      ((w :background) (ui/color (w :background)))
       (accent? (ui/color :accent))
       ((eq? (w :style) :bare) nil)
       (else (ui/color :surface)))))
@@ -642,7 +642,7 @@ changes; see ui/paint-key."
   (list (w :background) (w :axis) (w :offset) (w :limit)))
 
 (defmethod (ui/paint (w ui/Scroll) g bounds)
-  (when (w :background) (gfx/rect g bounds (w :background) 0))
+  (when (w :background) (gfx/rect g bounds (ui/color (w :background)) 0))
   (when (> (w :limit) 0)
     (if (eq? (w :axis) :x)
         (let ((width (max 16 (/ (* (bounds :width) (bounds :width)) (+ (bounds :width) (w :limit))))))

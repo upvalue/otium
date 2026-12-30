@@ -1,0 +1,35 @@
+(require (otium.ui :as ui))
+(require (ext.gfx :as gfx))
+(require (ext.ui.gpu :as gpu))
+(require (ext.ui.native :as native))
+(require otium.test :refer (check report))
+
+;; Record the colors that widgets draw with, without a renderer.
+(def drawn [])
+
+(set! native/gpu-rect
+      ;; The renderer, x, y, width, height and radius come before the color.
+      (fn args
+        (push! drawn (list-ref args 6))
+        #t))
+
+(def (colors widget &optional (hovered? #f))
+  (set! drawn [])
+  (let ((bounds (ui/bounds 0 0 20 20)))
+    (ui/paint widget (make gfx/Context :renderer nil :clip bounds :hovered? hovered?) bounds))
+  drawn)
+
+(def surface (ui/color :surface))
+
+(def focus (ui/color :focus))
+
+(check "row background" [surface] (colors (make ui/Box :background :surface)))
+(check "integer background" [0x11223344] (colors (make ui/Box :background 0x11223344)))
+(check "no background" [] (colors (make ui/Box)))
+(check "border and background" [focus surface] (colors (make ui/Box :border :focus :background :surface)))
+(check "border alone" [focus focus focus focus] (colors (make ui/Box :border :focus)))
+(check "row hover" [focus] (colors (make ui/Box :background :surface :hover :focus) #t))
+(check "button background" [surface] (colors (make ui/Button :background :surface)))
+(check "button hover" [focus] (colors (make ui/Button :hover :focus) #t))
+(check "scroll background" [surface] (colors (make ui/Scroll :background :surface)))
+(report "ui palette")

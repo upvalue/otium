@@ -55,8 +55,8 @@
 
 ;; sh and zsh take a controlling terminal themselves, so check with a child
 ;; that doesn't: the spawn must have made the PTY its controlling terminal.
-(let ((q (pty/spawn "/usr/bin/python3"
-                    '("python3" "-c" "import os; print('CTTY', os.tcgetpgrp(0) == os.getpgrp() == os.getsid(0))")
+(let ((q (pty/spawn "/usr/bin/env"
+                    '("env" "python3" "-c" "import os; print('CTTY', os.tcgetpgrp(0) == os.getpgrp() == os.getsid(0))")
                     80
                     24)))
   (let ((saved p))

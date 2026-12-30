@@ -164,7 +164,7 @@ bool oti_generic_prepare(ot_state* rt, size_t call, size_t* count) {
                                   0, NULL);
   ot_value found[2] = {OT_NIL, OT_NIL}, cache = oti_as_generic(callable)->cache;
   if (n <= CACHE_ARGUMENTS && cache_fresh(rt, cache)) {
-    ot_value types[CACHE_ARGUMENTS];
+    ot_value types[CACHE_ARGUMENTS] = {0};
     for (size_t i = 0; i < n; i++) types[i] = oti_dispatch_type(rt, rt->stack[call + 1 + i]);
     const ot_value* row = cache_find(cache, types, n);
     size_t same = 0;

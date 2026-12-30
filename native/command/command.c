@@ -1,6 +1,10 @@
 // Child processes for lib/otium/command.ot: start one, read its output, see how
 // it ended and stop it. Nothing here blocks.
 
+// glibc hides sigaction and NSIG in strict C.
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>

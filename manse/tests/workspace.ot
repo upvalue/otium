@@ -12,7 +12,7 @@
 (def args
   '("sh"
     "-c"
-    "stty raw -echo; exec /usr/bin/python3 -u -c 'import os; print(\"READY\", flush=True)\nwhile True:\n b=os.read(0,1)\n if b==b\"!\": break\n print(b.hex(), flush=True)'"))
+    "stty raw -echo; exec python3 -u -c 'import os; print(\"READY\", flush=True)\nwhile True:\n b=os.read(0,1)\n if b==b\"!\": break\n print(b.hex(), flush=True)'"))
 
 (def terminal-1 (terminal/open! (backend/spawn "/bin/sh" args)))
 

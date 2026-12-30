@@ -2,6 +2,10 @@
 // never block. A terminal taken over is given back when the process exits or
 // is told to end, even if Otium code can't run any more.
 
+// glibc hides sigaction, O_CLOEXEC and cfmakeraw in strict C.
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>

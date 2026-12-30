@@ -150,7 +150,7 @@ BUILTIN(socket_tcp) {
 
 /* (%connected fd): 0 if connecting worked, once fd is ready for writing. */
 BUILTIN(socket_connected) {
-  int fd, error = 0;
+  int fd = -1, error = 0;
   socklen_t size = sizeof error;
   if (!fd_argument(rt, self, rt->stack[first], &fd)) return 0;
   if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) != 0) error = errno;
@@ -159,7 +159,7 @@ BUILTIN(socket_connected) {
 
 /* (%accept fd): the descriptor of a client. */
 BUILTIN(socket_accept) {
-  int fd;
+  int fd = -1;
   if (!fd_argument(rt, self, rt->stack[first], &fd)) return 0;
   int client = accept(fd, NULL, NULL);
   /* A client that gave up while it waited is no reason to stop. */
@@ -175,7 +175,7 @@ BUILTIN(socket_accept) {
  * bytes went between a socket and bytes, which can be fewer than asked for.
  * Receiving none means that the other end has finished. */
 BUILTIN(socket_move) {
-  int fd;
+  int fd = -1;
   ot_value bytes = rt->stack[first + 1], from = rt->stack[first + 2], to = rt->stack[first + 3];
   if (!fd_argument(rt, self, rt->stack[first], &fd)) return 0;
   if (!oti_kind(bytes, K_BYTEVECTOR)) return oti_fail_type(rt, self->name, "a bytevector", bytes);
@@ -190,7 +190,7 @@ BUILTIN(socket_move) {
 }
 
 BUILTIN(socket_close) {
-  int fd;
+  int fd = -1;
   if (!fd_argument(rt, self, rt->stack[first], &fd)) return 0;
   close(fd);
   return OT_NIL;
@@ -200,7 +200,7 @@ BUILTIN(socket_close) {
  * that still wait for it, by putting /dev/null in its place. That is always
  * ready, so it wakes them. */
 BUILTIN(socket_disconnect) {
-  int fd;
+  int fd = -1;
   if (!fd_argument(rt, self, rt->stack[first], &fd)) return 0;
   if (dup2(nothing, fd) < 0) return ot_int(-errno);
   fcntl(fd, F_SETFD, FD_CLOEXEC);
@@ -209,7 +209,7 @@ BUILTIN(socket_disconnect) {
 
 /* (%port fd): the TCP port a socket has on this side, or nil. */
 BUILTIN(socket_port) {
-  int fd;
+  int fd = -1;
   if (!fd_argument(rt, self, rt->stack[first], &fd)) return 0;
   struct sockaddr_storage address;
   socklen_t size = sizeof address;
@@ -233,7 +233,7 @@ BUILTIN(socket_file_id) {
 
 /* (%error-text errno) and (%error-reason errno), which is a keyword. */
 BUILTIN(socket_error) {
-  int error;
+  int error = 0;
   if (!fd_argument(rt, self, rt->stack[first], &error)) return 0;
   if (!self->op) return oti_string(rt, strerror(error));
   return oti_name(rt, K_KEYWORD,

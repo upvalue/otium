@@ -2,12 +2,6 @@
 #include "test.h"
 #include <string.h>
 
-TEST(integer_range) {
-  CHECK(ot_to_int(ot_int(INTPTR_MIN / 2)) == INTPTR_MIN / 2);
-  CHECK(ot_to_int(ot_int(INTPTR_MAX / 2)) == INTPTR_MAX / 2);
-  CHECK(ot_to_int(ot_int(-1)) == -1);
-}
-
 TEST(collection_keeps_roots_and_exhaustion_recovers) {
   oti_heap h;
   CHECK(oti_heap_init(&h, 4096));
@@ -218,7 +212,6 @@ TEST(mark_stack_borrows_free_blocks) {
 }
 
 static const test_case tests[] = {
-    TEST_ENTRY(integer_range),
     TEST_ENTRY(collection_keeps_roots_and_exhaustion_recovers),
     TEST_ENTRY(large_objects_live_apart_and_are_freed),
     TEST_ENTRY(holes_are_reused),

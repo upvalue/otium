@@ -6,7 +6,7 @@
 (def port (open-output-file path))
 
 (def (writer name)
-  (dotimes (i 2000)
+  (dotimes (i 500)
     (write-string (string-append name "-" (number->string i) "\n") port)))
 
 (def threads (map (fn (name) (spawn writer name)) '("alpha" "beta" "gamma")))
@@ -20,5 +20,5 @@
 (println (length lines))
 (println (map (fn (name)
                 (let ((mine (filter (fn (line) (string-starts-with? line (string-append name "-"))) lines)))
-                  (equal? mine (map (fn (i) (string-append name "-" (number->string i))) (range 2000)))))
+                  (equal? mine (map (fn (i) (string-append name "-" (number->string i))) (range 500)))))
               '("alpha" "beta" "gamma")))

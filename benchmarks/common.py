@@ -50,11 +50,15 @@ def maxrss_helper():
     if not compiler:
         return None
     MAXRSS.parent.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run([compiler, '-O2', '-o', str(MAXRSS), str(MAXRSS_SOURCE)],
-                            capture_output=True, text=True)
-    if result.returncode != 0:
-        print(f'warning: could not build {MAXRSS}: {result.stderr}', file=sys.stderr)
-        return None
+    # Benchmarks run at the same time may all build it, so put it in place whole.
+    with tempfile.TemporaryDirectory(dir=MAXRSS.parent) as temp:
+        built = Path(temp) / MAXRSS.name
+        result = subprocess.run([compiler, '-O2', '-o', str(built), str(MAXRSS_SOURCE)],
+                                capture_output=True, text=True)
+        if result.returncode != 0:
+            print(f'warning: could not build {MAXRSS}: {result.stderr}', file=sys.stderr)
+            return None
+        built.replace(MAXRSS)
     return MAXRSS
 
 

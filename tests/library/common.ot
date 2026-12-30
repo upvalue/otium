@@ -189,4 +189,18 @@
   (check #t (fails? (fn () (reduce (fn (acc x) (set! calls (+ calls 1)) (+ acc x)) 0 '(1 . 2)))))
   (check 0 calls))
 
+(for-each (fn (xs) (check (str "empty " xs) #t (empty? xs))) (list nil '() "" (buffer) [] {}))
+(for-each (fn (xs) (check (str "not empty " xs) #f (empty? xs))) (list '(1) "x" (buffer "x") [1] {:a 1}))
+(check "get-in through an array" 7 (get-in {:a [{:b 7}]} [:a 0 :b]))
+(check "get-in with a list" 8 (get-in {:a {:b 8}} '(:a :b)))
+(check "get-in default" 9 (get-in {:a {}} [:a :missing :deeper] 9))
+(check "get-in empty path" 42 (get-in 42 []))
+(check "get-in nil path" 42 (get-in 42 nil))
+
+;; String indexing allocates before the iterator advances to the final key.
+(check "get-in into a string" #\b (get-in {:s ["ab"]} [:s 0 1]))
+(check "get-in improper path" #t (fails? (fn () (get-in {:a 1} '(:a . :tail)))))
+(check "list-to-array takes only lists" #t (fails? (fn () (list-to-array [1 2]))))
+(check "array-to-list takes only arrays" #t (fails? (fn () (array-to-list '(1 2)))))
+
 (report "library")

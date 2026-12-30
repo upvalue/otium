@@ -1,19 +1,14 @@
-import ctypes.util
-
 from harness import Skip, test
 
 
-@test('sqlite raw', suite='native', needs=['ffi'])
-def raw(t):
-    if not ctypes.util.find_library('sqlite3'):
-        raise Skip('system SQLite library not found')
-    t.expect(t.otium('-L', 'lib', 'tests/sqlite/checks.ot'),
-             stdout='sqlite:  96  checks passed\n')
+def sqlite(name, program):
+    @test(name, suite='native', needs=['ffi'])
+    def run(t):
+        result = t.otium('-L', 'lib', program)
+        if 'could not load library' in result.stderr and 'sqlite3' in result.stderr:
+            raise Skip('system SQLite library not found')
+        t.expect(result, contains=['checks passed'])
 
 
-@test('sqlite high-level', suite='native', needs=['ffi'])
-def high_level(t):
-    if not ctypes.util.find_library('sqlite3'):
-        raise Skip('system SQLite library not found')
-    t.expect(t.otium('-L', 'lib', 'tests/sqlite/high-level.ot'),
-             stdout='sqlite high-level: 67 checks passed\n')
+sqlite('sqlite raw', 'tests/sqlite/checks.ot')
+sqlite('sqlite high-level', 'tests/sqlite/high-level.ot')

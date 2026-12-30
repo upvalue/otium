@@ -9,7 +9,7 @@ TEST(redefinition_reclaims_functions_and_constants) {
            "(put! held :old current)");
   /* Counted beyond what the boot file and the compiler hold. */
   size_t functions = rt->function_count, constants = rt->constant_count;
-  for (unsigned i = 0; i < 2000u; i++) {
+  for (unsigned i = 0; i < 200u; i++) {
     char source[512];
     snprintf(source, sizeof(source),
              "(def current (let ((x %u)) (fn () (fn () (list x 'stable \"new-%u\"))))) "

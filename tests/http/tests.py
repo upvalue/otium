@@ -108,6 +108,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    # The checks make 20 connections at once; past the default of 5, Linux makes some wait a second.
+    request_queue_size = 64
     hangups = 0
 
     def handle_error(self, request, client_address):

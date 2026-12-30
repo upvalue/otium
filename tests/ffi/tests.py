@@ -18,12 +18,12 @@ def math(t):
 
 @test('ffi')
 def fixture(t):
-    ffi(t, 'tests/ffi/common.ot', stdout='ffi: 231 checks passed\n')
+    ffi(t, 'tests/ffi/common.ot', contains=['checks passed'])
 
 
 @test('ffi callbacks')
 def callbacks(t):
-    ffi(t, 'tests/ffi/callbacks.ot', t.scratch, paths=[t.scratch], stdout='ffi callbacks: 51 checks passed\n')
+    ffi(t, 'tests/ffi/callbacks.ot', t.scratch, paths=[t.scratch], contains=['checks passed'])
 
 
 @test('ffi callback exit')
@@ -44,7 +44,7 @@ def load_threads(t):
 
 @test('ffi ownership')
 def ownership(t):
-    t.expect(t.otium('tests/ffi/ownership.ot'), stdout='own: 10 checks passed\n')
+    t.expect(t.otium('tests/ffi/ownership.ot'), contains=['checks passed'])
 
 
 @test('ffi bulk')

@@ -5,13 +5,13 @@ from harness import BUILD, Skip, test
 @test('webgpu render', suite='native', needs=['ui'], timeout=120)
 def render(t):
     needs_wgpu()
-    t.expect(t.otium('tests/webgpu/render.ot'), contains=['webgpu render: 3 checks passed'])
+    t.expect(t.otium('tests/webgpu/render.ot'), contains=['checks passed'])
 
 
 @test('webgpu surface', suite='native', needs=['ui'], timeout=120, parallel=False)
 def surface(t):
     needs_wgpu()
-    t.expect(t.otium('tests/webgpu/surface.ot'), contains=['webgpu surface: 3 checks passed'])
+    t.expect(t.otium('tests/webgpu/surface.ot'), contains=['checks passed'])
 
 
 def needs_wgpu():

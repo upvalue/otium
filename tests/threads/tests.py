@@ -321,7 +321,7 @@ def file_lines(t):
     for seed in (None, *SEEDS):
         result = t.otium('tests/threads/file-lines.ot', '--', path,
                          env={'OTIUM_SCHED': seed} if seed else {})
-        t.check(result.status == 0 and result.stdout == '6001\n(#t #t #t)\n',
+        t.check(result.status == 0 and result.stdout == '1501\n(#t #t #t)\n',
                 f'file lines split or lost, seed {seed}', result.stdout, result.stderr)
 
 

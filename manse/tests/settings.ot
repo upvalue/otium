@@ -1,8 +1,13 @@
 (require manse.settings :as settings)
+(require otium.file :as file)
+(require otium.path :as path)
+(require otium.process :as process)
 (require otium.test :refer (check report))
 
+(def config (file/make-temporary-file {:prefix "manse-settings-"}))
+
 (check "default font" 14 (settings/options :font-size))
-(settings/load! "/tmp/manse-config-does-not-exist.ot")
+(settings/load! (str config ".missing"))
 (check "missing config leaves defaults" 14 (settings/options :font-size))
 (settings/configure! {:font-size 18 :padding 0 :terminals 1})
 (check "custom font" 18 (settings/options :font-size))
@@ -24,14 +29,13 @@
          (catch (error? _) #t)))
 (require manse.settings :reload)
 (check "settings survive reload" 18 (settings/options :font-size))
-(write-file "/tmp/manse-config-test.ot"
-            "(require manse.settings :as settings)\n(settings/configure! {:font-size 16 :width 800})\n")
-(settings/load! "/tmp/manse-config-test.ot")
+(write-file config "(require manse.settings :as settings)\n(settings/configure! {:font-size 16 :width 800})\n")
+(settings/load! config)
 (check "config evaluated" 16 (settings/options :font-size))
 (check "config updates width" 800 (settings/options :width))
 (check "default font path" #f (settings/options :font-path))
-(settings/configure! {:font-path "/tmp/manse-config-test.ot"})
-(check "path setting retained" "/tmp/manse-config-test.ot" (settings/options :font-path))
+(settings/configure! {:font-path config})
+(check "path setting retained" config (settings/options :font-path))
 (check "missing font rejected"
        #t
        (try
@@ -39,13 +43,12 @@
          #f
          (catch (error? _) #t)))
 (check "bad path leaves size unchanged" 16 (settings/options :font-size))
-(require otium.process :as process)
 (let ((home (process/getenv "HOME")))
   (unwind-protect
     (begin
-      (process/setenv! "HOME" "/tmp")
-      (settings/configure! {:font-path "~/manse-config-test.ot"})
-      (check "home-relative font expanded" "/tmp/manse-config-test.ot" (settings/options :font-path)))
+      (process/setenv! "HOME" (path/parent config))
+      (settings/configure! {:font-path (str "~/" (path/name config))})
+      (check "home-relative font expanded" config (settings/options :font-path)))
     (process/setenv! "HOME" home)))
 (check "empty font path rejected"
        #t
@@ -55,4 +58,5 @@
          (catch (error? _) #t)))
 (settings/configure! {:font-path #f})
 (check "font reset" #f (settings/options :font-path))
+(delete-file config)
 (report "manse settings")

@@ -42,6 +42,31 @@ class Test:
         self.parallel, self.source = parallel, source
 
 
+# What SDL prints on a machine without a display or GPU.
+NO_DISPLAY = ('The video driver did not add any displays', 'No available video device',
+              'No supported SDL_GPU backend found', 'No available GPU device')
+
+
+def skip_without_display(result):
+    """Return result, or skip the test if the program failed for lack of a display."""
+    if result.status and any(message in result.stderr for message in NO_DISPLAY):
+        raise Skip('no display or GPU: ' + result.stderr.strip())
+    return result
+
+
+def skip_with_old_ghostty(t):
+    """Skip the test if libghostty-vt is older than the bindings, which can crash it.
+
+    A library that describes its types is new enough for tests/terminal/ghostty.ot to check them.
+    """
+    program = t.scratch / 'describes.ot'
+    program.write_text('(require ext.ghostty)\n(ns ext.ghostty)\n(load!)\n'
+                       '(println (string-contains? (%type-json) "\\"types\\""))\n')
+    result = t.otium(program)
+    if result.stdout == '#f\n':
+        raise Skip("libghostty-vt is too old: it doesn't describe its types")
+
+
 def defaults(**options):
     """Set suite, needs, timeout or parallel for the rest of this definition file."""
     _defaults.update(options)
@@ -62,12 +87,15 @@ def test(name, *, suite=None, timeout=None, needs=None, parallel=None):
 
 
 def case(name, program, *, options=(), paths=(), arguments=(), stdin='', status=0,
-         stdout=None, stdout_file=None, contains=(), stderr=(), env=None, **registration):
+         stdout=None, stdout_file=None, contains=(), stderr=(), env=None, before=None, **registration):
     """Run program and compare its exit status and output.
 
     paths become -L options and arguments follow --. stdout is exact; contains
-    and stderr list substrings. status=None accepts any nonzero exit."""
+    and stderr list substrings. status=None accepts any nonzero exit. before(t)
+    runs first and can skip the test."""
     def run(t):
+        if before:
+            before(t)
         expected = (ROOT / stdout_file).read_text() if stdout_file else stdout
         flags = [part for path in paths for part in ('-L', path)]
         command = [*options, *flags, program, *(['--', *arguments] if arguments else [])]

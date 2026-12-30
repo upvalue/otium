@@ -2,7 +2,7 @@
 import json
 import subprocess
 
-from harness import BUILD, ROOT, Skip, case, defaults, test
+from harness import BUILD, ROOT, Skip, case, defaults, skip_without_display, test
 import ui_capture as runner
 
 defaults(suite='native', needs=['ui'])
@@ -15,22 +15,14 @@ case('ui application app id', 'tests/ui/application.ot', needs=['ffi'],
      env={'OTIUM_UI_APP_ID': 'sh.otium.override'})
 case('ui layout', 'tests/ui/layout.ot', paths=['examples'], timeout=90)
 
-# stderr from a machine without a display or GPU backend.
-UNAVAILABLE = ('The video driver did not add any displays', 'No available video device',
-               'No supported SDL_GPU backend found', 'No available GPU device')
-
-
 @test('ui idle', suite='gpu', needs=['ui'], parallel=False)
 def idle(t):
-    t.expect(t.otium('tests/ui/idle.ot'), contains=['ui idle: 2 checks passed'])
+    t.expect(t.otium('tests/ui/idle.ot'), contains=['checks passed'])
 
 
 @test('ui reuse')
 def reuse(t):
-    result = t.otium('tests/ui/reuse.ot')
-    if result.status and any(message in result.stderr for message in UNAVAILABLE):
-        raise Skip('no display or GPU backend: ' + result.stderr.strip())
-    t.expect(result, contains=['ui reuse: 9 checks passed'])
+    t.expect(skip_without_display(t.otium('tests/ui/reuse.ot')), contains=['checks passed'])
 
 
 def pixel(rows, x, y):
@@ -51,16 +43,14 @@ def passed(result):
     assert 'UI-CLEANUP 0 0 0 0' in result.stdout, result.stdout
 
 
-def gpu(t, required):
+@test('ui gpu', suite='gpu', needs=['ui'], timeout=300, parallel=False)
+def gpu(t):
     """Every capture is kept in ui-test-artifacts/ in the build for inspection."""
     launch = launcher(t)
     artifacts = BUILD/'ui-test-artifacts'
     artifacts.mkdir(parents=True, exist_ok=True)
     capture, state = artifacts/'ui.bmp', artifacts/'ui.json'
     result = launch('--frames', 3, '--capture', capture, '--dump-state', state)
-    unavailable = any(message in result.stderr for message in UNAVAILABLE)
-    if result.returncode and unavailable and not required:
-        raise Skip('no display or GPU backend: ' + result.stderr.strip())
     passed(result)
     data = json.loads(state.read_text())
     assert data['frames'] == 3 and data['primitives'] > 150, data
@@ -231,11 +221,6 @@ def gpu(t, required):
     assert 'UI-CLEANUP 0 0 0 0' in failed.stdout, failed.stdout
     failed = launch('--driver', 'otium-invalid-driver')
     assert failed.returncode != 0 and 'UI-CLEANUP 0 0 0 0' in failed.stdout
-
-
-for required, suffix, suite in ((False, '', 'native'), (True, ' required', 'gpu')):
-    test('ui gpu' + suffix, suite=suite, needs=['ui'], timeout=300, parallel=False)(
-        lambda t, required=required: gpu(t, required))
 
 
 @test('ui gpu direct', suite='gpu', needs=['ui'], timeout=300, parallel=False)

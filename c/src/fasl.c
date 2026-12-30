@@ -301,9 +301,8 @@ static uint32_t current_global(ot_state* rt, ot_value name) {
 }
 
 static bool document_global(ot_state* rt, uint32_t cell, ot_value doc) {
-  size_t length = 0;
-  const char* text = oti_kind(doc, K_STRING) ? oti_text_bytes(doc, &length) : NULL;
-  return oti_document(rt, cell, text, length);
+  oti_document(rt, cell, doc);
+  return true;
 }
 
 /* Run entries until the end of the fasl or of the module section. */
@@ -405,24 +404,19 @@ static bool run(oti_fasl* f, bool in_module) {
         if (oti_kind(path, K_STRING)) {
           size_t length;
           const char* text = oti_text_bytes(path, &length);
-          char* copy = oti_strndup(rt, text, length);
-          if (!copy) return false;
 #ifdef OTIUM_LIBRARY_DIR
           /* A boot file names its modules relative to the library. */
-          if (in_module && copy[0] != '/') {
+          if (in_module && text[0] != '/') {
             size_t n = strlen(OTIUM_LIBRARY_DIR) + length + 2;
-            char* joined = malloc(n);
-            if (!joined) {
-              free(copy);
-              return oti_error(rt, "out of host memory");
-            }
-            snprintf(joined, n, "%s/%s", OTIUM_LIBRARY_DIR, copy);
-            free(copy);
-            copy = joined;
-          }
+            char local[256];
+            char* joined = n <= sizeof(local) ? local : malloc(n);
+            if (!joined) return oti_error(rt, "out of host memory");
+            snprintf(joined, n, "%s/%s", OTIUM_LIBRARY_DIR, text);
+            rt->source = oti_source_id(rt, joined);
+            if (joined != local) free(joined);
+          } else
 #endif
-          rt->source = oti_source_id(rt, copy);
-          free(copy);
+            rt->source = oti_source_id(rt, text);
         } else rt->source = OTI_NO_SOURCE;
         break;
       }

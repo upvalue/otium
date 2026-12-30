@@ -48,12 +48,7 @@ EXPORT_BUILTIN(oti_tokens) {
   if (!oti_kind(rt->stack[first], K_STRING))
     return oti_fail_type(rt, "otium.reader/tokens", "a source string", rt->stack[first]);
   size_t length = oti_bytes_length(rt->stack[first]);
-  char* text = oti_strndup(rt, (const char*)oti_bytes_data(rt->stack[first]), length);
-  if (!text) return 0;
-  if (!validate(rt, text, length)) {
-    free(text);
-    return 0;
-  }
+  if (!validate(rt, (const char*)oti_bytes_data(rt->stack[first]), length)) return 0;
   ot_value live[] = {OT_EMPTY, OT_NIL};
   oti_roots roots;
   oti_roots_push(&rt->heap, &roots, live, 2);
@@ -64,6 +59,7 @@ EXPORT_BUILTIN(oti_tokens) {
       ok = false;
       break;
     }
+    const char* text = (const char*)oti_bytes_data(rt->stack[first]);
     size_t end = position;
     while (end < length && oti_reader_space((unsigned char)text[end])) end++;
     if (!advance(rt, text, end, &position, &line, &column, &cr)) {
@@ -116,7 +112,7 @@ EXPORT_BUILTIN(oti_tokens) {
     /* (kind text line column gap) */
     size_t base = rt->sp;
     oti_push(rt, oti_name(rt, K_KEYWORD, kind));
-    oti_push(rt, oti_text(rt, K_STRING, text + start, end - start));
+    oti_push(rt, oti_text_from(rt, K_STRING, rt->stack[first], start, end - start));
     oti_push(rt, ot_int((intptr_t)start_line));
     oti_push(rt, ot_int((intptr_t)start_column));
     oti_push(rt, ot_int((intptr_t)gap));
@@ -130,6 +126,5 @@ EXPORT_BUILTIN(oti_tokens) {
   }
   ot_value result = ok ? live[0] : 0;
   oti_roots_pop(&rt->heap, &roots);
-  free(text);
   return result;
 }

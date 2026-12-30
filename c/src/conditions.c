@@ -36,7 +36,7 @@ static ot_value message_condition(ot_state* rt, ot_value message, size_t first, 
 
 ot_value oti_condition_of(ot_state* rt, const oti_error_record* e) {
   size_t table = rt->sp;
-  ot_value message = oti_string(rt, e->set ? e->message : "");
+  ot_value message = oti_string(rt, e->set ? oti_error_message(e) : "");
   bool ok =
       message && oti_push(rt, message_condition(rt, message, 0, 0, e->code[0] ? e->code : NULL));
   const char* keys[] = {":who", ":name", ":label"};
@@ -254,8 +254,15 @@ ot_value oti_file_error(ot_state* rt, const char* op, ot_value path, int error) 
 ot_value oti_ffi_error(ot_state* rt, const char* operation, const char* reason,
                        const char* message) {
   /* The strings may point into managed strings, which collection moves. */
-  char* detail = oti_strndup(rt, message, strlen(message));
-  char* why = detail ? oti_strndup(rt, reason, strlen(reason)) : NULL;
+  size_t message_len = strlen(message), reason_len = strlen(reason);
+  char detail_local[256], why_local[128];
+  char* detail =
+      message_len < sizeof(detail_local) ? detail_local : oti_strndup(rt, message, message_len);
+  if (detail == detail_local) memcpy(detail_local, message, message_len + 1);
+  char* why = !detail                        ? NULL
+              : reason_len < sizeof(why_local) ? why_local
+                                             : oti_strndup(rt, reason, reason_len);
+  if (why == why_local) memcpy(why_local, reason, reason_len + 1);
   size_t base = rt->sp;
   if (why) {
     oti_push(rt, oti_name(rt, K_SYMBOL, operation));
@@ -265,7 +272,7 @@ ot_value oti_ffi_error(ot_state* rt, const char* operation, const char* reason,
                (const char*[]){":operation", ":reason", ":library", ":symbol", ":argument",
                                ":expected-type"});
   }
-  free(detail);
-  free(why);
+  if (detail != detail_local) free(detail);
+  if (why != why_local) free(why);
   return 0;
 }

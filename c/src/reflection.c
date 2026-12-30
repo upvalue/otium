@@ -101,11 +101,10 @@ BUILTIN(reflection_binding_doc) {
   oti_span parts[] = {{space, strlen(space)}, {"/", 1}, {info->name, info->length}};
   size_t base = rt->sp;
   if (!oti_push(rt, oti_text_join(rt, K_STRING, parts, 3))) return 0;
-  const oti_documentation* doc = &rt->global_info[index].doc;
-  ot_value text = doc->text ? oti_text(rt, K_STRING, doc->text, doc->length) : OT_NIL;
+  ot_value text = rt->global_info[index].doc;
   ot_value name_string = rt->stack[base];
   rt->sp = base;
-  return text ? oti_cons(rt, name_string, text) : 0;
+  return oti_cons(rt, name_string, text);
 }
 
 /* An arity mask, as in procedure-arity-mask: bit n is set when n arguments
@@ -152,7 +151,7 @@ BUILTIN(reflection_cell_info) {
   oti_push(rt, oti_name(rt, K_KEYWORD, kind));
   info = &rt->global_info[cell];
   oti_push(rt, ot_bool(!info->is_private));
-  oti_push(rt, info->doc.text ? oti_text(rt, K_STRING, info->doc.text, info->doc.length) : OT_NIL);
+  oti_push(rt, info->doc);
   if (oti_failed(rt)) return 0;
   oti_push(rt, arity_mask(rt, rt->stack[base]));
   oti_push(rt, rt->stack[base]);

@@ -165,12 +165,14 @@ bool oti_load_module(ot_state* rt, uint32_t space, bool reload) {
   const char* defaults[] = {".", "lib"};
   size_t paths = m->path_count + 2;
   char *source = NULL, *found = NULL;
+  char path_local[256];
   size_t bytes;
   for (size_t i = 0; i < paths && !source; i++) {
     const char* directory = i < m->path_count ? m->paths[i] : defaults[i - m->path_count];
     size_t d = strlen(directory), n = strlen(name);
     if (d > SIZE_MAX - n - 6) return oti_error(rt, "module path too long");
-    char* path = malloc(d + n + 6);
+    size_t needed = d + n + 6;
+    char* path = needed <= sizeof(path_local) ? path_local : malloc(needed);
     if (!path) return oti_error(rt, "out of host memory");
     memcpy(path, directory, d);
     path[d] = '/';
@@ -182,12 +184,12 @@ bool oti_load_module(ot_state* rt, uint32_t space, bool reload) {
       source = oti_read_source_file(rt, path, OTI_SOURCE_LIMIT - m->source_bytes, "module file",
                                     &bytes, &error);
       if (!source && (!error || (error != ENOENT && error != ENOTDIR))) {
-        free(path);
+        if (path != path_local) free(path);
         return error ? oti_error(rt, "cannot open module file") : false;
       }
     }
     if (source) found = path;
-    else free(path);
+    else if (path != path_local) free(path);
   }
   if (!source && oti_native_namespace(rt, space)) {
     m->items[index].state = 2;
@@ -196,7 +198,7 @@ bool oti_load_module(ot_state* rt, uint32_t space, bool reload) {
   if (!source) return oti_coded_error(rt, "E0202", "module file not found");
   bool notified = notify_load(rt, space, found);
   uint32_t source_id = notified ? oti_source_id(rt, found) : OTI_NO_SOURCE;
-  free(found);
+  if (found != path_local) free(found);
   if (!notified || source_id == OTI_NO_SOURCE) {
     free(source);
     return false;
@@ -243,10 +245,11 @@ BUILTIN(modules_load) {
   /* A located error names its file, and the report notes this require. */
   if (e->in_module || e->located || e->frame_count) return 0;
   e->in_module = true;
-  size_t length = strlen(rt->namespaces[space]) + strlen(e->message) + sizeof("module []: ");
+  const char* current = oti_error_message(e);
+  size_t length = strlen(rt->namespaces[space]) + strlen(current) + sizeof("module []: ");
   char* message = malloc(length);
   if (!message) return 0;
-  snprintf(message, length, "module [%s]: %s", rt->namespaces[space], e->message);
+  snprintf(message, length, "module [%s]: %s", rt->namespaces[space], current);
   if (e->owned) free(e->message);
   e->message = message;
   e->owned = true;

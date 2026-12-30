@@ -10,6 +10,9 @@
                 use return oti_fail
   text-buffer   a malloc'd buffer built only to make managed text from: use
                 oti_text_join, oti_intern_join or oti_text_from
+  host-alloc    dynamic host allocation (malloc, calloc, realloc, strdup, mmap,
+                sbrk, oti_strndup, etc.) outside the GC, compiler, FFI and CLI:
+                use a stack buffer, oti_out or GC memory, or justify in ALLOWED
 
 With no arguments, checks c/src/*.c. Exits with status 1 after any finding.
 """
@@ -19,6 +22,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# Files that inherently manage host memory (GC, JIT/bytecode compiler, FFI, CLI).
+HOST_ALLOC_FILES = {
+    'heap.c',
+    'native.c',
+    'codegen.c',
+    'foreign.c',
+    'foreign_types.c',
+    'main.c',
+    'sljit.c',
+}
+
 # (rule, function) pairs that are allowed, each with the reason.
 ALLOWED = {
     ('fail', 'oti_fail'): 'it is the helper',
@@ -26,6 +40,54 @@ ALLOWED = {
     ('text-buffer', 'support_string_append'): 'it joins any number of strings',
     ('text-buffer', 'filesystem_current_directory'): 'getcwd needs a buffer',
     ('text-buffer', 'filesystem_temporary_file'): 'mkstemp writes the name into its buffer',
+    # Host allocations outside HOST_ALLOC_FILES, each either a stack-buffer
+    # spill fallback or core runtime state:
+    ('host-alloc', 'oti_intern'): 'spill fallback when symbol/keyword exceeds stack buffer',
+    ('host-alloc', 'port_emit'): 'spill fallback when output exceeds stack buffer',
+    ('host-alloc', 'ot_flush_ports'): 'spill fallback when open ports exceed stack buffer',
+    ('host-alloc', 'oti_equal'): 'spill fallback when structural equality exceeds stack buffers',
+    ('host-alloc', 'freeze_key'): 'spill fallback when pair key graph exceeds stack buffer',
+    ('host-alloc', 'oti_read_string'): 'spill fallback when source string exceeds stack buffer',
+    ('host-alloc', 'oti_ffi_error'): 'spill fallback when error text exceeds stack buffers',
+    ('host-alloc', 'ot_make_list'): 'spill fallback when list exceeds stack buffer',
+    ('host-alloc', 'filesystem_current_directory'): 'spill fallback when cwd exceeds stack buffer',
+    ('host-alloc', 'filesystem_temporary_file'): 'spill fallback when template exceeds stack buffer',
+    ('host-alloc', 'oti_load_module'): 'spill fallback when module path exceeds stack buffer',
+    ('host-alloc', 'oti_reclaim'): 'spill fallback when function/constant bitsets exceed stack buffers',
+    ('host-alloc', 'start_error'): 'spill fallback when error message exceeds inline buffer',
+    ('host-alloc', 'reserve_out'): 'spill fallback when oti_out exceeds inline buffer',
+    ('host-alloc', 'join'): 'spill fallback when joined text exceeds stack buffer',
+    ('host-alloc', 'run'): 'spill fallback when fasl source path exceeds stack buffer',
+    ('host-alloc', 'oti_grow'): 'shared dynamic array growth helper',
+    ('host-alloc', 'oti_stack'): 'OTIUM_CHECK_ROOTS relocating stack check',
+    ('host-alloc', 'text_index'): 'runtime intern table bucket array',
+    ('host-alloc', 'global_index'): 'runtime global hash table bucket array',
+    ('host-alloc', 'oti_namespace'): 'interned namespace name table',
+    ('host-alloc', 'namespace_global'): 'interned global name metadata',
+    ('host-alloc', 'allocate_state'): 'runtime state allocation',
+    ('host-alloc', 'oti_read_source_file'): 'whole source file buffer',
+    ('host-alloc', 'oti_strndup'): 'shared NUL-terminated host copy helper',
+    ('host-alloc', 'oti_arena_alloc'): 'reader AST arena spill block',
+    ('host-alloc', 'oti_new_function'): 'VM function descriptor',
+    ('host-alloc', 'oti_evaluator'): 'one-time VM evaluator trampoline',
+    ('host-alloc', 'native_state'): 'one-time native extension table',
+    ('host-alloc', 'state'): 'one-time module loader state',
+    ('host-alloc', 'add_load_path'): 'configured module search path',
+    ('host-alloc', 'install_import'): 'module import table entry',
+    ('host-alloc', 'index_modules'): 'boot image module name index',
+    ('host-alloc', 'oti_load_boot'): 'boot image directory',
+    ('host-alloc', 'modules_load'): 'module prefix on uncaught load error',
+    ('host-alloc', 'copy_string'): 'diagnostic metadata copy',
+    ('host-alloc', 'oti_trace_error'): 'uncaught error backtrace frames',
+    ('host-alloc', 'oti_locate_error'): 'uncaught error reached-from chain',
+    ('host-alloc', 'oti_unbound_error'): 'diagnostic qualified name copy',
+    ('host-alloc', 'ot_set_source_path'): 'host source path configuration',
+    ('host-alloc', 'alloc_alarm'): 'timer freelist refill',
+    ('host-alloc', 'setup'): 'one-time thread scheduler state',
+    ('host-alloc', 'poll_fds'): 'scheduler pollfd table growth',
+    ('host-alloc', 'exec_init'): 'per-thread argument and parameter tables',
+    ('host-alloc', 'start_interruption'): 'saved thread interruption frame',
+    ('host-alloc', 'make_thread'): 'thread record allocation',
 }
 
 ERROR_CALL = re.compile(r'\b(oti_fail|oti_error|oti_errorf)\(\s*[\w>.-]*rt\s*,')
@@ -37,6 +99,9 @@ ARITY_WORDS = re.compile(
 BUILTIN = re.compile(r'(?:EXPORT_|PORT_)?BUILTIN\((\w+)\)')
 FUNCTION = re.compile(r'^(?:static\s+)?(?:inline\s+)?([A-Za-z_][\w ]*?[\w*])\s*\**\s*(\w+)\(')
 MALLOC = re.compile(r'\b(\w+) = malloc\(')
+HOST_ALLOC = re.compile(
+    r'\b(malloc|calloc|realloc|reallocarray|strdup|strndup|asprintf|vasprintf'
+    r'|aligned_alloc|posix_memalign|valloc|memalign|mmap|sbrk|brk|oti_strndup)\s*\(')
 
 
 def strip_comments(text):
@@ -112,6 +177,14 @@ def check(path):
                     and re.search(r'\bfree\(' + name + r'\)', after)):
                 report('text-buffer', i,
                        'use oti_text_join, oti_intern_join or oti_text_from')
+        if path.name not in HOST_ALLOC_FILES:
+            for alloc in HOST_ALLOC.finditer(line):
+                # Skip function definitions/declarations like `char* oti_strndup(`.
+                if alloc.group(1) == 'oti_strndup' and re.match(r'\s*char\*\s+oti_strndup\s*\(', line):
+                    continue
+                report('host-alloc', i,
+                       f'{alloc.group(1)}(): use a stack buffer, oti_out or GC memory, '
+                       'or justify in c/tools/c-lint ALLOWED')
     return findings
 
 

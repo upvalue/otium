@@ -9,12 +9,24 @@
 
 static char* reserve_out(oti_out* out, size_t n) {
   if (out->failed) return NULL;
-  /* One more for the NUL oti_out_text adds. */
-  if (n >= SIZE_MAX / 2 - out->length) out->failed = true;
-  else if (out->length + n >= out->capacity) {
-    size_t capacity = out->capacity ? out->capacity : 64;
+  /* One more for the NUL oti_out_data adds. */
+  if (n >= SIZE_MAX / 2 - out->length) {
+    out->failed = true;
+    return NULL;
+  }
+  if (!out->bytes && n < sizeof(out->small)) {
+    out->bytes = out->small;
+    out->capacity = sizeof(out->small);
+    return out->bytes;
+  }
+  if (out->length + n >= out->capacity) {
+    size_t capacity = out->capacity ? out->capacity : sizeof(out->small);
     while (capacity <= out->length + n) capacity *= 2;
-    char* grown = realloc(out->bytes, capacity);
+    char* grown;
+    if (out->bytes == out->small) {
+      grown = malloc(capacity);
+      if (grown && out->length) memcpy(grown, out->small, out->length);
+    } else grown = realloc(out->bytes, capacity);
     if (grown) {
       out->bytes = grown;
       out->capacity = capacity;
@@ -41,13 +53,16 @@ void oti_putf(oti_out* out, const char* format, ...) {
   if (n > 0) oti_put(out, text, (size_t)n < sizeof(text) ? (size_t)n : sizeof(text) - 1);
 }
 
-char* oti_out_text(oti_out* out) {
-  if (!reserve_out(out, 0)) {
-    free(out->bytes);
-    return NULL;
-  }
+const char* oti_out_data(oti_out* out) {
+  if (!reserve_out(out, 0)) return NULL;
   out->bytes[out->length] = 0;
   return out->bytes;
+}
+
+void oti_out_free(oti_out* out) {
+  if (out->bytes && out->bytes != out->small) free(out->bytes);
+  out->bytes = NULL;
+  out->length = out->capacity = 0;
 }
 
 /* Writes n bytes of text as a string literal. */
@@ -295,7 +310,7 @@ static void print_to(ot_state* rt, FILE* file, ot_value value, bool write) {
   oti_out out = {0};
   oti_print(rt, &out, value, write);
   if (out.length) fwrite(out.bytes, 1, out.length, file);
-  free(out.bytes);
+  oti_out_free(&out);
 }
 
 void ot_print(ot_state* rt, FILE* out, ot_value value) { print_to(rt, out, value, false); }

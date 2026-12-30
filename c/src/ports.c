@@ -884,7 +884,7 @@ BUILTIN(port_print) {
   else oti_error(rt, "cannot format port output");
   if (ok || !oti_thread_parked(rt)) write_unlock(rt, p, !ok);
   oti_roots_pop(&rt->heap, &root);
-  free(out.bytes);
+  oti_out_free(&out);
   return !ok && oti_thread_parked(rt) ? OTI_PARKED : ok ? OT_NIL : 0;
 }
 
@@ -1008,11 +1008,13 @@ PORT_BUILTIN(port_flush_output) {
 /* Copy first, because the source may be inside a heap object that moves while appending. */
 static ot_value port_emit(ot_state* rt, const char* who, ot_value live[2], const char* source,
                           size_t n) {
-  char* copy = malloc(n + 1);
+  if (!n) return append(rt, who, &live[0], "", 0) ? OT_NIL : 0;
+  char local[256];
+  char* copy = n <= sizeof(local) ? local : malloc(n);
   if (!copy) return oti_fail(rt, "out of host memory");
   memcpy(copy, source, n);
   bool ok = append(rt, who, &live[0], copy, n);
-  free(copy);
+  if (copy != local) free(copy);
   return ok ? OT_NIL : 0;
 }
 
@@ -1378,7 +1380,8 @@ bool ot_flush_ports(ot_state* rt) {
   oti_take_pending(rt, &pending);
   oti_root_pending(rt, &pending, pending_roots);
   size_t count = rt->open_port_count;
-  ot_value* ports = count ? malloc(count * sizeof(ot_value)) : NULL;
+  ot_value local[16];
+  ot_value* ports = !count ? NULL : count <= 16 ? local : malloc(count * sizeof(ot_value));
   bool ok = !count || ports;
   if (!ok) oti_error(rt, "out of host memory");
   else {
@@ -1395,7 +1398,7 @@ bool ot_flush_ports(ot_state* rt) {
     }
     oti_roots_pop(&rt->heap, &roots);
   }
-  free(ports);
+  if (ports != local) free(ports);
   oti_roots_pop(&rt->heap, &pending_roots[1]);
   oti_roots_pop(&rt->heap, &pending_roots[0]);
   if (ok) oti_restore_pending(rt, &pending);

@@ -665,6 +665,23 @@ static ot_value allocate_memory(ot_state* rt, size_t size, const void* initial);
 static bool access_memory(ot_state* rt, oti_pointer p, size_t offset, size_t bytes,
                           size_t alignment);
 
+static void* foreign_scratch(unsigned char* scratch, size_t capacity, size_t* used, size_t size,
+                             size_t alignment, bool zero) {
+  if (!alignment) alignment = 1;
+  size_t start = (*used + alignment - 1) & ~(alignment - 1);
+  if (size <= capacity && start <= capacity - size) {
+    *used = start + size;
+    if (zero && size) memset(scratch + start, 0, size);
+    return scratch + start;
+  }
+  return zero ? calloc(1, size ? size : 1) : malloc(size ? size : 1);
+}
+
+static bool in_scratch(const void* p, const unsigned char* scratch, size_t capacity) {
+  uintptr_t addr = (uintptr_t)p, base = (uintptr_t)scratch;
+  return addr >= base && addr < base + capacity;
+}
+
 static ot_value foreign_call(ot_state* rt, size_t callable, size_t first, size_t count) {
   oti_foreign_binding* binding = function_obj(rt->stack[callable])->binding;
   oti_signature* s = binding->signature;
@@ -672,6 +689,8 @@ static ot_value foreign_call(ot_state* rt, size_t callable, size_t first, size_t
   oti_foreign_slot args[MAX_ARGUMENTS], result = {0};
   char* copies[MAX_ARGUMENTS];
   size_t lengths[MAX_ARGUMENTS];
+  _Alignas(max_align_t) unsigned char scratch[512];
+  size_t scratch_used = 0;
   for (size_t i = 0; i < count; i++) copies[i] = NULL;
   bool ok = true;
   for (size_t i = 0; i < count; i++) {
@@ -685,7 +704,8 @@ static ot_value foreign_call(ot_state* rt, size_t callable, size_t first, size_t
         ok = false;
         break;
       }
-      copies[i] = malloc(type->size);
+      copies[i] = foreign_scratch(scratch, sizeof(scratch), &scratch_used, type->size,
+                                  type->alignment, false);
       lengths[i] = type->size;
       if (!copies[i]) {
         ok = oti_ffi_errorf(rt, "allocation", "out of host memory");
@@ -715,7 +735,7 @@ static ot_value foreign_call(ot_state* rt, size_t callable, size_t first, size_t
         }
         size_t n;
         oti_text_bytes(value, &n);
-        copies[i] = malloc(n + 1);
+        copies[i] = foreign_scratch(scratch, sizeof(scratch), &scratch_used, n + 1, 1, false);
         lengths[i] = n + 1;
         if (!copies[i]) {
           ok = oti_ffi_errorf(rt, "allocation", "out of host memory");
@@ -736,7 +756,9 @@ static ot_value foreign_call(ot_state* rt, size_t callable, size_t first, size_t
   void* aggregate_bytes = NULL;
   if (ok && s->result == AGGREGATE) {
     size_t bytes = s->result_type->size;
-    aggregate_bytes = calloc(1, bytes < sizeof(ffi_arg) ? sizeof(ffi_arg) : bytes);
+    size_t alloc_size = bytes < sizeof(ffi_arg) ? sizeof(ffi_arg) : bytes;
+    aggregate_bytes = foreign_scratch(scratch, sizeof(scratch), &scratch_used, alloc_size,
+                                      _Alignof(max_align_t), true);
     if (!aggregate_bytes) ok = oti_ffi_errorf(rt, "allocation", "out of host memory");
     else {
       aggregate_result = allocate_memory(rt, bytes, NULL);
@@ -827,8 +849,10 @@ static ot_value foreign_call(ot_state* rt, size_t callable, size_t first, size_t
     value = 0;
   }
   oti_roots_pop(&rt->heap, &result_roots);
-  free(aggregate_bytes);
-  for (size_t i = 0; i < count; i++) free(copies[i]);
+  if (aggregate_bytes && !in_scratch(aggregate_bytes, scratch, sizeof(scratch)))
+    free(aggregate_bytes);
+  for (size_t i = 0; i < count; i++)
+    if (copies[i] && !in_scratch(copies[i], scratch, sizeof(scratch))) free(copies[i]);
   return value;
 }
 
@@ -1279,7 +1303,7 @@ static bool raise_failure(ot_state* rt, const char* op, const oti_foreign_error*
   oti_error_record e;
   oti_roots roots;
   oti_take_error(rt, &e, &roots);
-  oti_ffi_error(rt, op, e.ffi_reason, e.message);
+  oti_ffi_error(rt, op, e.ffi_reason, oti_error_message(&e));
   oti_drop_error(rt, &e, &roots);
   if (rt->raised && at->argument != SIZE_MAX)
     condition_field(rt, ":argument", ot_int((intptr_t)at->argument));

@@ -126,7 +126,8 @@ ot_value ot_make_string(ot_state* rt, const char* bytes, size_t length) {
 ot_value ot_make_float(ot_state* rt, double number) { return oti_float(rt, number); }
 
 ot_value ot_make_list(ot_state* rt, const ot_value* items, size_t count) {
-  ot_value* live = malloc((count + 1) * sizeof(ot_value));
+  ot_value local[16];
+  ot_value* live = count + 1 <= 16 ? local : malloc((count + 1) * sizeof(ot_value));
   if (!live) return oti_fail(rt, "out of host memory");
   if (count) memcpy(live, items, count * sizeof(ot_value));
   live[count] = OT_EMPTY;
@@ -139,7 +140,7 @@ ot_value ot_make_list(ot_state* rt, const ot_value* items, size_t count) {
     live[count] = result;
   }
   oti_roots_pop(&rt->heap, &roots);
-  free(live);
+  if (live != local) free(live);
   return result;
 }
 

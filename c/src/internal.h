@@ -316,11 +316,6 @@ typedef struct oti_native_runtime oti_native_runtime;
 typedef struct oti_boot oti_boot;
 typedef struct oti_threads oti_threads;
 
-typedef struct {
-  char* text;
-  size_t length;
-} oti_documentation;
-
 /* A global's value, and in native processes the address its callers jump to:
  * the entry of a closure, or a stub that handles every other value. Native
  * code addresses cells at fixed offsets from the state, so there the array
@@ -331,10 +326,10 @@ typedef struct {
 } oti_cell;
 
 /* Host-side metadata for a global. The values themselves are in
- * ot_state.globals, which the collector's root hook visits. */
+ * ot_state.globals, and docstrings in doc, both visited by the root hook. */
 typedef struct {
   char* name;
-  oti_documentation doc;
+  ot_value doc;
   uint32_t space;
   /* accessor: defined by defrecord, so only defrecord may change it. */
   bool defined : 1, is_private : 1, macro : 1, accessor : 1;
@@ -409,9 +404,11 @@ typedef struct {
  * first error wins until it is cleared or taken. */
 typedef struct {
   bool set;
-  /* Owned and NUL-terminated, or the static out-of-memory message. */
+  /* Owned and NUL-terminated, the static out-of-memory message, or NULL when
+   * the message lives in inline_message. */
   char* message;
   bool owned;
+  char inline_message[128];
   /* A diagnostic code such as E0301, or empty. */
   char code[32];
   /* The source offset of the failing form, in source, when located. */
@@ -444,6 +441,10 @@ typedef struct {
 } oti_error_record;
 
 #define OTI_ERROR_VALUE 3
+
+static inline const char* oti_error_message(const oti_error_record* e) {
+  return e->message ? e->message : e->inline_message;
+}
 
 /* What is being unwound, or asked for: an error or condition, a restart, an
  * exit or an interrupt. These fields of the execution state are saved, cleared
@@ -680,21 +681,26 @@ bool oti_coded_errorf(ot_state* rt, const char* code, const char* format, ...)
 /* Record an error and return 0, the failure result of a builtin. */
 ot_value oti_fail(ot_state* rt, const char* message);
 
-/* Text being written, in a malloc'd buffer that grows. Start with {0}. Once
- * out of memory it takes no more and says it failed. */
+/* Text being written, in an inline buffer that spills to malloc when it grows.
+ * Start with {0} and release with oti_out_free. Once out of memory it takes no
+ * more and says it failed. */
+#define OTI_OUT_INLINE 256
+
 typedef struct {
   char* bytes;
   size_t length, capacity;
   bool failed;
+  char small[OTI_OUT_INLINE];
 } oti_out;
 
 void oti_put(oti_out* out, const char* bytes, size_t n);
 void oti_puts(oti_out* out, const char* text);
 /* At most 127 bytes. */
 void oti_putf(oti_out* out, const char* format, ...) __attribute__((format(printf, 2, 3)));
-/* The text so far, NUL-terminated and the caller's to free, or NULL, with
- * nothing to free, when it failed. */
-char* oti_out_text(oti_out* out);
+/* The text so far, NUL-terminated and valid until oti_out_free, or NULL when
+ * it failed. */
+const char* oti_out_data(oti_out* out);
+void oti_out_free(oti_out* out);
 /* A value as display shows it, or as write does. rt may be NULL, and then
  * functions print without their names. */
 void oti_print(ot_state* rt, oti_out* out, ot_value value, bool write);
@@ -845,7 +851,7 @@ static inline ot_value oti_alloc(ot_state* rt, uint32_t kind, uint32_t fields, s
 }
 
 /* Set a global's docstring, or with NULL drop it. */
-bool oti_document(ot_state* rt, uint32_t cell, const char* text, size_t length);
+void oti_document(ot_state* rt, uint32_t cell, ot_value doc);
 uint32_t oti_global(ot_state* rt, const char* name, size_t length);
 /* The global of that name in space itself, or UINT32_MAX. */
 uint32_t oti_own_global(ot_state* rt, uint32_t space, const char* name, size_t length);

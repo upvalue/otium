@@ -87,10 +87,10 @@ static size_t pair_hash(oti_comparison p) {
 ot_value oti_equal(ot_state* rt, ot_value a, ot_value b, bool keys) {
   if (a == b) return OT_TRUE;
   if (!value_is_ptr(a) || !value_is_ptr(b) || object_kind(a) != object_kind(b)) return OT_FALSE;
-  oti_comparison *work = NULL, *seen = NULL;
-  size_t capacity = 0, count = 0, seen_capacity = 0, seen_count = 0;
+  oti_comparison work_local[32], seen_local[32] = {0};
+  oti_comparison *work = work_local, *seen = seen_local;
+  size_t capacity = 32, count = 0, seen_capacity = 32, seen_count = 0;
   ot_value result = OT_TRUE;
-  if (!oti_grow(rt, (void**)&work, &capacity, 1, sizeof(*work))) return 0;
   work[count++] = (oti_comparison){a, b};
   while (count) {
     oti_comparison p = work[--count];
@@ -123,7 +123,7 @@ ot_value oti_equal(ot_state* rt, ot_value a, ot_value b, bool keys) {
       break;
     }
     if (seen_count >= seen_capacity / 2) {
-      size_t next = seen_capacity ? seen_capacity * 2 : 64;
+      size_t next = seen_capacity * 2;
       if (next < seen_capacity || next > SIZE_MAX / sizeof(*seen)) {
         result = oti_fail(rt, "equality too large");
         break;
@@ -139,7 +139,7 @@ ot_value oti_equal(ot_state* rt, ot_value a, ot_value b, bool keys) {
           while (grown[slot].a) slot = (slot + 1) & (next - 1);
           grown[slot] = seen[i];
         }
-      free(seen);
+      if (seen != seen_local) free(seen);
       seen = grown;
       seen_capacity = next;
     }
@@ -154,10 +154,33 @@ ot_value oti_equal(ot_state* rt, ot_value a, ot_value b, bool keys) {
       result = OT_FALSE;
       break;
     }
-    if (length > SIZE_MAX - count ||
-        !oti_grow(rt, (void**)&work, &capacity, count + length, sizeof(*work))) {
+    if (length > SIZE_MAX - count) {
       result = oti_fail(rt, "equality too large");
       break;
+    }
+    if (count + length > capacity) {
+      if (work == work_local) {
+        size_t next = capacity;
+        while (next < count + length) {
+          if (next > SIZE_MAX / 2) {
+            result = oti_fail(rt, "equality too large");
+            break;
+          }
+          next *= 2;
+        }
+        if (!result) break;
+        oti_comparison* grown = next <= SIZE_MAX / sizeof(*work) ? malloc(next * sizeof(*work)) : NULL;
+        if (!grown) {
+          result = oti_fail(rt, "out of host memory");
+          break;
+        }
+        memcpy(grown, work_local, count * sizeof(*work));
+        work = grown;
+        capacity = next;
+      } else if (!oti_grow(rt, (void**)&work, &capacity, count + length, sizeof(*work))) {
+        result = oti_fail(rt, "equality too large");
+        break;
+      }
     }
     if (kind == K_PAIR) {
       work[count++] = (oti_comparison){oti_car(p.a), oti_car(p.b)};
@@ -167,8 +190,8 @@ ot_value oti_equal(ot_state* rt, ot_value a, ot_value b, bool keys) {
     ot_value *left = items(p.a), *right = items(p.b);
     for (size_t i = 0; i < length; i++) work[count++] = (oti_comparison){left[i], right[i]};
   }
-  free(work);
-  free(seen);
+  if (work != work_local) free(work);
+  if (seen != seen_local) free(seen);
   return result;
 }
 

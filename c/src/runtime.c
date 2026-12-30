@@ -33,6 +33,7 @@ static char* start_error(ot_state* rt, size_t length) {
   oti_error_record* e = &rt->error;
   *e = (oti_error_record){.set = true, .slots = {OT_NIL, OT_NIL, OT_NIL, OT_NIL}};
   rt->signaled = false;
+  if (length < sizeof(e->inline_message)) return e->inline_message;
   e->message = length < SIZE_MAX ? malloc(length + 1) : NULL;
   if (!e->message) {
     e->message = out_of_memory;
@@ -125,9 +126,9 @@ bool oti_type_error(ot_state* rt, const char* who, const char* what, ot_value va
   if (oti_failed(rt)) return false;
   oti_out out = {0};
   oti_print(rt, &out, value, true);
-  char* text = oti_out_text(&out);
+  const char* text = oti_out_data(&out);
   oti_coded_errorf(rt, "E0401", "`%s` expected %s, got %s", who, what, text ? text : "a value");
-  free(text);
+  oti_out_free(&out);
   rt->error.who = who;
   rt->error.slots[OTI_ERROR_VALUE] = value;
   rt->error.has_value = true;
@@ -401,7 +402,10 @@ void oti_visit_exec(ot_state* rt, oti_exec* x, oti_root_visitor visit, void* con
  * the running thread's execution state, then every other thread's. */
 static void visit_roots(void* data, oti_root_visitor visit, void* context) {
   ot_state* rt = data;
-  for (size_t i = 0; i < rt->global_count; i++) visit(context, &rt->globals[i].value);
+  for (size_t i = 0; i < rt->global_count; i++) {
+    visit(context, &rt->globals[i].value);
+    visit(context, &rt->global_info[i].doc);
+  }
   oti_visit_exec(rt, &rt->exec, visit, context);
   oti_visit_threads(rt, visit, context);
 }
@@ -634,7 +638,7 @@ static uint32_t namespace_global(ot_state* rt, uint32_t space, const char* name,
   if (!copy) return UINT32_MAX;
   uint32_t index = (uint32_t)rt->global_count++;
   rt->global_info[index] =
-      (oti_global_info){.name = copy, .space = space, .length = (uint32_t)length};
+      (oti_global_info){.name = copy, .doc = OT_NIL, .space = space, .length = (uint32_t)length};
   if (!global_index(rt, index)) return UINT32_MAX;
   oti_set_global(rt, index, oti_unbound_marker(index));
   return index;
@@ -920,10 +924,7 @@ void ot_destroy(ot_state* rt) {
     oti_function* f = rt->functions[i];
     oti_free_function(f);
   }
-  for (size_t i = 0; i < rt->global_count; i++) {
-    free(rt->global_info[i].name);
-    free(rt->global_info[i].doc.text);
-  }
+  for (size_t i = 0; i < rt->global_count; i++) free(rt->global_info[i].name);
   free(rt->global_info);
   for (size_t i = 0; i < rt->namespace_count; i++) free(rt->namespaces[i]);
   free(rt->namespaces);
@@ -947,12 +948,8 @@ static void reset_execution(ot_state* rt) {
   oti_return_to(rt, &(oti_try_frame){0});
 }
 
-bool oti_document(ot_state* rt, uint32_t cell, const char* text, size_t length) {
-  char* copy = text ? oti_strndup(rt, text, length) : NULL;
-  if (text && !copy) return false;
-  free(rt->global_info[cell].doc.text);
-  rt->global_info[cell].doc = (oti_documentation){copy, length};
-  return true;
+void oti_document(ot_state* rt, uint32_t cell, ot_value doc) {
+  rt->global_info[cell].doc = oti_kind(doc, K_STRING) ? doc : OT_NIL;
 }
 
 static bool load_boot(ot_state* rt);
@@ -1239,7 +1236,7 @@ static bool load_boot(ot_state* rt) {
   const char* program = getenv("OTIUM_FASL");
   if (program && *program && !oti_load_fasl(rt, program)) {
     oti_error_record* e = &rt->error;
-    fprintf(stderr, "error: %s\n", e->message);
+    fprintf(stderr, "error: %s\n", oti_error_message(e));
     for (size_t i = 0; i < e->frame_count; i++) {
       const char* file =
           e->frames[i].source < rt->source_count ? rt->sources[e->frames[i].source] : "?";
@@ -1308,7 +1305,9 @@ bool ot_exit_status(const ot_state* rt, int* status) {
   return true;
 }
 
-const char* ot_error(const ot_state* rt) { return rt->error.set ? rt->error.message : ""; }
+const char* ot_error(const ot_state* rt) {
+  return rt->error.set ? oti_error_message(&rt->error) : "";
+}
 
 bool ot_call(ot_state* rt, const char* name, const ot_value* args, size_t count, ot_value* result) {
   if (!oti_host_entry(rt)) return false;

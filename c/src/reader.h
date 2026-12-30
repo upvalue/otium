@@ -45,9 +45,12 @@ struct oti_ast {
  * heap and never hold managed values. */
 typedef struct oti_arena_block oti_arena_block;
 
+#define OTI_ARENA_INLINE 512
+
 typedef struct {
   oti_arena_block* blocks;
-  size_t allocated, limit;
+  size_t allocated, limit, inline_used;
+  _Alignas(max_align_t) unsigned char inline_data[OTI_ARENA_INLINE];
 } oti_arena;
 
 void oti_arena_init(oti_arena* arena, size_t limit);

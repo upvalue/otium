@@ -35,6 +35,14 @@ void* oti_arena_alloc(oti_arena* arena, size_t size) {
   const size_t alignment = _Alignof(max_align_t);
   if (size > SIZE_MAX - alignment) return NULL;
   size = (size + alignment - 1) / alignment * alignment;
+  if (!arena->blocks && size <= sizeof(arena->inline_data) - arena->inline_used) {
+    if (size > arena->limit - arena->allocated) return NULL;
+    void* result = arena->inline_data + arena->inline_used;
+    arena->inline_used += size;
+    arena->allocated += size;
+    memset(result, 0, size);
+    return result;
+  }
   oti_arena_block* b = arena->blocks;
   if (!b || size > b->size - b->used) {
     size_t capacity = size > 4096 ? size : 4096;
@@ -608,9 +616,14 @@ ot_value oti_read_string(ot_state* rt, ot_value string) {
   if (!oti_kind(string, K_STRING)) return oti_fail_type(rt, "read-string", "a string", string);
   size_t n;
   const char* text = oti_text_bytes(string, &n);
-  char* copy = oti_strndup(rt, text, n);
+  char local[256];
+  char* copy = n < sizeof(local) ? local : oti_strndup(rt, text, n);
   if (!copy) return 0;
+  if (copy == local) {
+    if (n) memcpy(local, text, n);
+    local[n] = 0;
+  }
   ot_value result = oti_read_source(rt, copy, n);
-  free(copy);
+  if (copy != local) free(copy);
   return result;
 }

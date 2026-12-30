@@ -96,7 +96,7 @@ ot_value oti_string_get(ot_value string, ot_value key, ot_value fallback) {
 static bool display(ot_state* rt, oti_out* out, size_t first, size_t count) {
   for (size_t i = 0; i < count; i++) oti_print(rt, out, rt->stack[first + i], false);
   if (!out->failed) return true;
-  free(out->bytes);
+  oti_out_free(out);
   return oti_error(rt, "out of host memory");
 }
 
@@ -134,7 +134,7 @@ BUILTIN(string_str) {
   oti_out out = {0};
   if (!display(rt, &out, first, count)) return 0;
   ot_value result = oti_text(rt, K_STRING, out.bytes, out.length);
-  free(out.bytes);
+  oti_out_free(&out);
   return result;
 }
 
@@ -143,7 +143,7 @@ BUILTIN(string_buffer) {
   if (!display(rt, &out, first, count)) return 0;
   ot_value result = oti_alloc(rt, K_BUFFER, 1, OTI_BYTES(oti_buffer_obj, 1));
   if (result && !append_buffer(rt, &result, out.bytes, out.length)) result = 0;
-  free(out.bytes);
+  oti_out_free(&out);
   return result;
 }
 
@@ -154,7 +154,7 @@ BUILTIN(string_buffer_push) {
   if (!display(rt, &out, first + 1, count - 1)) return 0;
   ot_value result = rt->stack[first];
   if (!append_buffer(rt, &result, out.bytes, out.length)) result = 0;
-  free(out.bytes);
+  oti_out_free(&out);
   return result;
 }
 

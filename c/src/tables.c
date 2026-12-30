@@ -162,16 +162,25 @@ static ot_value key_equal(ot_state* rt, ot_value stored, ot_value key) {
 /* Freeze a pair key and the pairs it reaches, so its hash can't change. */
 static bool freeze_key(ot_state* rt, ot_value key) {
   if (!oti_kind(key, K_PAIR) || object_frozen(key)) return true;
-  ot_value* work = NULL;
-  size_t count = 0, capacity = 0;
-  if (!oti_grow(rt, (void**)&work, &capacity, 1, sizeof(ot_value))) return false;
+  ot_value local[32];
+  ot_value* work = local;
+  size_t count = 0, capacity = 32;
   work[count++] = key;
   while (count) {
     ot_value pair = work[--count];
     if (object_frozen(pair)) continue;
-    if (!oti_grow(rt, (void**)&work, &capacity, count + 2, sizeof(ot_value))) {
-      free(work);
-      return false;
+    if (count + 2 > capacity) {
+      if (work == local) {
+        size_t next = capacity * 2;
+        ot_value* grown = malloc(next * sizeof(ot_value));
+        if (!grown) return oti_error(rt, "out of host memory");
+        memcpy(grown, local, count * sizeof(ot_value));
+        work = grown;
+        capacity = next;
+      } else if (!oti_grow(rt, (void**)&work, &capacity, count + 2, sizeof(ot_value))) {
+        free(work);
+        return false;
+      }
     }
     object_freeze(pair);
     ot_value children[] = {oti_car(pair), oti_cdr(pair)};
@@ -180,7 +189,7 @@ static bool freeze_key(ot_state* rt, ot_value key) {
       if (oti_kind(child, K_PAIR) && !object_frozen(child)) work[count++] = child;
     }
   }
-  free(work);
+  if (work != local) free(work);
   return true;
 }
 

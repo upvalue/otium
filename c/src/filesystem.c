@@ -12,16 +12,19 @@ static bool path_valid(ot_value path) {
 }
 
 static int compare_names(const void* a, const void* b) {
-  return strcmp(*(const char* const*)a, *(const char* const*)b);
+  return strcmp((const char*)oti_bytes_data(*(const ot_value*)a),
+                (const char*)oti_bytes_data(*(const ot_value*)b));
 }
 
 static ot_value directory(ot_state* rt, ot_value path) {
   DIR* dir = opendir((char*)oti_bytes_data(path));
   if (!dir) return oti_file_error(rt, "list-directory", path, errno);
-  char** names = NULL;
-  size_t count = 0, capacity = 0;
+  ot_value live[] = {path, OT_NIL, OT_NIL};
+  oti_roots roots;
+  oti_roots_push(&rt->heap, &roots, live, 3);
+  live[1] = oti_alloc(rt, K_ARRAY, 1, OTI_BYTES(oti_array_obj, 1));
   int error = 0;
-  bool ok = true;
+  bool ok = live[1] != 0;
   while (ok) {
     if (!ot_poll_interrupt(rt)) {
       ok = false;
@@ -34,54 +37,43 @@ static ot_value directory(ot_state* rt, ot_value path) {
       break;
     }
     if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+    size_t count = oti_as_array(live[1])->length;
     if (count == UINT32_MAX) {
       oti_fail(rt, "directory too large");
       ok = false;
       break;
     }
-    if (!oti_grow(rt, (void**)&names, &capacity, count + 1, sizeof(char*))) {
+    if (count == oti_as_array(live[1])->capacity) {
+      size_t next = count ? count * 2 : 16;
+      if (next > UINT32_MAX) next = UINT32_MAX;
+      ot_value storage = oti_alloc(rt, K_ARRAY_DATA, (uint32_t)next, 0);
+      if (!storage) {
+        ok = false;
+        break;
+      }
+      oti_array_obj* a = oti_as_array(live[1]);
+      if (count) oti_copy_words(oti_as_array_data(storage)->items, oti_as_array_data(a->data)->items, count);
+      a->data = storage;
+      a->capacity = next;
+    }
+    live[2] = oti_text(rt, K_STRING, entry->d_name, strlen(entry->d_name));
+    if (!live[2]) {
       ok = false;
       break;
     }
-    names[count] = strdup(entry->d_name);
-    if (!names[count]) {
-      oti_fail(rt, "out of host memory");
-      ok = false;
-      break;
-    }
-    count++;
+    oti_array_obj* a = oti_as_array(live[1]);
+    oti_as_array_data(a->data)->items[a->length++] = live[2];
   }
   if (closedir(dir) && !error) error = errno;
-  ot_value live[] = {path, OT_NIL, OT_NIL};
-  oti_roots roots;
-  oti_roots_push(&rt->heap, &roots, live, 3);
   if (error) {
     oti_file_error(rt, "list-directory", live[0], error);
     ok = false;
   }
   if (ok) {
-    if (count > 1) qsort(names, count, sizeof(char*), compare_names);
-    live[1] = oti_alloc(rt, K_ARRAY, 1, OTI_BYTES(oti_array_obj, 1));
-    ok = live[1] != 0;
+    oti_array_obj* a = oti_as_array(live[1]);
+    if (a->length > 1)
+      qsort(oti_as_array_data(a->data)->items, a->length, sizeof(ot_value), compare_names);
   }
-  if (ok && count) {
-    ot_value storage = oti_alloc(rt, K_ARRAY_DATA, (uint32_t)count, 0);
-    ok = storage != 0;
-    if (ok) {
-      oti_as_array(live[1])->data = storage;
-      oti_as_array(live[1])->capacity = count;
-    }
-  }
-  for (size_t i = 0; ok && i < count; i++) {
-    live[2] = oti_text(rt, K_STRING, names[i], strlen(names[i]));
-    ok = live[2] != 0;
-    if (ok) {
-      oti_as_array_data(oti_as_array(live[1])->data)->items[i] = live[2];
-      oti_as_array(live[1])->length = i + 1;
-    }
-  }
-  for (size_t i = 0; i < count; i++) free(names[i]);
-  free(names);
   ot_value result = ok ? live[1] : 0;
   oti_roots_pop(&rt->heap, &roots);
   return result;
@@ -108,7 +100,10 @@ static ot_value metadata(ot_state* rt, const struct stat* st) {
 }
 
 BUILTIN(filesystem_current_directory) {
-  size_t size = 256;
+  char local[256];
+  if (getcwd(local, sizeof(local))) return oti_text(rt, K_STRING, local, strlen(local));
+  if (errno != ERANGE) return oti_file_error(rt, "current-directory", OT_NIL, errno);
+  size_t size = sizeof(local) * 2;
   char* buffer = NULL;
   for (;;) {
     buffer = malloc(size);
@@ -213,7 +208,8 @@ BUILTIN(filesystem_temporary_file) {
   if (!filesystem_paths(rt, self, first, count)) return 0;
   static const char marks[] = "XXXXXX";
   size_t length = oti_bytes_length(rt->stack[first]);
-  char* path = malloc(length + sizeof(marks));
+  char local[256];
+  char* path = length + sizeof(marks) <= sizeof(local) ? local : malloc(length + sizeof(marks));
   if (!path) return oti_fail(rt, "out of host memory");
   memcpy(path, oti_bytes_data(rt->stack[first]), length);
   memcpy(path + length, marks, sizeof(marks));
@@ -222,7 +218,7 @@ BUILTIN(filesystem_temporary_file) {
   if (fd >= 0) close(fd);
   ot_value result = fd < 0 ? oti_file_error(rt, "make-temporary-file", rt->stack[first], error)
                            : oti_text(rt, K_STRING, path, strlen(path));
-  free(path);
+  if (path != local) free(path);
   return result;
 }
 

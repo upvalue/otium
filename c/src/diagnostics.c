@@ -143,23 +143,18 @@ bool oti_arity_error(ot_state* rt, const oti_function* fn, size_t argc) {
                                  fn->rest ? SIZE_MAX : fn->arity + fn->optional);
 }
 
-/* The printed form of value, owned, or NULL. */
-static char* written(ot_state* rt, ot_value value) {
-  oti_out out = {0};
-  oti_print(rt, &out, value, true);
-  return oti_out_text(&out);
-}
-
 bool oti_callable_error(ot_state* rt, ot_value value) {
   if (oti_failed(rt)) return false;
-  char* text = written(rt, value);
+  oti_out out = {0};
+  oti_print(rt, &out, value, true);
+  const char* text = oti_out_data(&out);
   if (oti_kind(value, K_MACRO))
     oti_coded_errorf(rt, "E0302",
                      "%s is a macro and cannot be called as a function; was the call "
                      "compiled before the macro was defined?",
                      text ? text : "macro");
   else oti_coded_errorf(rt, "E0302", "%s is not callable", text ? text : "value");
-  free(text);
+  oti_out_free(&out);
   rt->error.slots[OTI_ERROR_VALUE] = value;
   rt->error.has_value = true;
   return false;
@@ -313,7 +308,7 @@ bool ot_report_error(ot_state* rt, const char* path, FILE* out) {
   }
   oti_roots_pop(&rt->heap, &values_root);
   if (!ok) {
-    fprintf(out, "error: %s\n", e.message);
+    fprintf(out, "error: %s\n", oti_error_message(&e));
     if (failure) fprintf(out, "note: otium.diagnostics could not render this error: %s\n", failure);
   }
   fflush(out);

@@ -91,10 +91,7 @@ BUILTIN(codegen_compile_error) {
   /* The expander raises misplaced or malformed declarations this way. */
   if (count == 3 && oti_kind(rt->stack[first + 2], K_SYMBOL)) {
     bool fresh = !oti_failed(rt);
-    char* copy = oti_strndup(rt, text, length);
-    if (!copy) return 0;
-    oti_tagged_error(rt, "declaration", "invalid-declaration", copy, 0, NULL);
-    free(copy);
+    oti_tagged_error(rt, "declaration", "invalid-declaration", text, 0, NULL);
     if (fresh) located_in_source(rt, offset);
     return 0;
   }
@@ -180,8 +177,13 @@ BUILTIN(codegen_read_forms) {
     return oti_fail_type(rt, "%read-forms", "a string", rt->stack[first]);
   size_t length;
   const char* text = oti_text_bytes(rt->stack[first], &length);
-  char* copy = oti_strndup(rt, text, length);
+  char local[256];
+  char* copy = length < sizeof(local) ? local : oti_strndup(rt, text, length);
   if (!copy) return 0;
+  if (copy == local) {
+    if (length) memcpy(local, text, length);
+    local[length] = 0;
+  }
   oti_reader reader;
   oti_reader_init(&reader, copy, length, OTI_SOURCE_LIMIT);
   size_t base = rt->sp;
@@ -190,7 +192,7 @@ BUILTIN(codegen_read_forms) {
   while (ok && (form = oti_reader_next(&reader))) ok = oti_push(rt, oti_ast_datum(rt, form, true));
   if (ok && reader.error) ok = oti_reader_error(rt, &reader);
   oti_reader_destroy(&reader);
-  free(copy);
+  if (copy != local) free(copy);
   return oti_pop_array(rt, base);
 }
 
@@ -255,11 +257,9 @@ BUILTIN(codegen_make_macro) {
 BUILTIN(codegen_document) {
   uint32_t cell = own_cell(rt, self, first);
   if (cell == UINT32_MAX) return 0;
-  ot_value doc = rt->stack[first + 2];
-  size_t length = 0;
-  const char* text = oti_kind(doc, K_STRING) ? oti_text_bytes(doc, &length) : NULL;
   rt->global_info[cell].is_private = oti_truth(rt->stack[first + 1]);
-  return oti_document(rt, cell, text, length) ? OT_NIL : 0;
+  oti_document(rt, cell, rt->stack[first + 2]);
+  return OT_NIL;
 }
 
 BUILTIN(codegen_cell_bound) {
@@ -388,10 +388,7 @@ static bool bytecode_builtin(ot_state* rt, ot_value name, ot_value* out) {
   if (!oti_kind(name, K_STRING)) return bytecode_malformed(rt);
   size_t length;
   const char* text = oti_text_bytes(name, &length);
-  char* copy = oti_strndup(rt, text, length);
-  if (!copy) return false;
-  int id = oti_builtin_index(copy);
-  free(copy);
+  int id = oti_builtin_index(text);
   if (id < 0) return oti_errorf(rt, "bytecode unit: no builtin %.*s", (int)length, text);
   *out = ((ot_value)id << 8) | TAG_BUILTIN;
   return true;
@@ -408,9 +405,12 @@ ot_value oti_bytecode_install(ot_state* rt, size_t slot) {
     bytecode_malformed(rt);
     return 0;
   }
-  m.constants = calloc(m.constant_count + 1, sizeof(uint32_t));
-  m.functions = calloc(m.function_count, sizeof(uint32_t));
-  m.cells = calloc(m.cell_count + 1, sizeof(uint32_t));
+  uint32_t local_constants[64] = {0}, local_functions[32] = {0}, local_cells[64] = {0};
+  m.constants = m.constant_count + 1 <= 64 ? local_constants
+                                           : calloc(m.constant_count + 1, sizeof(uint32_t));
+  m.functions = m.function_count <= 32 ? local_functions
+                                       : calloc(m.function_count, sizeof(uint32_t));
+  m.cells = m.cell_count + 1 <= 64 ? local_cells : calloc(m.cell_count + 1, sizeof(uint32_t));
   bool ok = m.constants && m.functions && m.cells;
   if (!ok) oti_error(rt, "out of host memory");
   for (size_t i = 0; ok && i < m.cell_count; i++)
@@ -420,7 +420,7 @@ ot_value oti_bytecode_install(ot_state* rt, size_t slot) {
   for (size_t i = 0; ok && i < m.constant_count; i++)
     ok = (m.constants[i] = oti_literal_constant(rt, bytecode_item(UNIT_PART(1), i))) != UINT32_MAX;
   for (size_t i = 0; ok && i < builtin_count; i++) {
-    ot_value pair = bytecode_item(UNIT_PART(3), i), builtin;
+    ot_value pair = bytecode_item(UNIT_PART(3), i), builtin = OT_NIL;
     uint32_t literal;
     ok = bytecode_length(pair) == 2 &&
          bytecode_number(bytecode_item(pair, 0), (uint32_t)m.constant_count, &literal) &&
@@ -439,9 +439,9 @@ ot_value oti_bytecode_install(ot_state* rt, size_t slot) {
   if (closure) oti_closure_set_function(closure, m.functions[0]);
   else
     for (size_t i = 0; i < made; i++) oti_release_function(rt, m.functions[i]);
-  free(m.constants);
-  free(m.functions);
-  free(m.cells);
+  if (m.constants != local_constants) free(m.constants);
+  if (m.functions != local_functions) free(m.functions);
+  if (m.cells != local_cells) free(m.cells);
   return closure;
 }
 

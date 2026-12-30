@@ -61,11 +61,14 @@ static bool enqueue(oti_reclaim_mark* m, ot_value value, bool function) {
   return true;
 }
 
+static bool bit_test(const unsigned char* bits, size_t i) { return (bits[i >> 3] & (1u << (i & 7))) != 0; }
+static void bit_set(unsigned char* bits, size_t i) { bits[i >> 3] |= (unsigned char)(1u << (i & 7)); }
+
 static bool mark_function(oti_reclaim_mark* m, uint32_t id) {
   if (id >= m->rt->function_count || !m->rt->functions[id])
     return oti_error(m->rt, "invalid live function");
-  if (m->functions[id]) return true;
-  m->functions[id] = 1;
+  if (bit_test(m->functions, id)) return true;
+  bit_set(m->functions, id);
   return enqueue(m, id, true);
 }
 
@@ -85,7 +88,7 @@ static bool mark_value(oti_reclaim_mark* m, ot_value value) {
 static bool mark_constant(oti_reclaim_mark* m, uint32_t id) {
   if (id >= m->rt->constant_count || !m->rt->constant_state[id])
     return oti_error(m->rt, "invalid live constant");
-  m->constants[id] = 1;
+  bit_set(m->constants, id);
   return mark_value(m, m->rt->constants[id]);
 }
 
@@ -110,8 +113,10 @@ bool oti_reclaim(ot_state* rt) {
    * frames reach, so code is reclaimed only while one thread is left. */
   if (oti_thread_count(rt) > 1) return true;
   oti_reclaim_mark m = {.rt = rt};
-  m.functions = calloc(rt->function_count + 1, 1);
-  m.constants = calloc(rt->constant_count + 1, 1);
+  unsigned char local_functions[128] = {0}, local_constants[256] = {0};
+  size_t fn_bytes = (rt->function_count + 8) / 8, const_bytes = (rt->constant_count + 8) / 8;
+  m.functions = fn_bytes <= sizeof(local_functions) ? local_functions : calloc(fn_bytes, 1);
+  m.constants = const_bytes <= sizeof(local_constants) ? local_constants : calloc(const_bytes, 1);
   bool ok = m.functions && m.constants;
   if (!ok) oti_error(rt, "out of host memory");
   for (oti_roots* root = rt->heap.roots; ok && root; root = root->previous) {
@@ -153,8 +158,8 @@ bool oti_reclaim(ot_state* rt) {
              * through user data as well as those referenced by live code. */
       if ((oti_kind(value, K_SYMBOL) || oti_kind(value, K_KEYWORD) || oti_kind(value, K_CLOSURE)) &&
           reached(value))
-        m.constants[i] = 1;
-      if (!m.constants[i]) {
+        bit_set(m.constants, i);
+      if (!bit_test(m.constants, i)) {
         rt->constants[i] = OT_NIL;
         rt->constant_state[i] = 0;
       }
@@ -164,7 +169,7 @@ bool oti_reclaim(ot_state* rt) {
     else
 #endif
       for (size_t i = 0; i < rt->function_count; i++)
-        if (!m.functions[i]) {
+        if (!bit_test(m.functions, i)) {
           oti_free_function(rt->functions[i]);
           rt->functions[i] = NULL;
         }
@@ -181,8 +186,8 @@ bool oti_reclaim(ot_state* rt) {
   if (rt->stress_gc) oti_heap_set_ready(&rt->heap, rt->heap.used);
   if (rt->stack_stale > rt->sp) rt->stack_stale = rt->sp;
   oti_foreign_collect(rt);
-  free(m.functions);
-  free(m.constants);
+  if (m.functions != local_functions) free(m.functions);
+  if (m.constants != local_constants) free(m.constants);
   free(m.work);
   return ok;
 }

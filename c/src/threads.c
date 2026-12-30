@@ -100,11 +100,14 @@ typedef struct {
 /* A timer %timer-start made, freed once it is due or cancelled. When due it
  * interrupts target with thunk, or when thread is set, starts that thread,
  * which until then is in no list and has no native stack. */
-typedef struct {
+typedef struct oti_alarm oti_alarm;
+
+struct oti_alarm {
   oti_timer timer;
   ot_value object, target, thunk;
   oti_thread* thread;
-} oti_alarm;
+  oti_alarm* next_free;
+};
 
 struct oti_thread {
   /* Saved while another thread runs. */
@@ -173,6 +176,9 @@ struct oti_threads {
 #endif
   _Atomic bool stop;
   bool ticking;
+  /* Recycled oti_alarm structs to avoid heap churn on periodic timers. */
+  oti_alarm* free_alarms;
+  size_t free_alarm_count;
   /* The deterministic test scheduler. */
   bool test;
   uint64_t seed, slice, budget, now;
@@ -435,20 +441,38 @@ static void free_thread(oti_thread* t) {
   free(t);
 }
 
-/* Free a, with its thread if that hasn't been handed over. */
-static void discard_alarm(ot_state* rt, oti_alarm* a) {
+static oti_alarm* alloc_alarm(oti_threads* ts) {
+  if (ts->free_alarms) {
+    oti_alarm* a = ts->free_alarms;
+    ts->free_alarms = a->next_free;
+    ts->free_alarm_count--;
+    *a = (oti_alarm){0};
+    return a;
+  }
+  return calloc(1, sizeof(oti_alarm));
+}
+
+/* Free or recycle a, with its thread if that hasn't been handed over. */
+static void discard_alarm(ot_state* rt, oti_alarm* a, bool recycle) {
   if (a->thread) {
     oti_exec_free(rt, &a->thread->exec);
     free_thread(a->thread);
+    a->thread = NULL;
+  }
+  if (recycle && rt->threads && rt->threads->free_alarm_count < 16) {
+    a->next_free = rt->threads->free_alarms;
+    rt->threads->free_alarms = a;
+    rt->threads->free_alarm_count++;
+    return;
   }
   free(a);
 }
 
-/* Take a out of the heap and free it. */
+/* Take a out of the heap and recycle it. */
 static void free_alarm(ot_state* rt, oti_alarm* a) {
   remove_timer(rt->threads, &a->timer);
   if (a->object != OT_NIL) OTI_CAST(oti_timer_obj, K_TIMER, a->object)->alarm = NULL;
-  discard_alarm(rt, a);
+  discard_alarm(rt, a, true);
 }
 
 static void unregister(oti_threads* ts, oti_thread* t) {
@@ -573,7 +597,12 @@ void oti_threads_destroy(ot_state* rt) {
 #endif
   for (size_t i = 0; i < ts->timer_count; i++) {
     oti_alarm* a = alarm_of(ts->timers[i]);
-    if (a) discard_alarm(rt, a);
+    if (a) discard_alarm(rt, a, false);
+  }
+  while (ts->free_alarms) {
+    oti_alarm* next = ts->free_alarms->next_free;
+    free(ts->free_alarms);
+    ts->free_alarms = next;
   }
   /* The running thread's exec is rt->exec, which the runtime frees. */
   for (size_t i = 0; i < ts->count; i++) {
@@ -1554,7 +1583,7 @@ BUILTIN(timer_start_builtin) {
   bool starts = rt->stack[first + 2] == OT_NIL;
   if (!starts && !thread_value(rt, rt->stack[first + 2], "%timer-start")) return 0;
   if (!start_ticker(rt)) return 0;
-  oti_alarm* a = calloc(1, sizeof(*a));
+  oti_alarm* a = alloc_alarm(rt->threads);
   if (!a) return oti_fail(rt, "out of host memory");
   a->object = a->target = a->thunk = OT_NIL;
   if (starts && !(a->thread = make_thread(rt))) {

@@ -21,11 +21,12 @@ ot_value oti_intern(ot_state* rt, unsigned kind, const char* bytes, size_t n) {
   ot_value found = oti_text_constant(rt, kind, 0, bytes, n);
   if (found) return found;
   /* The source may be in the moving heap. */
-  char* copy = malloc(n ? n : 1);
+  char local[256];
+  char* copy = n <= sizeof(local) ? local : malloc(n);
   if (!copy) return oti_fail(rt, "out of host memory");
-  memcpy(copy, bytes, n);
+  if (n) memcpy(copy, bytes, n);
   ot_value v = oti_text(rt, kind, copy, n);
-  free(copy);
+  if (copy != local) free(copy);
   if (v && oti_constant(rt, v) == UINT32_MAX) return 0;
   return v;
 }

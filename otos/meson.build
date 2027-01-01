@@ -62,7 +62,7 @@ embedded_files = custom_target('files.c',
 # The board: QEMU's mps2-an505, a Cortex-M33 laid out like the Fruit Jam.
 linker_script = meson.current_source_dir() / 'src/mps2.ld'
 executable('otos.elf',
-  'src/mps2.c', 'src/kernel.c', 'src/line.c', 'src/ot-kernel.c', embedded_files,
+  'src/mps2.c', 'src/picolibc.c', 'src/kernel.c', 'src/line.c', 'src/ot-kernel.c', embedded_files,
   c_args: platform_args,
   include_directories: include_directories(runtime_dir / 'include', 'src'),
   dependencies: picolibc,

@@ -1,0 +1,83 @@
+;; lint: allow-file(unbound-name) the % names are defined in otos/esp32s3/main/natives.c
+"The board Otium is running on: how long it has been up, why it restarted, how
+its memory is doing, and how to restart it. Built into otos for the ESP32-S3.
+
+Also here, from C: (uptime), in seconds; (watchdog! seconds), which restarts
+the board unless it is called again in time, with 0 to stop; (delete-file!
+path); and (crash-for-testing!)."
+(ns board)
+
+(def (boot-info)
+  "Why the board last restarted and how the run before it went. :reason is
+:power-on (which the RESET button looks like too), :restart, :failure,
+:crash, :watchdog, :system-hang, :low-voltage, :external or :unknown."
+  (match (%boot)
+    ((list reason crashed boots failures previous safe)
+     {:reason (keyword reason)
+      :crashed crashed
+      :boots boots
+      :failures failures
+      :previous-uptime previous
+      :safe-mode safe})))
+
+(def- (memory-table sample)
+  (match sample
+    ((list uptime
+           internal-free
+           internal-largest
+           internal-lowest
+           internal-fragmented
+           psram-free
+           psram-largest
+           psram-lowest
+           psram-fragmented
+           used
+           capacity
+           collections
+           fragmented)
+     {:uptime uptime
+      :internal {:free internal-free :largest internal-largest :lowest internal-lowest :fragmented internal-fragmented}
+      :psram {:free psram-free :largest psram-largest :lowest psram-lowest :fragmented psram-fragmented}
+      :heap {:used used :capacity capacity :collections collections :fragmented fragmented}})))
+
+(def (memory)
+  "Memory now, in bytes. :internal and :psram are the system's: what is free,
+the largest free block, the least that has ever been free, and the percentage
+of free memory outside the largest block. :heap is Otium's own, whose
+:fragmented is the percentage of its blocks in use that held nothing after the
+last collection."
+  (memory-table (%memory)))
+
+(def (memory-history &optional (span :hour))
+  "What memory returned over time, oldest first: every ten seconds for the last
+:hour, or every quarter of an hour for the last :month."
+  (let loop ((index 0)
+             (samples []))
+    (let ((sample (%history (eq? span :month) index)))
+      (if sample
+          (begin
+            (push! samples (memory-table sample))
+            (loop (+ index 1) samples))
+          samples))))
+
+;; Names to functions, called in the order they were added.
+(defonce restart-hooks {})
+
+(def (on-restart! name hook)
+  "Call hook before a planned restart, such as to save state. A later hook with
+the same name replaces this one, and nil removes it. Hooks have ten seconds
+between them."
+  (put! restart-hooks name hook)
+  nil)
+
+(def (run-restart-hooks)
+  "Called by the kernel. A hook that fails doesn't stop the others."
+  (for-each (fn (name)
+              (try
+                ((get restart-hooks name))
+                (catch problem (println (str "restart hook " name " failed: " (condition-message problem))))))
+            (keys restart-hooks)))
+
+(def (restart!)
+  "Run the restart hooks and restart the board."
+  (exit 0))

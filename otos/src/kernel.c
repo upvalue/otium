@@ -6,9 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The heap starts at 1 MB of objects and can grow to 16 MB. */
+/* The heap starts at 1 MB of objects. */
 #define HEAP_INITIAL (1024u * 1024u)
-#define HEAP_LIMIT (16u * 1024u * 1024u)
 /* VM value slots. */
 #define STACK_LIMIT (128u * 1024u)
 
@@ -29,6 +28,17 @@ static bool evaluate(ot_state* rt, const char* source, size_t length, int* statu
   } else {
     printf("error: %s\n", ot_error(rt));
   }
+  return true;
+}
+
+bool kernel_run_file(ot_state* rt, const char* path, int* status) {
+  console_interrupt = 0;
+  console_evaluating = true;
+  bool ok = ot_eval_file(rt, path);
+  console_evaluating = false;
+  if (ot_exit_status(rt, status)) return false;
+  if (ot_interrupted(rt)) puts("interrupted");
+  else if (!ok) printf("error: %s: %s\n", path, ot_error(rt));
   return true;
 }
 
@@ -94,7 +104,7 @@ static int repl(ot_state* rt) {
   }
   /* The I/O host has to be in place before the core library loads, since the
    * runtime reads its library files and standard ports through it. */
-  if (!ot_set_heap_limit(rt, HEAP_LIMIT) || !ot_set_io_host(rt, &kernel_io_host, NULL) ||
+  if (!ot_set_heap_limit(rt, board_heap_limit) || !ot_set_io_host(rt, &kernel_io_host, NULL) ||
       !ot_load_expander(rt, "/lib") || !ot_load_core(rt, "/lib")) {
     printf("otos: cannot start the runtime: %s\n", ot_error(rt));
     board_reset(true);
@@ -103,7 +113,11 @@ static int repl(ot_state* rt) {
   printf("otos: runtime ready in %lu ms\n",
          (unsigned long)((kernel_uptime_ns() - start) / 1000000));
 
-  puts("otium repl (otos) - ^C interrupts, ^D shuts down");
-  int status = repl(rt);
+  int status = 0;
+  if (board_start(rt, &status)) {
+    printf("otium repl (otos) - ^C interrupts, ^D %s\n", board_stop_verb);
+    status = repl(rt);
+  }
+  board_stop(rt);
   board_reset(status != 0);
 }

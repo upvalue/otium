@@ -101,6 +101,17 @@ int console_read_byte(void) {
   return c;
 }
 
+/* Objects only: blocks can take twice this, and the C heap has 8 MB. */
+const size_t board_heap_limit = 3u * 1024u * 1024u;
+const char board_stop_verb[] = "shuts down";
+
+bool board_start(ot_state* rt, int* status) {
+  (void)rt, (void)status;
+  return true;
+}
+
+void board_stop(ot_state* rt) { (void)rt; }
+
 static volatile uint64_t ticks;
 
 static void systick_handler(void) { ticks++; }

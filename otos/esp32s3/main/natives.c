@@ -188,6 +188,22 @@ static ot_value native_random(ot_state* rt, void* data, const ot_value* args, si
   return ot_int((intptr_t)(number % (uint32_t)ot_to_int(args[0])));
 }
 
+static ot_value native_profile_start(ot_state* rt, void* data, const ot_value* args, size_t count) {
+  (void)data, (void)args, (void)count;
+  const char* error = profile_start();
+  return error ? ot_native_error(rt, error) : OT_NIL;
+}
+
+static ot_value native_profile_stop(ot_state* rt, void* data, const ot_value* args, size_t count) {
+  (void)data, (void)args, (void)count;
+  size_t length;
+  char* text = profile_stop(&length);
+  if (!text) return ot_native_error(rt, "profile-stop!: the profiler isn't running");
+  ot_value result = ot_make_string(rt, text, length);
+  free(text);
+  return result;
+}
+
 bool define_board_natives(ot_state* rt) {
   static const ot_native natives[] = {
       {"uptime", native_uptime, 0, 0, NULL},
@@ -204,6 +220,8 @@ bool define_board_natives(ot_state* rt) {
       {"%wifi-network", native_wifi_network, 1, 1, NULL},
       {"%wifi", native_wifi, 1, 1, NULL},
       {"random-number", native_random, 1, 1, NULL},
+      {"profile-start!", native_profile_start, 0, 0, NULL},
+      {"profile-stop!", native_profile_stop, 0, 0, NULL},
       {"crash-for-testing!", native_crash, 0, 0, NULL},
   };
   return ot_define_natives(rt, "board", natives, sizeof natives / sizeof natives[0]);

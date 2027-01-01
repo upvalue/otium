@@ -53,9 +53,14 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE OTUI_CPU_ONLY ATLAS_SIZE=512
   HB_LEAN HB_MINI HB_NO_MT HB_CONFIG_OVERRIDE_H="hb-override.h" HAVE_CONFIG_OVERRIDE_H)
 set_source_files_properties(${native}/renderer.c PROPERTIES COMPILE_DEFINITIONS
   plutosvg_document_load_from_file=otos_load_svg)
+# The band of rows being drawn is in internal memory, which is several times
+# faster than PSRAM. It is smaller than elsewhere since there is little of it.
+set_source_files_properties(${native}/gpu-cpu.c PROPERTIES COMPILE_OPTIONS
+  "-ffast-math;-DBAND=8;-DBAND_MALLOC(size)=heap_caps_malloc_prefer(size,2,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT,MALLOC_CAP_DEFAULT);-include;esp_heap_caps.h")
 # uint32_t is unsigned long here, which PlutoVG passes as unsigned int.
 set_source_files_properties(${vg_sources} ${svg}/source/plutosvg.c PROPERTIES
   COMPILE_DEFINITIONS __STDC_NO_THREADS__ COMPILE_OPTIONS -Wno-incompatible-pointer-types)
 set_source_files_properties(${yoga_sources} ${native}/layout.cpp PROPERTIES COMPILE_OPTIONS
   "-std=gnu++20")
-target_compile_options(${COMPONENT_LIB} PRIVATE -O2 -Wno-error -w)
+target_compile_options(${COMPONENT_LIB} PRIVATE -O2 -Wno-error -w -fjump-tables -ftree-switch-conversion
+  "$<$<COMPILE_LANGUAGE:C>:SHELL:-include ${CMAKE_CURRENT_LIST_DIR}/../runtime/builtins.h>")

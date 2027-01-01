@@ -1,0 +1,6 @@
+# The interpreter's main loop, 13 KB, runs from internal memory. In flash it
+# competes for the instruction cache with everything it calls.
+[mapping:runtime]
+archive: libruntime.a
+entries:
+    vm:dispatch (noflash)

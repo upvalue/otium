@@ -238,6 +238,12 @@ void ot_host_chunk_free(void* chunk);
  * to wait about ns nanoseconds, rather than watching the clock. */
 #ifdef OTIUM_HOST_SLEEP
 void ot_host_sleep(uint64_t ns);
+
+/* Built with OTIUM_HOST_TICKER, a freestanding runtime switches threads when
+ * the host calls tick(data), from an interrupt or another CPU, every few
+ * milliseconds from now on. A NULL tick ends that: once this returns, the last
+ * one isn't called again. */
+bool ot_host_ticker(void (*tick)(void* data), void* data);
 #endif
 
 /* With OTIUM_HOST_SYMBOLS, a freestanding runtime has otium.ffi, built with

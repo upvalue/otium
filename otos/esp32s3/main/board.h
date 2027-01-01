@@ -54,4 +54,10 @@ void monitor_stopping(stop_kind stop);
 /* natives.c */
 bool define_board_natives(ot_state* rt);
 
+/* Samples what Otium's CPU is doing, for up to four seconds. */
+const char* profile_start(void);
+/* A line for each address seen, with its count. The caller frees it. NULL if
+ * the profiler wasn't started or there is no memory. */
+char* profile_stop(size_t* length);
+
 #endif

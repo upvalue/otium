@@ -31,7 +31,7 @@ static uint16_t* buffers[2];
 static int back = 1;
 static SemaphoreHandle_t refreshed;
 static uint8_t outputs = TOUCH_RESET | PANEL_RESET | SD_DESELECT;
-static bool started, leaving, touched;
+static bool started, leaving, touched, panel_ok;
 static int touch_x, touch_y;
 
 static IRAM_ATTR bool on_refreshed(esp_lcd_panel_handle_t unused,
@@ -118,6 +118,23 @@ static bool start_panel(void) {
              ESP_OK;
 }
 
+/* Interrupts run on the CPU that asked for them. The panel's copies every
+ * picture out of PSRAM, which takes a good part of a CPU, so it mustn't be
+ * Otium's. */
+static void start_panel_task(void* caller) {
+  panel_ok = start_panel();
+  xTaskNotifyGive((TaskHandle_t)caller);
+  vTaskDelete(NULL);
+}
+
+static bool start_panel_on_system_cpu(void) {
+  if (xTaskCreatePinnedToCore(start_panel_task, "panel", 4096, xTaskGetCurrentTaskHandle(), 5, NULL,
+                              0) != pdPASS)
+    return false;
+  ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+  return panel_ok;
+}
+
 const char* screen_start(void) {
   if (started) return NULL;
   if (!start_bus()) return "cannot start the I2C bus";
@@ -125,7 +142,7 @@ const char* screen_start(void) {
   if (i2c_master_transmit(expander_mode, &mode, 1, 100) != ESP_OK)
     return "the I/O expander doesn't answer";
   if (!reset_touch()) return "cannot reset the touch sensor";
-  if (!start_panel()) return "cannot start the panel";
+  if (!start_panel_on_system_cpu()) return "cannot start the panel";
   started = true;
   return NULL;
 }

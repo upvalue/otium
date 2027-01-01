@@ -75,6 +75,23 @@ void ot_host_sleep(uint64_t ns) {
   vTaskDelay(ticks ? ticks : 1);
 }
 
+/* Each tick costs a look at the timers and sockets. */
+#define TICK 5000 /* microseconds */
+
+bool ot_host_ticker(void (*tick)(void* data), void* data) {
+  static esp_timer_handle_t timer;
+  if (timer) {
+    esp_timer_stop_blocking(timer, portMAX_DELAY);
+    esp_timer_delete(timer);
+    timer = NULL;
+  }
+  if (!tick) return true;
+  const esp_timer_create_args_t config = {
+      .callback = tick, .arg = data, .name = "ticker", .skip_unhandled_events = true};
+  return esp_timer_create(&config, &timer) == ESP_OK &&
+         esp_timer_start_periodic(timer, TICK) == ESP_OK;
+}
+
 /* --- Console ----------------------------------------------------------------- */
 
 volatile sig_atomic_t console_interrupt;

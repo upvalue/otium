@@ -35,6 +35,10 @@ for tools/otium-dev on a computer. It asks for the token the screen shows."
 
 (defonce watcher nil)
 
+;; Whether there is an app file. Kept here because reading flash holds up the
+;; screen, so the view mustn't.
+(defonce app-file? nil)
+
 (def (show! screen)
   (put! state :screen screen :message nil)
   nil)
@@ -124,6 +128,7 @@ for tools/otium-dev on a computer. It asks for the token the screen shows."
 (def (install! text)
   "Keep text as the app's file, which is what runs after a restart."
   (save! APP-FILE text)
+  (set! app-file? #t)
   (string-length text))
 
 ;; --- Views ------------------------------------------------------------------
@@ -176,10 +181,10 @@ for tools/otium-dev on a computer. It asks for the token the screen shows."
                                 "Turn on")))
           (panel (ui/column {:grow 1 :gap 6}
                             (ui/label {:size 22} "App")
-                            (note (if (file-exists? APP-FILE)
+                            (note (if app-file?
                                       APP-FILE
                                       (str "There is no " APP-FILE " yet"))))
-                 (when (or (state :app) (file-exists? APP-FILE))
+                 (when (or (state :app) app-file?)
                    (ui/button {:size 20 :padding 16 :style :accent :on-press (fn () (attempt start-app!))} "Start"))))))
 
 (def- (choose-network!)
@@ -304,13 +309,14 @@ for tools/otium-dev on a computer. It asks for the token the screen shows."
   "Show the home screen, or the app if there is one. ^C on the serial console
 stops it and leaves the REPL."
   (load-settings!)
+  (set! app-file? (file-exists? APP-FILE))
   (if ((board/boot-info) :safe-mode)
       (put! state :message "Safe mode, after a crash: Wi-Fi, development mode and the app weren't started")
       (begin
         (attempt board/wifi-rejoin!)
         (when (settings :development) (attempt development!))
-        (when (file-exists? APP-FILE) (attempt start-app!))))
-  (set! main-window (window/open {:width WIDTH :height HEIGHT}))
+        (when app-file? (attempt start-app!))))
+  (set! main-window (window/open {:width WIDTH :height HEIGHT :render-on-demand? #t}))
   (ui/set-view! main-window (fn () (view)))
   ;; One may be left from a run that ^C stopped.
   (when watcher (thread/kill! watcher))

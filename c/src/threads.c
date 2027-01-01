@@ -32,9 +32,10 @@
  * OTIUM_SCHED=seed[:slice] the scheduler is deterministic instead, for
  * tests: every poll counts towards a slice of that many polls (random from
  * the seed when not given), the next thread is chosen at random, and time
- * is virtual, jumping to the next deadline when nothing can run. Builds
- * without native threads have no ticker, and count polls the same way, a
- * long slice at a time. */
+ * is virtual, jumping to the next deadline when nothing can run. A build
+ * without native threads uses the host's ticker if it has one
+ * (OTIUM_HOST_TICKER). Otherwise it counts polls the same way, a long slice
+ * at a time, which makes every poll slow. */
 
 #include <errno.h>
 #include <stdlib.h>
@@ -258,7 +259,7 @@ static int poll(struct pollfd* fds, nfds_t count, int timeout_ms) {
 
 /* Whether every poll counts towards a slice, rather than a ticker's. */
 static bool counts_polls(const oti_threads* ts) {
-#ifdef OTI_TICKER
+#if defined(OTI_TICKER) || defined(OTIUM_HOST_TICKER)
   return ts->test;
 #else
   (void)ts;
@@ -515,6 +516,12 @@ static void* ticker(void* data) {
   }
   return NULL;
 }
+#elif defined(OTIUM_HOST_TICKER)
+static void host_tick(void* data) {
+  ot_state* rt = data;
+  rt->threads->preempt = 1;
+  __atomic_store_n(&rt->poll_limit, UINTPTR_MAX, __ATOMIC_RELAXED);
+}
 #endif
 
 static bool start_ticker(ot_state* rt) {
@@ -532,6 +539,10 @@ static bool start_ticker(ot_state* rt) {
   error = pthread_create(&ts->ticker, NULL, ticker, rt);
   pthread_sigmask(SIG_SETMASK, &previous, NULL);
   if (error) return oti_error(rt, "cannot start thread ticker");
+  ts->ticking = true;
+#elif defined(OTIUM_HOST_TICKER)
+  if (ts->ticking) return true;
+  if (!ot_host_ticker(host_tick, rt)) return oti_error(rt, "cannot start thread ticker");
   ts->ticking = true;
 #endif
   return true;
@@ -611,6 +622,8 @@ void oti_threads_destroy(ot_state* rt) {
   ts->stop = true;
 #ifdef OTI_TICKER
   if (ts->ticking) pthread_join(ts->ticker, NULL);
+#elif defined(OTIUM_HOST_TICKER)
+  if (ts->ticking) ot_host_ticker(NULL, NULL);
 #endif
   for (size_t i = 0; i < ts->timer_count; i++) {
     oti_alarm* a = alarm_of(ts->timers[i]);

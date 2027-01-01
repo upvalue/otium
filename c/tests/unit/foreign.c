@@ -116,9 +116,10 @@ TEST(scalar_text_and_pointer_conversions) {
   check_true(rt, "(= (single 16777217) 16777216.0)");
   check_true(rt, "(= (real 1.25) 1.25)");
   check_error(rt, "(single 1e100)", "range");
-  check_error(rt, "((otium.ffi/bind lib \"high_u64\" '() 'u64 #t))", "range");
+  check_printed(rt, "((otium.ffi/bind lib \"high_u64\" '() 'u64 #t))", "18446744073709551615");
   check_int(rt, "((otium.ffi/bind lib \"calls\" '() 'int #t))", 1);
-  check_error(rt, "((otium.ffi/bind extra \"lowest_integer\" '() 'i64 #t))", "range");
+  check_printed(rt, "((otium.ffi/bind extra \"lowest_integer\" '() 'i64 #t))",
+                "-9223372036854775808");
   check_printed(rt, "(text \"héllo 🌍\")", "héllo 🌍");
   check_printed(rt, "(text \"\")", "");
   check_true(rt, "(otium.ffi/null-pointer? (text otium.ffi/null))");

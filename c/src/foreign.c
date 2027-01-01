@@ -9,7 +9,9 @@ static const char* foreign_operation(const oti_builtin_def* self) {
 
 #ifdef OTIUM_FFI
 #include "foreign_types.h"
+#ifndef OTIUM_HOST_SYMBOLS
 #include <dlfcn.h>
+#endif
 #include <float.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -17,6 +19,20 @@ static const char* foreign_operation(const oti_builtin_def* self) {
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef OTIUM_HOST_SYMBOLS
+/* The host links the libraries in and finds their functions by name. A library
+ * needs no handle, only to be known, and nothing calls back into Otium. */
+#define RTLD_NOW 0
+#define RTLD_LOCAL 0
+#define dlopen(name, flags) (ot_host_library(name) ? (void*)ot_host_symbol : NULL)
+#define dlsym(handle, name) ot_host_symbol(name)
+#define dlclose(handle) ((void)(handle))
+#define pthread_self() ((pthread_t)0)
+#define pthread_equal(a, b) ((a) == (b))
+
+static const char* dlerror(void) { return NULL; }
+#endif
 
 typedef struct oti_library oti_library;
 
@@ -467,18 +483,24 @@ static bool to_foreign(ot_state* rt, const oti_scalar* type, ot_value value,
       return true;
     case T_SIGNED:
     case T_UNSIGNED: {
-      if (!ot_is_int(value)) return oti_ffi_errorf(rt, "type", "expected exact integer");
-      int64_t n = ot_to_int(value);
-      if (n < type->minimum || (n >= 0 && (uint64_t)n > type->maximum))
-        return oti_ffi_errorf(rt, "range", "integer argument out of range");
-      if (type->kind == T_SIGNED) slot->signed_integer = n;
-      else slot->unsigned_integer = (uint64_t)n;
-      return true;
+      if (!oti_is_integer(value)) return oti_ffi_errorf(rt, "type", "expected exact integer");
+      bool fits;
+      if (type->kind == T_SIGNED) {
+        int64_t n = 0;
+        fits = oti_integer_int64(value, &n) && n >= type->minimum &&
+               (n < 0 || (uint64_t)n <= type->maximum);
+        slot->signed_integer = n;
+      } else {
+        uint64_t n = 0;
+        fits = oti_integer_uint64(value, &n) && n <= type->maximum;
+        slot->unsigned_integer = n;
+      }
+      return fits || oti_ffi_errorf(rt, "range", "integer argument out of range");
     }
     case T_FLOAT:
     case T_DOUBLE: {
       double d;
-      if (ot_is_int(value)) d = (double)ot_to_int(value);
+      if (oti_is_integer(value)) d = oti_integer_double(value);
       else if (oti_kind(value, K_FLOAT)) d = oti_as_float(value)->value;
       else return oti_ffi_errorf(rt, "type", "expected number");
       if (type->kind == T_FLOAT) {
@@ -507,14 +529,8 @@ static ot_value from_foreign(ot_state* rt, const oti_scalar* type, oti_foreign_s
   switch (type->kind) {
     case T_VOID: return OT_FALSE;
     case T_BOOL: return value.boolean ? OT_TRUE : OT_FALSE;
-    case T_SIGNED:
-      if (value.signed_integer < INTPTR_MIN / 2 || value.signed_integer > INTPTR_MAX / 2)
-        return ffi_failure(rt, "range", "result exceeds integer range");
-      return ot_int((intptr_t)value.signed_integer);
-    case T_UNSIGNED:
-      if (value.unsigned_integer > (uint64_t)(INTPTR_MAX / 2))
-        return ffi_failure(rt, "range", "result exceeds integer range");
-      return ot_int((intptr_t)value.unsigned_integer);
+    case T_SIGNED: return oti_integer(rt, value.signed_integer);
+    case T_UNSIGNED: return oti_integer_unsigned(rt, value.unsigned_integer);
     case T_FLOAT: return oti_float(rt, value.single);
     case T_DOUBLE: return oti_float(rt, value.real);
     case T_CALLBACK: {
@@ -858,8 +874,8 @@ static ot_value foreign_call(ot_state* rt, size_t callable, size_t first, size_t
 
 static bool nonnegative(ot_state* rt, ot_value value, size_t* out) {
   *out = 0;
-  if (!ot_is_int(value)) return oti_ffi_errorf(rt, "type", "expected exact integer");
-  intptr_t n = ot_to_int(value);
+  if (!oti_is_integer(value)) return oti_ffi_errorf(rt, "type", "expected exact integer");
+  intptr_t n = oti_index_value(value);
   if (n < 0) return oti_ffi_errorf(rt, "range", "expected nonnegative integer");
   *out = (size_t)n;
   return true;

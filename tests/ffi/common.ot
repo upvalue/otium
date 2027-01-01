@@ -291,13 +291,17 @@
 (def calls (ffi/bind lib "calls" '() 'int #t))
 
 (check 0 (calls))
-(check 'range (reason (fn () (high-call))))
+(check 18446744073709551615 (high-call))
 (check 1 (calls))
 
 (def high-memory (ffi/alloc 'u64 1))
 
 ((ffi/bind lib "write_high" '(pointer) 'void #t) high-memory)
-(check 'range (reason (fn () (ffi/ref high-memory 'u64 0))))
+(check 18446744073709551615 (ffi/ref high-memory 'u64 0))
+(ffi/set! high-memory 'u64 0 18446744073709551614)
+(check 18446744073709551614 (ffi/ref high-memory 'u64 0))
+(check 'range (reason (fn () (ffi/set! high-memory 'u64 0 18446744073709551616))))
+(check 'range (reason (fn () (ffi/set! high-memory 'i64 0 9223372036854775808))))
 (ffi/free! high-memory)
 (check #f (ffi/free! ffi/null))
 (check 'null (reason (fn () (ffi/ref ffi/null 'u8 0))))
@@ -415,7 +419,7 @@
 (def high-union ((ffi/bind lib "high_union" '() Number #t)))
 
 (check 255 ((ffi/bind lib "union_high_byte" (list Number) 'u8 #t) high-union))
-(check 'range (reason (fn () (ffi/field-ref high-union Number '(integer)))))
+(check 18446744073709551615 (ffi/field-ref high-union Number '(integer)))
 (ffi/free! high-union)
 
 (def union-layout (ffi/bind lib "union_layout" '(int) 'size-t #t))

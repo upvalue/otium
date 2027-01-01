@@ -1,11 +1,14 @@
 /* The SDL functions that Otium's UI uses, for the board's one screen. There is
  * a single window, it fills the screen, and a finger is the mouse. Dragging up
  * or down turns the wheel, so lists scroll. */
+#include "board.h"
 #include "screen.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+
+#include "esp_system.h"
 
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -228,6 +231,40 @@ static void push_wheel(float pixels) {
                              .mouse_y = (float)down_y}});
 }
 
+/* Three fingers, held for this long, get out of an app. An app that is stuck
+ * has this long to make way for the home screen. Both in milliseconds. */
+#define ESCAPE_FINGERS 3
+#define ESCAPE_HOLD 1500
+#define ESCAPE_PATIENCE 3000
+
+static volatile bool escaping;
+
+bool escape_wanted(void) { return escaping; }
+
+void escape_done(void) { escaping = false; }
+
+/* Whether the fingers on the screen are for getting out. Once there have been
+ * enough of them, nothing counts as a touch until they have all gone. */
+static bool read_escape(bool touched, TickType_t now) {
+  static TickType_t since, asked;
+  static bool gathered, holding, used;
+  if (escaping && now - asked > pdMS_TO_TICKS(ESCAPE_PATIENCE)) {
+    monitor_stopping(STOP_ESCAPE);
+    screen_stop();
+    esp_restart();
+  }
+  if (!touched) gathered = holding = used = false;
+  else if (screen_fingers() < ESCAPE_FINGERS) holding = false;
+  else if (!gathered || !holding) {
+    gathered = holding = true;
+    since = now;
+  } else if (!used && now - since > pdMS_TO_TICKS(ESCAPE_HOLD)) {
+    asked = now;
+    used = escaping = true;
+  }
+  return gathered;
+}
+
 static void read_touch(void) {
   static TickType_t read;
   TickType_t now = xTaskGetTickCount();
@@ -236,6 +273,13 @@ static void read_touch(void) {
   if (ms <= 0) ms = 1;
   int x, y;
   bool touched = screen_touch(&x, &y);
+  if (read_escape(touched, now)) {
+    if (down && !dragging) start_dragging();
+    down = dragging = true;
+    coasting = false;
+    speed = 0;
+    return;
+  }
   if (touched && !down) {
     down = true;
     /* Touching a moving list stops it, and presses nothing. */

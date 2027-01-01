@@ -10,6 +10,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static ot_value native_uptime(ot_state* rt, void* data, const ot_value* args, size_t count) {
   (void)rt, (void)data, (void)args, (void)count;
@@ -204,6 +205,29 @@ static ot_value native_profile_stop(ot_state* rt, void* data, const ot_value* ar
   return result;
 }
 
+static ot_value native_escape_wanted(ot_state* rt, void* data, const ot_value* args, size_t count) {
+  (void)rt, (void)data, (void)args, (void)count;
+  return ot_bool(escape_wanted());
+}
+
+static ot_value native_escape_done(ot_state* rt, void* data, const ot_value* args, size_t count) {
+  (void)rt, (void)data, (void)args, (void)count;
+  escape_done();
+  return OT_NIL;
+}
+
+/* (%remove-directory! path), which has to be empty. */
+static ot_value native_remove_directory(ot_state* rt, void* data, const ot_value* args,
+                                        size_t count) {
+  (void)data, (void)count;
+  size_t length;
+  const char* path = ot_string_data(args[0], &length);
+  if (!path || strlen(path) != length)
+    return ot_native_error(rt, "remove-directory!: expected a path");
+  if (rmdir(path)) return ot_native_error(rt, "remove-directory!: it isn't an empty directory");
+  return OT_NIL;
+}
+
 bool define_board_natives(ot_state* rt) {
   static const ot_native natives[] = {
       {"uptime", native_uptime, 0, 0, NULL},
@@ -220,6 +244,9 @@ bool define_board_natives(ot_state* rt) {
       {"%wifi-network", native_wifi_network, 1, 1, NULL},
       {"%wifi", native_wifi, 1, 1, NULL},
       {"random-number", native_random, 1, 1, NULL},
+      {"escape-wanted?", native_escape_wanted, 0, 0, NULL},
+      {"escape-done!", native_escape_done, 0, 0, NULL},
+      {"%remove-directory!", native_remove_directory, 1, 1, NULL},
       {"profile-start!", native_profile_start, 0, 0, NULL},
       {"profile-stop!", native_profile_stop, 0, 0, NULL},
       {"crash-for-testing!", native_crash, 0, 0, NULL},

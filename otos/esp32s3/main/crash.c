@@ -113,7 +113,7 @@ typedef struct {
 } button;
 
 static const button start_again = {28, 404, 250, 56, "Start again"},
-                    start_safely = {294, 404, 300, 56, "Start without the app"};
+                    start_safely = {294, 404, 300, 56, "Start in safe mode"};
 
 static bool inside(const button* b, int x, int y) {
   return x >= b->x && x < b->x + b->width && y >= b->y && y < b->y + b->height;

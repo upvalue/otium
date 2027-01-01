@@ -232,7 +232,7 @@ bool board_start(ot_state* rt, int* status) {
   ot_value result;
   static const char require[] = "(require board)";
   if (!ot_set_io_host(rt, &board_io_host, NULL) || !define_board_natives(rt) ||
-      !ot_add_load_path(rt, "/otos/esp32s3/lib") || !ot_add_load_path(rt, "/data") ||
+      !ot_add_load_path(rt, "/otos/esp32s3/lib") || !ot_add_load_path(rt, "/data/app") ||
       !ot_eval(rt, require, sizeof require - 1, &result))
     printf("otos: the board module isn't available: %s\n", ot_error(rt));
   monitor_start(rt);

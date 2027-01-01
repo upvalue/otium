@@ -93,6 +93,10 @@ static const char* reset_reason(stop_kind stop, bool* crashed) {
   switch (esp_reset_reason()) {
     case ESP_RST_SW:
       if (stop == STOP_FAILURE) return "failure";
+      if (stop == STOP_ESCAPE) {
+        *crashed = false;
+        return "escape";
+      }
       *crashed = stop != STOP_PLANNED;
       return *crashed ? "unknown" : "restart";
     case ESP_RST_PANIC: return stop == STOP_WATCHDOG ? "watchdog" : "crash";

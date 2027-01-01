@@ -20,6 +20,8 @@ void screen_present(void);
 bool screen_backlight(bool on);
 /* Where the first finger is. False when nothing touches the screen. */
 bool screen_touch(int* x, int* y);
+/* How many fingers the last screen_touch found. */
+int screen_fingers(void);
 
 /* Turns the screen off for good, before a restart: a restart hangs while the
  * panel is being sent its picture. */

@@ -11,7 +11,7 @@
 
 /* Why the last run ended, kept in memory that survives everything but losing
  * power. */
-typedef enum { STOP_NONE, STOP_PLANNED, STOP_FAILURE, STOP_WATCHDOG } stop_kind;
+typedef enum { STOP_NONE, STOP_PLANNED, STOP_FAILURE, STOP_WATCHDOG, STOP_ESCAPE } stop_kind;
 
 typedef struct {
   const char* reason; /* why the board restarted, such as "crash" */
@@ -50,6 +50,12 @@ bool monitor_history(bool month, size_t index, memory_sample* out);
 void monitor_watchdog(uint32_t seconds);
 /* Records why the board is about to stop. */
 void monitor_stopping(stop_kind stop);
+
+/* sdl.c: holding three fingers on the screen asks for the home screen. Whoever
+ * shows it says so with escape_done. If nobody does for a few seconds, the
+ * board restarts, whatever Otium is doing. */
+bool escape_wanted(void);
+void escape_done(void);
 
 /* natives.c */
 bool define_board_natives(ot_state* rt);

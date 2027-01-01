@@ -13,7 +13,8 @@ of which wait; (touch), the (x y) under a finger or nil, once the screen has sta
 (def (boot-info)
   "Why the board last restarted and how the run before it went. :reason is
 :power-on (which the RESET button looks like too), :restart, :failure,
-:crash, :watchdog, :system-hang, :low-voltage, :external or :unknown."
+:crash, :watchdog, :system-hang, :low-voltage, :external, :unknown, or :escape
+when the home screen was asked for with three fingers and didn't come."
   (match (%boot)
     ((list reason crashed boots failures previous safe)
      {:reason (keyword reason)
@@ -94,6 +95,15 @@ the network's :name, the board's :address and the :problem when there are any."
       ((list name signal locked) (push! found {:name name :signal signal :locked locked}) (loop (+ index 1) found))
       (#t found)
       (_ nil))))
+
+(def (delete-tree! path)
+  "Delete a file, or a directory with all that is in it. Nothing if path isn't there."
+  (cond
+    ((file-directory? path)
+     (for-each (fn (name) (delete-tree! (str path "/" name))) (list-directory path))
+     (%remove-directory! path))
+    ((file-exists? path) (delete-file path)))
+  nil)
 
 (def (restart!)
   "Run the restart hooks and restart the board."

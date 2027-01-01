@@ -32,7 +32,7 @@ static int back = 1;
 static SemaphoreHandle_t refreshed;
 static uint8_t outputs = TOUCH_RESET | PANEL_RESET | SD_DESELECT;
 static bool started, leaving, touched, panel_ok;
-static int touch_x, touch_y;
+static int touch_x, touch_y, fingers;
 
 static IRAM_ATTR bool on_refreshed(esp_lcd_panel_handle_t unused,
                                    const esp_lcd_rgb_panel_event_data_t* event, void* data) {
@@ -172,7 +172,8 @@ bool screen_touch(int* x, int* y) {
       status & 0x80) {
     /* The sensor has a new reading, which it keeps until it is acknowledged. */
     uint8_t point_register[2] = {TOUCH_POINT >> 8, TOUCH_POINT & 0xff}, point[4];
-    bool pressed = (status & 0x0f) > 0;
+    fingers = status & 0x0f;
+    bool pressed = fingers > 0;
     /* A failed read says nothing about the finger, so it changes nothing. */
     if (!pressed) touched = false;
     else if (i2c_master_transmit_receive(touch, point_register, 2, point, 4, 20) == ESP_OK) {
@@ -187,6 +188,8 @@ bool screen_touch(int* x, int* y) {
   *y = touch_y;
   return touched;
 }
+
+int screen_fingers(void) { return fingers; }
 
 void screen_stop(void) {
   if (!started) return;

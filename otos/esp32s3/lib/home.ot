@@ -1,9 +1,11 @@
 (ns home)
 "The board's own screen: joins a Wi-Fi network, switches development mode on and
-off, and starts the app.
+off, and starts the app. Holding three fingers on the screen comes back here
+from the app.
 
-The app is a namespace called app, in /data/app.ot, whose (view) returns
-widgets. In development mode the board runs the otium.dev server on port 7888,
+The app is a namespace called app, whose (view) returns widgets. It is in
+/data/app/app.ot, next to any other modules it has. tools/install-app.py copies
+them there. In development mode the board runs the otium.dev server on port 7888,
 for tools/otium-dev on a computer. It asks for the token the screen shows."
 
 (require board)
@@ -19,7 +21,15 @@ for tools/otium-dev on a computer. It asks for the token the screen shows."
 
 (def PORT 7888)
 
-(def- APP-FILE "/data/app.ot")
+;; The app's folder is replaced as a whole: NEXT-APP is filled first, and
+;; LAST-APP is what was there, until the new one is in place.
+(def- APP "/data/app")
+
+(def- APP-FILE "/data/app/app.ot")
+
+(def- NEXT-APP "/data/app.new")
+
+(def- LAST-APP "/data/app.old")
 
 (def- SETTINGS-FILE "/data/home-settings")
 
@@ -125,11 +135,75 @@ for tools/otium-dev on a computer. It asks for the token the screen shows."
   (put! state :error nil)
   (show! :app))
 
-(def (install! text)
-  "Keep text as the app's file, which is what runs after a restart."
-  (save! APP-FILE text)
+(def (begin-install!)
+  "Get ready for the files of a new version of the app. The one there is stays
+until finish-install!."
+  (board/delete-tree! NEXT-APP)
+  (make-directory NEXT-APP))
+
+(def (install-file! path text)
+  "Add a file to the new version. path is within the app's folder."
+  (let ((parts (string-split path "/")))
+    (when (or (empty? parts)
+              (not (empty? (filter (fn (part) (or (equal? part "") (equal? part ".") (equal? part ".."))) parts))))
+      (error "install-file!: expected a path within the app's folder" path))
+    (let loop ((directory NEXT-APP)
+               (i 0))
+      (let ((next (str directory "/" (nth parts i))))
+        (if (= i (- (length parts) 1))
+            (write-file next text)
+            (begin
+              (unless (file-exists? next) (make-directory next))
+              (loop next (+ i 1)))))))
+  nil)
+
+(def (finish-install!)
+  "Put the new version in place, load it, and show it."
+  (unless (file-exists? (str NEXT-APP "/app.ot")) (error "the app has no app.ot"))
+  (board/delete-tree! LAST-APP)
+  (when (file-exists? APP) (rename-file APP LAST-APP))
+  (rename-file NEXT-APP APP)
+  (board/delete-tree! LAST-APP)
   (set! app-file? #t)
-  (string-length text))
+  (when (state :app) (reload-app!))
+  (start-app!)
+  nil)
+
+(def- (recover-install!)
+  "Put the last version back if power was lost between the two renames."
+  (when (and (not (file-exists? APP)) (file-exists? LAST-APP)) (rename-file LAST-APP APP)))
+
+(def- (app-modules path prefix)
+  "The names of the modules in a folder."
+  (apply append
+         (map (fn (name)
+                (let ((file (str path "/" name)))
+                  (cond
+                    ((file-directory? file) (app-modules file (str prefix name ".")))
+                    ((string-ends-with? name ".ot")
+                     (list (string->symbol (str prefix (substring name 0 (- (string-length name) 3))))))
+                    (else '()))))
+              (list-directory path))))
+
+(def (reload-app!)
+  "Load the app's modules again, keeping what they hold with defonce. Modules
+that fail wait for the others, which may have what they are missing."
+  (let ((loaded (map (fn (entry) (entry :name)) (dev/namespaces))))
+    (let loop ((modules (filter (fn (name) (memq name loaded)) (app-modules APP ""))))
+      (let ((problem nil)
+            (left (filter (fn (name)
+                            (try
+                              (begin
+                                (dev/evaluate-form 'home (list 'require name ':reload))
+                                #f)
+                              (catch c
+                                (set! problem c)
+                                #t)))
+                          modules)))
+        (cond
+          ((null? left) nil)
+          ((= (length left) (length modules)) (error problem))
+          (else (loop left)))))))
 
 ;; --- Views ------------------------------------------------------------------
 
@@ -282,6 +356,8 @@ for tools/otium-dev on a computer. It asks for the token the screen shows."
       (error-view (or (state :error) "Its view returned nothing"))))
 
 (def (view)
+  ;; Whatever this shows, other than the app, gets out of it.
+  (unless (eq? (state :screen) :app) (board/escape-done!))
   (case (state :screen)
     ((:networks) (networks-view))
     ((:password) (password-view))
@@ -297,6 +373,10 @@ for tools/otium-dev on a computer. It asks for the token the screen shows."
   "Draw again when Wi-Fi's state changes, which nothing else would say."
   (let loop ((before ""))
     (thread/sleep 0.5)
+    (when (board/escape-wanted?)
+      (put! state :error nil)
+      (show! :home)
+      (for-each ui/invalidate! (ui/windows)))
     (let ((problem (and main-window (main-window :last-error)))
           (now (if (eq? (state :screen) :app)
                    before
@@ -309,16 +389,19 @@ for tools/otium-dev on a computer. It asks for the token the screen shows."
       (loop now))))
 
 (def (run)
-  "Show the home screen, or the app if there is one. ^C on the serial console
+  "Show the home screen. The app isn't started by itself, so that restarting
+always gets out of one that is in trouble. ^C on the serial console
 stops it and leaves the REPL."
   (load-settings!)
+  (recover-install!)
   (set! app-file? (file-exists? APP-FILE))
   (if ((board/boot-info) :safe-mode)
-      (put! state :message "Safe mode, after a crash: Wi-Fi, development mode and the app weren't started")
+      (put! state :message "Safe mode, after a crash: Wi-Fi and development mode weren't started")
       (begin
         (attempt board/wifi-rejoin!)
         (when (settings :development) (attempt development!))
-        (when app-file? (attempt start-app!))))
+        (when (eq? ((board/boot-info) :reason) :escape)
+          (put! state :message "The app was stuck, so the board restarted"))))
   (set! main-window (window/open {:width WIDTH :height HEIGHT :render-on-demand? #t}))
   (ui/set-view! main-window (fn () (view)))
   ;; One may be left from a run that ^C stopped.

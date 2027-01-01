@@ -1,0 +1,17 @@
+(require otium.ui :as ui)
+(require ext.ui.window :as window)
+(require otium.process :as process)
+
+;; A list whose rows are as wide as it is, saved to the path given.
+(def w (window/open {:width 100 :height 100 :headless #t :scale 1 :driver "cpu"}))
+
+(ui/set-view! w
+              (fn ()
+                (ui/scroll {:width 100 :height 100}
+                           (map (fn (i) (ui/column {:key i :height 50 :background 0xff0000ff})) (range 0 4)))))
+
+(ui/capture! w (car (process/arguments)))
+
+(window/frame! w)
+
+(window/close! w)

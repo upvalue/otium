@@ -214,14 +214,17 @@ for tools/otium-dev on a computer. It asks for the token the screen shows."
             ((empty? networks) (note "No networks found"))
             (else (ui/scroll {:grow 1 :gap 10}
                              (map (fn (network)
-                                    (ui/button {:key (network :name)
-                                                :size 20
-                                                :padding 16
-                                                :on-press (fn () (attempt (fn () (choose! network))))}
-                                               (str (network :name)
-                                                    (if (network :locked)
-                                                        ""
-                                                        "  (open)"))))
+                                    (ui/row {:key (network :name)}
+                                            (ui/button {:grow 1
+                                                        :size 20
+                                                        :padding 16
+                                                        :on-press (fn () (attempt (fn () (choose! network))))}
+                                                       (str (network :name)
+                                                            (if (network :locked)
+                                                                ""
+                                                                "  (open)")))
+                                            ;; Room for the scrollbar.
+                                            (ui/column {:width 16})))
                                   networks)))))))
 
 (def- (password-view)

@@ -48,6 +48,16 @@ def passed(result):
     assert 'UI-CLEANUP 0 0 0 0' in result.stdout, result.stdout
 
 
+@test('ui scrollbar', suite='gpu', needs=['ui'], parallel=False)
+def scrollbar(t):
+    capture = t.scratch/'scrollbar.bmp'
+    t.expect(t.otium('tests/ui/scrollbar.ot', '--', capture))
+    _, _, rows = runner.bmp_pixels(capture)
+    assert pixel(rows, 50, 20) == (255, 0, 0)
+    assert pixel(rows, 96, 20) == (113, 132, 159), 'The rows cover the scrollbar'
+    assert pixel(rows, 96, 80) == (255, 0, 0)
+
+
 @test('ui cpu', suite='gpu', needs=['ui'], timeout=120, parallel=False)
 def cpu(t):
     """The CPU renderer draws what the GPU does, give or take rounding."""

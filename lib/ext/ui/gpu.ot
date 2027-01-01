@@ -556,7 +556,10 @@ measure-key cannot see."
   (ui/paint (ui/instance node) g (node :bounds))
   (let ((children (ui/children node)))
     (dotimes (i (length children))
-      (paint-node! (get children i) g clip frame))))
+      (paint-node! (get children i) g clip frame)))
+  (when (eq? (dispatch-type (ui/instance node)) ui/Scroll)
+    (set! (g :clip) clip)
+    (paint-scrollbar! (ui/instance node) g (node :bounds))))
 
 (def (invalidate-paint! tree)
   "Paint every widget again on the next frame, e.g. after code changes that
@@ -693,7 +696,10 @@ changes; see ui/paint-key."
   (list (w :background) (w :axis) (w :offset) (w :limit)))
 
 (defmethod (ui/paint (w ui/Scroll) g bounds)
-  (when (w :background) (gfx/rect g bounds (ui/color (w :background)) 0))
+  (when (w :background) (gfx/rect g bounds (ui/color (w :background)) 0)))
+
+;; Painted after the children, which may reach the edge.
+(def- (paint-scrollbar! w g bounds)
   (when (> (w :limit) 0)
     (if (eq? (w :axis) :x)
         (let ((width (max 16 (/ (* (bounds :width) (bounds :width)) (+ (bounds :width) (w :limit))))))

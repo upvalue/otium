@@ -28,6 +28,7 @@
 #define MONTH_INTERVAL 900
 
 #define RECORD_MAGIC 0x6f746f73u
+
 /* Not cleared by a restart or a crash, and garbage after losing power. */
 static RTC_NOINIT_ATTR struct {
   uint32_t magic, uptime, stop, check;
@@ -85,18 +86,18 @@ static void load(void) {
 static const char* reset_reason(stop_kind stop, bool* crashed) {
   *crashed = true;
   switch (esp_reset_reason()) {
-  case ESP_RST_SW:
-    if (stop == STOP_FAILURE) return "failure";
-    *crashed = stop != STOP_PLANNED;
-    return *crashed ? "unknown" : "restart";
-  case ESP_RST_PANIC: return stop == STOP_WATCHDOG ? "watchdog" : "crash";
-  case ESP_RST_INT_WDT:
-  case ESP_RST_TASK_WDT:
-  case ESP_RST_WDT: return "system-hang";
-  case ESP_RST_BROWNOUT:
-  case ESP_RST_PWR_GLITCH: return "low-voltage";
-  case ESP_RST_CPU_LOCKUP: return "crash";
-  default: break;
+    case ESP_RST_SW:
+      if (stop == STOP_FAILURE) return "failure";
+      *crashed = stop != STOP_PLANNED;
+      return *crashed ? "unknown" : "restart";
+    case ESP_RST_PANIC: return stop == STOP_WATCHDOG ? "watchdog" : "crash";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "system-hang";
+    case ESP_RST_BROWNOUT:
+    case ESP_RST_PWR_GLITCH: return "low-voltage";
+    case ESP_RST_CPU_LOCKUP: return "crash";
+    default: break;
   }
   *crashed = false;
   /* The RESET button looks the same as power coming on. */

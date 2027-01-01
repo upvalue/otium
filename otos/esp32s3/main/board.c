@@ -167,8 +167,7 @@ static const ot_io_host board_io_host = {io_open, io_read, io_write, io_close, N
 /* Formats the partition only when it is blank, so damaged files are left for
  * someone to look at. */
 static void mount_data(void) {
-  esp_vfs_spiffs_conf_t config = {
-      .base_path = "/data", .partition_label = "data", .max_files = 8};
+  esp_vfs_spiffs_conf_t config = {.base_path = "/data", .partition_label = "data", .max_files = 8};
   esp_err_t error = esp_vfs_spiffs_register(&config);
   if (error == ESP_OK) return;
   const esp_partition_t* partition =

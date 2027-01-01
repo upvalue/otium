@@ -4,7 +4,9 @@ its memory is doing, and how to restart it. Built into otos for the ESP32-S3.
 
 Also here, from C: (uptime), in seconds; (watchdog! seconds), which restarts
 the board unless it is called again in time, with 0 to stop; (delete-file!
-path); and (crash-for-testing!)."
+path); (test-screen!), which shows red, green, blue and grey bands in a white
+border; (touch), the (x y) under a finger or nil, once the screen has started;
+and (crash-for-testing!)."
 (ns board)
 
 (def (boot-info)

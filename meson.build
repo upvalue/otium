@@ -112,7 +112,7 @@ if ui
       command: [glslc, '@INPUT@', '-o', '@OUTPUT@'])
   endforeach
   ui_args = ['-DOTUI_FONT_DIR="@0@"'.format(source_root / 'native/ui/fonts')]
-  ui_sources = ['native/ui/renderer.c', 'native/ui/gpu-sdl.c', 'native/ui/text.c',
+  ui_sources = ['native/ui/renderer.c', 'native/ui/gpu-sdl.c', 'native/ui/gpu-cpu.c', 'native/ui/text.c',
     'native/ui/layout.cpp']
   ui_deps = [sdl3, harfbuzz, freetype, yoga, svg, libm]
   # The WebGPU backend, picked at run time with the webgpu driver. wgpu-native

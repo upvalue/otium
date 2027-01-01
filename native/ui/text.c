@@ -709,8 +709,10 @@ int otui_text_glyphs(const OtuiText* text, const OtuiGlyph** glyphs) {
 // Terminal cells: one grapheme shaped on its own, so it lands in its column
 // whatever the font's advances or ligatures. Shapes are cached by face, size
 // and bytes; the table empties when it fills, as glyphs live in the atlas.
+#ifndef CELL_SLOTS
 #define CELL_SLOTS 8192
-#define CELL_GLYPHS 32768
+#endif
+#define CELL_GLYPHS (CELL_SLOTS * 4)
 #define CELL_BYTES 31
 #define CELL_MOST 64
 

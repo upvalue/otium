@@ -23,7 +23,9 @@ typedef struct {
 // for its color.
 enum { MASK_PLAIN = 1, MASK_TEXT = 2 };
 
+#ifndef GLYPH_COUNT
 #define GLYPH_COUNT 8192
+#endif
 #define GLYPH_SLOTS (GLYPH_COUNT * 2)
 
 typedef struct Image {
@@ -63,6 +65,7 @@ typedef struct Renderer {
   int glyph_slots[GLYPH_SLOTS];  // Glyph index + 1, by hash; 0 is empty.
   int glyph_count, atlas_x, atlas_y, atlas_row;
   bool atlas_dirty, atlas_full;
+  Uint32 atlas_generation;
   Rect* rects;
   Uint32 count, capacity, width, height;
   Cache* caches;
@@ -303,9 +306,13 @@ void* otui_gpu_new(SDL_Window* window, int width, int height, float scale, const
   ++live_renderers;
   r->window = window;
   r->offscreen = offscreen;
-  // "webgpu", or "webgpu:" and a WebGPU backend name, picks WebGPU; any other
-  // driver is an SDL_GPU device name.
-  r->backend = &gpu_sdl;
+  // "cpu" draws without a GPU. "webgpu", or "webgpu:" and a WebGPU backend
+  // name, picks WebGPU; any other driver is an SDL_GPU device name.
+#ifdef OTUI_CPU_ONLY
+  r->backend = &gpu_cpu;
+#else
+  r->backend = strcmp(driver, "cpu") == 0 ? &gpu_cpu : &gpu_sdl;
+#endif
   if (strncmp(driver, "webgpu", 6) == 0 && (!driver[6] || driver[6] == ':')) {
 #ifdef OTUI_WEBGPU
     r->backend = &gpu_webgpu;
@@ -359,6 +366,7 @@ static void recycle_atlas(Renderer* r) {
       r->glyph_count < GLYPH_COUNT * 3 / 4)
     return;
   r->atlas_full = false;
+  ++r->atlas_generation;
   for (int i = 0; i < r->cache_count; ++i) free(r->caches[i].rects);
   r->cache_count = 0;
   while (r->images) {
@@ -830,6 +838,7 @@ bool otui_gpu_frame(Renderer* r, const char* capture) {
       .count = r->count,
       .atlas = r->atlas_pixels,
       .atlas_dirty = r->atlas_dirty,
+      .atlas_generation = r->atlas_generation,
       .clear = r->clear,
       .logical_width = r->logical_width,
       .logical_height = r->logical_height,

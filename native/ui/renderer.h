@@ -6,7 +6,10 @@
  * SDL_SetError and a false or NULL result. */
 #include <SDL3/SDL.h>
 
+// Small screens can do with less.
+#ifndef ATLAS_SIZE
 #define ATLAS_SIZE 2048
+#endif
 // Glyphs and SVGs are tinted masks, so the atlas holds coverage alone.
 #define ATLAS_BYTES (ATLAS_SIZE * ATLAS_SIZE)
 
@@ -21,6 +24,7 @@ typedef struct {
   Uint32 count;
   const Uint8* atlas;  // ATLAS_SIZE by ATLAS_SIZE coverage bytes
   bool atlas_dirty;
+  Uint32 atlas_generation;  // Changes when places in the atlas are reused.
   SDL_FColor clear;
   float logical_width, logical_height;
 } GpuFrame;
@@ -45,7 +49,10 @@ typedef struct {
   long long (*memory)(Gpu* gpu, int kind);
 } GpuBackend;
 
+extern const GpuBackend gpu_cpu;
+#ifndef OTUI_CPU_ONLY
 extern const GpuBackend gpu_sdl;
+#endif
 #ifdef OTUI_WEBGPU
 extern const GpuBackend gpu_webgpu;
 #endif

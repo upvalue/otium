@@ -43,6 +43,23 @@ def passed(result):
     assert 'UI-CLEANUP 0 0 0 0' in result.stdout, result.stdout
 
 
+@test('ui cpu', suite='gpu', needs=['ui'], timeout=120, parallel=False)
+def cpu(t):
+    """The CPU renderer draws what the GPU does, give or take rounding."""
+    launch = launcher(t)
+    for name, options in [('ui', []), ('scaled', ['--scale', 2]),
+                          ('paint', ['--scene', 'ui.paint', '--width', 160, '--height', 160])]:
+        frames = []
+        for driver in ('cpu', ''):
+            capture = t.scratch/f'{name}-{driver or "gpu"}.bmp'
+            passed(launch('--frames', 3, '--driver', driver, '--capture', capture, *options))
+            frames.append(runner.bmp_pixels(capture))
+        (width, height, cpu_rows), (*size, gpu_rows) = frames
+        assert [width, height] == size
+        worst = max(abs(a - b) for rows in zip(cpu_rows, gpu_rows) for a, b in zip(*rows))
+        assert worst <= 4, f'{name}: a channel differs by {worst}'
+
+
 @test('ui gpu', suite='gpu', needs=['ui'], timeout=300, parallel=False)
 def gpu(t):
     """Every capture is kept in ui-test-artifacts/ in the build for inspection."""

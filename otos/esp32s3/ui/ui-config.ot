@@ -1,0 +1,2 @@
+;; What ext.ui.native loads. Both libraries are linked into the image.
+((library "otium-ui") (sdl "sdl") (webgpu "") (icons "/native/ui/icons"))

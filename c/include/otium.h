@@ -254,6 +254,17 @@ void* ot_host_symbol(const char* name);
  * gives it file-exists?, list-directory and the other calls on files by path,
  * for the files the C library knows. */
 
+/* Where running code is, innermost call first: a function's name, the path of
+ * its file and the byte offset in it. The strings belong to the runtime. This
+ * only reads, without allocating, so a host can call it after a crash. Returns
+ * how many places it filled in. */
+typedef struct {
+  const char *name, *path;
+  uint32_t offset;
+} ot_place;
+
+size_t ot_stack_trace(const ot_state* rt, ot_place* places, size_t limit);
+
 /* Diagnostics. The heap fields describe the mark-region collector: capacity
  * and limit count object bytes, copied bytes are what collections moved out of
  * sparse blocks, and reclaimed bytes are what they freed. Swept bytes are the

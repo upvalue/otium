@@ -1,0 +1,73 @@
+(ns otium.ui.keys)
+"A keyboard on the screen, for touch screens without a real one."
+
+(require otium.ui :as ui)
+
+(def- LETTERS ["qwertyuiop" "asdfghjkl" "zxcvbnm"])
+
+(def- SYMBOLS ["1234567890" "-/:;()$&@\"" ".,?!'+=#%"])
+
+(def- MORE ["1234567890" "[]{}<>^*_~" "\\|`.,?!'+"])
+
+(def- GAP 6)
+
+(def- (key label action width style)
+  (ui/button {:key label :width width :grow 1 :padding 0 :radius 8 :size 24 :style style :on-press action} label))
+
+(def (keyboard opts text on-change)
+  "Keys that edit text at its end, calling on-change with the result. opts has the
+:width and, in :state, a table this keeps its own state in. Other options go
+to the column of rows."
+  (let ((state (opts :state))
+        (layer (get state :layer :letters))
+        (shift? (get state :shift? #f))
+        (unit (quotient (- (opts :width) (* 9 GAP)) 10)))
+    (def (layer! name)
+      (fn ()
+        (put! state :layer name :shift? #f)
+        nil))
+    (def (type! c)
+      (fn ()
+        (put! state :shift? #f)
+        (on-change (string-append text c))
+        nil))
+    (def (row characters before after)
+      (ui/row {:gap GAP :grow 1}
+              before
+              (for ((c :in characters)
+                    (keys :collect (let ((c (if shift?
+                                                (string-upcase (string c))
+                                                (string c))))
+                                     (key c (type! c) unit :plain))))
+                => keys)
+              after))
+    (def (erase!)
+      (when (> (string-length text) 0) (on-change (substring text 0 (- (string-length text) 1))))
+      nil)
+    (let ((rows (case layer
+                  ((:letters) LETTERS)
+                  ((:symbols) SYMBOLS)
+                  (else MORE)))
+          (wide (+ unit (quotient unit 2))))
+      (ui/column (put (put opts :state nil) :gap GAP)
+                 (row (rows 0) nil nil)
+                 (row (rows 1) nil nil)
+                 (row (rows 2)
+                      (case layer
+                        ((:letters)
+                         (key "Shift"
+                              (fn ()
+                                (put! state :shift? (not shift?))
+                                nil)
+                              wide
+                              (if shift?
+                                  :accent
+                                  :plain)))
+                        ((:symbols) (key "More" (layer! :more) wide :plain))
+                        (else (key "123" (layer! :symbols) wide :plain)))
+                      (key "Delete" erase! wide :plain))
+                 (ui/row {:gap GAP :grow 1}
+                         (if (eq? layer :letters)
+                             (key "123" (layer! :symbols) wide :plain)
+                             (key "abc" (layer! :letters) wide :plain))
+                         (key "Space" (type! " ") (* 6 unit) :plain))))))

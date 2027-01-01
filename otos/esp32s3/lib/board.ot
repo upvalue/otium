@@ -3,9 +3,10 @@
 its memory is doing, and how to restart it. Built into otos for the ESP32-S3.
 
 Also here, from C: (uptime), in seconds; (watchdog! seconds), which restarts
-the board unless it is called again in time, with 0 to stop; (delete-file!
-path); (test-screen!), which shows red, green, blue and grey bands in a white
-border; (touch), the (x y) under a finger or nil, once the screen has started;
+the board unless it is called again in time, with 0 to stop; (test-screen!), which shows red, green, blue and grey bands in a white
+border; (random-number limit); (wifi-join! name password), which also
+remembers the network, (wifi-rejoin!), (wifi-forget!) and (wifi-scan!), none
+of which wait; (touch), the (x y) under a finger or nil, once the screen has started;
 and (crash-for-testing!)."
 (ns board)
 
@@ -79,6 +80,20 @@ between them."
                 ((get restart-hooks name))
                 (catch problem (println (str "restart hook " name " failed: " (condition-message problem))))))
             (keys restart-hooks)))
+
+(def (wifi)
+  "How Wi-Fi is doing: :status is :off, :connecting, :connected or :failed, with
+the network's :name, the board's :address and the :problem when there are any."
+  {:status ([:off :connecting :connected :failed] (%wifi 0)) :name (%wifi 1) :address (%wifi 2) :problem (%wifi 3)})
+
+(def (wifi-networks)
+  "What wifi-scan! found, strongest first, or nil until it has finished."
+  (let loop ((index 0)
+             (found []))
+    (match (%wifi-network index)
+      ((list name signal locked) (push! found {:name name :signal signal :locked locked}) (loop (+ index 1) found))
+      (#t found)
+      (_ nil))))
 
 (def (restart!)
   "Run the restart hooks and restart the board."

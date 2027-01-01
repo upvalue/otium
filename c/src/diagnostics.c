@@ -96,6 +96,18 @@ void oti_trace_error(ot_state* rt) {
   }
 }
 
+size_t ot_stack_trace(const ot_state* rt, ot_place* places, size_t limit) {
+  size_t count = 0;
+  for (size_t i = rt->frame_count; i-- && count < limit;) {
+    const oti_frame* frame = &rt->frames[i];
+    const oti_function* fn = frame->fn;
+    if (fn->source == OTI_NO_SOURCE || fn->source >= rt->source_count) continue;
+    size_t pc = frame->pc > fn->code ? (size_t)(frame->pc - fn->code) - 1 : 0;
+    places[count++] = (ot_place){fn->name, rt->sources[fn->source], point_offset(fn, pc)};
+  }
+  return count;
+}
+
 void oti_locate_error(ot_state* rt, size_t offset) {
   oti_error_record* e = &rt->error;
   if (!e->set || rt->source == OTI_NO_SOURCE || rt->interrupted || rt->exit_pending) return;

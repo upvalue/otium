@@ -1,0 +1,10 @@
+# The UI's tables of fonts and glyphs go in PSRAM.
+[scheme:ui_psram]
+entries:
+    bss -> extern_ram
+    common -> extern_ram
+
+[mapping:ui]
+archive: libui.a
+entries:
+    * (ui_psram)

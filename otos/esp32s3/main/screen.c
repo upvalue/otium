@@ -31,7 +31,7 @@ static uint16_t* buffers[2];
 static int back = 1;
 static SemaphoreHandle_t refreshed;
 static uint8_t outputs = TOUCH_RESET | PANEL_RESET | SD_DESELECT;
-static bool started, touched;
+static bool started, leaving, touched;
 static int touch_x, touch_y;
 
 static IRAM_ATTR bool on_refreshed(esp_lcd_panel_handle_t unused,
@@ -127,15 +127,19 @@ const char* screen_start(void) {
   return NULL;
 }
 
-uint16_t* screen_back_buffer(void) { return buffers[back]; }
+uint16_t* screen_back_buffer(void) {
+  /* The panel leaves this buffer at the end of a refresh. */
+  if (leaving) xSemaphoreTake(refreshed, pdMS_TO_TICKS(100));
+  leaving = false;
+  return buffers[back];
+}
 
 void screen_present(void) {
   /* One of the driver's own buffers isn't copied, only switched to. */
   esp_lcd_panel_draw_bitmap(panel, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, buffers[back]);
   back = !back;
-  /* The refresh under way may have begun with the old buffer. */
   xSemaphoreTake(refreshed, 0);
-  for (int i = 0; i < 2; i++) xSemaphoreTake(refreshed, pdMS_TO_TICKS(100));
+  leaving = true;
 }
 
 bool screen_backlight(bool on) {
@@ -160,4 +164,11 @@ bool screen_touch(int* x, int* y) {
   *x = touch_x;
   *y = touch_y;
   return touched;
+}
+
+void screen_stop(void) {
+  if (!started) return;
+  screen_backlight(false);
+  esp_lcd_panel_del(panel);
+  started = false;
 }

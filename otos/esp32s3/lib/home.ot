@@ -1,0 +1,314 @@
+(ns home)
+"The board's own screen: joins a Wi-Fi network, switches development mode on and
+off, and starts the app.
+
+The app is a namespace called app, in /data/app.ot, whose (view) returns
+widgets. In development mode the board runs the otium.dev server on port 7888,
+for tools/otium-dev on a computer. It asks for the token the screen shows."
+
+(require board)
+(require ext.ui.window :as window)
+(require otium.dev :as dev)
+(require otium.thread :as thread)
+(require otium.ui :as ui)
+(require otium.ui.keys :as keys)
+
+(def WIDTH 800)
+
+(def HEIGHT 480)
+
+(def PORT 7888)
+
+(def- APP-FILE "/data/app.ot")
+
+(def- SETTINGS-FILE "/data/home-settings")
+
+;; :screen is :home, :networks, :password or :app. :error is what went wrong in
+;; the app, shown in its place.
+(defonce state {:screen :home :network nil :password "" :keys {} :message nil})
+
+;; :development is whether to start in development mode, and :token what
+;; clients have to send.
+(defonce settings {})
+
+(defonce main-window nil)
+
+(def (show! screen)
+  (put! state :screen screen :message nil)
+  nil)
+
+(def- (attempt action)
+  "Call action, and show what went wrong if it fails."
+  (put! state :message nil)
+  (try
+    (action)
+    (catch problem (put! state :message (condition-message problem))))
+  nil)
+
+;; --- Settings ---------------------------------------------------------------
+
+(def- (save! path text)
+  "Write a file so that losing power leaves either the old one or the new one."
+  (let ((new (str path ".new")))
+    (write-file new text)
+    (rename-file new path)))
+
+(def- (save-settings!)
+  (save! SETTINGS-FILE
+         (str (if (settings :development)
+                  "on "
+                  "off ")
+              (settings :token))))
+
+(def- (load-settings!)
+  (when (file-exists? SETTINGS-FILE)
+    (match (string-split (read-file SETTINGS-FILE))
+      ([development token] (put! settings :development (equal? development "on") :token token))
+      (_ nil))))
+
+(def- LETTERS "abcdefghjkmnpqrstuvwxyz23456789")
+
+(def (new-token!)
+  "Replace the token with a random one."
+  (put! settings
+        :token (string-join ""
+                            (map (fn (_) (string (string-ref LETTERS (board/random-number (string-length LETTERS)))))
+                                 (range 12))))
+  (save-settings!))
+
+;; --- Development mode -------------------------------------------------------
+
+(defonce server-loaded? #f)
+
+(def- (load-server!)
+  "Load the part of otium.dev that --dev loads elsewhere."
+  (unless server-loaded?
+    (with ((port (open-input-file "/c/src/dev.ot")))
+          (let loop ((form (read port)))
+            (unless (eof-object? form)
+              (dev/evaluate-form 'otium.dev form)
+              (loop (read port)))))
+    (set! server-loaded? #t)))
+
+(def (development!)
+  "Start the development server, now and after later restarts."
+  (unless dev/%active
+    (load-server!)
+    (unless (settings :token) (new-token!))
+    (dev/%start! (str "tcp:0.0.0.0:" PORT) 0 (settings :token))
+    ;; The window's loop only says it has begun while there is a server.
+    (when window/running? (dev/frame-loop! #t)))
+  (put! settings :development #t)
+  (save-settings!))
+
+(def (end-development!)
+  (when dev/%active
+    (when window/running? (dev/frame-loop! #f))
+    (dev/%stop!))
+  (put! settings :development #f)
+  (save-settings!))
+
+;; --- The app ----------------------------------------------------------------
+
+(def (start-app!)
+  "Show the app, loading it from its file unless it is loaded already."
+  (unless (state :app)
+    (when (file-exists? APP-FILE) (dev/evaluate-form 'home '(require app)))
+    ;; A function, so that it follows app/view when that is redefined.
+    (put! state :app (dev/evaluate-form 'home '(fn () (app/view)))))
+  (put! state :error nil)
+  (show! :app))
+
+(def (install! text)
+  "Keep text as the app's file, which is what runs after a restart."
+  (save! APP-FILE text)
+  (string-length text))
+
+;; --- Views ------------------------------------------------------------------
+
+(def- (title text)
+  (ui/label {:size 34 :grow 1} text))
+
+(def- (note text)
+  (ui/label {:size 18 :color :muted} text))
+
+(def- (page . children)
+  (ui/column {:width WIDTH :height HEIGHT :padding 28 :gap 18}
+             children
+             (and (state :message) (ui/label {:size 18 :color 0xff9a8aff} (state :message)))))
+
+(def- (panel . children)
+  (ui/row {:padding 18 :gap 16 :radius 12 :background :input :align-items :center} children))
+
+(def- (wifi-text wifi)
+  (case (wifi :status)
+    ((:off) "Off")
+    ((:connecting) (str "Connecting to " (wifi :name)))
+    ((:connected) (str (wifi :name) ", " (wifi :address)))
+    (else (str (wifi :name) ": " (or (wifi :problem) "not connected")))))
+
+(def- (home-view)
+  (let ((wifi (board/wifi))
+        (on? dev/%active))
+    (page (ui/label {:size 34} "otos")
+          (panel (ui/column {:grow 1 :gap 6} (ui/label {:size 22} "Wi-Fi") (note (wifi-text wifi)))
+                 (ui/button {:size 20 :padding 16 :on-press (fn () (attempt choose-network!))} "Choose network"))
+          (panel (ui/column {:grow 1 :gap 6}
+                            (ui/label {:size 22} "Development mode")
+                            (note (cond
+                                    ((not on?) "Lets a computer on this network change the running program")
+                                    ((wifi :address)
+                                     (str "tcp:" (wifi :address) ":" PORT "   token " (settings :token)))
+                                    (else "On, waiting for Wi-Fi"))))
+                 (ui/button {:size 20
+                             :padding 16
+                             :style (if on?
+                                        :accent
+                                        :plain)
+                             :on-press (fn ()
+                                         (attempt (if on?
+                                                      end-development!
+                                                      development!)))}
+                            (if on?
+                                "Turn off"
+                                "Turn on")))
+          (panel (ui/column {:grow 1 :gap 6}
+                            (ui/label {:size 22} "App")
+                            (note (if (file-exists? APP-FILE)
+                                      APP-FILE
+                                      (str "There is no " APP-FILE " yet"))))
+                 (when (or (state :app) (file-exists? APP-FILE))
+                   (ui/button {:size 20 :padding 16 :style :accent :on-press (fn () (attempt start-app!))} "Start"))))))
+
+(def- (choose-network!)
+  (show! :networks)
+  (board/wifi-scan!))
+
+(def- (join! name password)
+  (board/wifi-join! name password)
+  (put! state :password "")
+  (show! :home))
+
+(def- (choose! network)
+  (if (network :locked)
+      (begin
+        (put! state :network (network :name) :password "")
+        (show! :password))
+      (join! (network :name) "")))
+
+(def- (networks-view)
+  (let ((networks (board/wifi-networks)))
+    (page (ui/row {:gap 16 :align-items :center}
+                  (title "Networks")
+                  (ui/button {:size 20 :padding 16 :on-press (fn () (attempt board/wifi-scan!))} "Look again")
+                  (ui/button {:size 20 :padding 16 :on-press (fn () (show! :home))} "Back"))
+          (cond
+            ((nil? networks) (note "Looking for networks"))
+            ((empty? networks) (note "No networks found"))
+            (else (ui/scroll {:grow 1 :gap 10}
+                             (map (fn (network)
+                                    (ui/button {:key (network :name)
+                                                :size 20
+                                                :padding 16
+                                                :on-press (fn () (attempt (fn () (choose! network))))}
+                                               (str (network :name)
+                                                    (if (network :locked)
+                                                        ""
+                                                        "  (open)"))))
+                                  networks)))))))
+
+(def- (password-view)
+  (let ((password (state :password)))
+    (ui/column {:width WIDTH :height HEIGHT :padding 16 :gap 12}
+               (ui/row {:gap 12 :align-items :center}
+                       (ui/label {:size 22 :grow 1} (str "Password for " (state :network)))
+                       (ui/button {:size 20 :on-press (fn () (show! :networks))} "Back")
+                       (ui/button {:size 20
+                                   :style :accent
+                                   :on-press (fn () (attempt (fn () (join! (state :network) password))))}
+                                  "Join"))
+               (ui/text-field {:key :password
+                               :height 52
+                               :size 24
+                               :value password
+                               :on-change (fn (text) (put! state :password text))})
+               (and (state :message) (ui/label {:size 18 :color 0xff9a8aff} (state :message)))
+               (keys/keyboard {:state (state :keys) :width (- WIDTH 32) :grow 1}
+                              password
+                              (fn (text) (put! state :password text))))))
+
+(def- (error-view message)
+  (page (ui/label {:size 30 :color 0xff9a8aff} "The app failed")
+        (ui/label {:size 20 :width (- WIDTH 56) :wrap #t} message)
+        (note "Loading a new version over Wi-Fi also tries again")
+        (ui/row {:gap 16}
+                (ui/button {:size 20
+                            :padding 16
+                            :style :accent
+                            :on-press (fn ()
+                                        (put! state :error nil)
+                                        nil)}
+                           "Try again")
+                (ui/button {:size 20
+                            :padding 16
+                            :on-press (fn ()
+                                        (put! state :error nil)
+                                        (show! :home))}
+                           "Home"))))
+
+(def- (failed! message)
+  (put! state :error message :error-revision dev/revision)
+  (println (str "the app failed: " message)))
+
+(def- (app-or-error)
+  ;; Code that was loaded since may have fixed it.
+  (when (and (state :error) (not (equal? (state :error-revision) dev/revision))) (put! state :error nil))
+  (or (and (not (state :error))
+           (try
+             ((state :app))
+             (catch problem
+               (failed! (condition-message problem))
+               nil)))
+      (error-view (or (state :error) "Its view returned nothing"))))
+
+(def (view)
+  (case (state :screen)
+    ((:networks) (networks-view))
+    ((:password) (password-view))
+    ((:app) (app-or-error))
+    (else (home-view))))
+
+;; --- Running ----------------------------------------------------------------
+
+(def- (status-text)
+  (str (board/wifi) (board/wifi-networks)))
+
+(def- (watch!)
+  "Draw again when Wi-Fi's state changes, which nothing else would say."
+  (let loop ((before ""))
+    (thread/sleep 0.5)
+    (let ((problem (and main-window (main-window :last-error)))
+          (now (if (eq? (state :screen) :app)
+                   before
+                   (status-text))))
+      ;; What fails outside the view, such as in :on-press.
+      (when (and problem (eq? (state :screen) :app) (not (state :error)))
+        (failed! (str (caddr problem)))
+        (ui/invalidate! main-window))
+      (unless (equal? now before) (for-each ui/invalidate! (ui/windows)))
+      (loop now))))
+
+(def (run)
+  "Show the home screen, or the app if there is one. ^C on the serial console
+stops it and leaves the REPL."
+  (load-settings!)
+  (if ((board/boot-info) :safe-mode)
+      (put! state :message "Safe mode, after a crash: Wi-Fi, development mode and the app weren't started")
+      (begin
+        (attempt (fn () (when ((board/wifi) :name) (board/wifi-rejoin!))))
+        (when (settings :development) (attempt development!))
+        (when (file-exists? APP-FILE) (attempt start-app!))))
+  (set! main-window (window/open {:width WIDTH :height HEIGHT}))
+  (ui/set-view! main-window (fn () (view)))
+  (thread/daemon! (thread/spawn-named :home-watch watch!))
+  (window/run))

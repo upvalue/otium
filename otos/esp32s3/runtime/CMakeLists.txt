@@ -8,8 +8,10 @@ foreach(name ${names})
 endforeach()
 idf_component_register(SRCS ${sources}
   INCLUDE_DIRS ${c}/include
-  PRIV_INCLUDE_DIRS ${c}/src ${c}/../native)
-target_compile_definitions(${COMPONENT_LIB} PUBLIC OTIUM_FREESTANDING OTIUM_HOST_CHUNKS OTIUM_HOST_SLEEP)
+  PRIV_INCLUDE_DIRS ${c}/src ${c}/../native
+  PRIV_REQUIRES ui lwip)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC OTIUM_FREESTANDING OTIUM_HOST_CHUNKS OTIUM_HOST_SLEEP
+  OTIUM_HOST_SYMBOLS OTIUM_HOST_SOCKETS OTIUM_HOST_FILES)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE OTIUM_VM_BOOT_FILE="/c/otium-vm.boot")
 # uint32_t is unsigned long here, so the runtime's %u formats don't match it,
 # though the two are the same size.

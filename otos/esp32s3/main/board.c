@@ -2,14 +2,17 @@
  * console, the clock, memory for the heap, files in flash, and restarting.
  * Otium runs in a task of its own on CPU 1. */
 #include "board.h"
+#include "crash.h"
 #include "kernel.h"
+#include "screen.h"
+#include "wifi.h"
 
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
 #include "esp_core_dump.h"
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
-#include "esp_spiffs.h"
+#include "esp_littlefs.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -20,6 +23,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -27,14 +31,18 @@
 #define CONSOLE UART_NUM_0
 #define OTIUM_STACK (64 * 1024)
 #define STARTUP_PROGRAM "/data/main.ot"
+/* This many quick crashes in a row, and nothing runs but the REPL. */
+#define GIVE_UP 6
+/* What runs when there is no startup program: the home screen. */
+#define HOME_PROGRAM "/otos/esp32s3/lib/start.ot"
 
 /* --- Memory ------------------------------------------------------------------ */
 
 /* The heap's chunks come from one region taken at boot, so nothing else can
- * break up the space they need. It is half of PSRAM. The rest is for the C
- * heap, which holds compiled code, stacks and large objects, and for the
- * screen's 768,000-byte frame buffer. */
-#define CHUNK_COUNT 8
+ * break up the space they need. The rest of PSRAM is for the C heap, which holds
+ * compiled code, stacks and large objects, and for the screen's two
+ * 768,000-byte frame buffers. */
+#define CHUNK_COUNT 6
 #define CHUNK_SIZE (512u * 1024u)
 
 /* Less than the region holds, since objects never fill it completely. Large
@@ -167,11 +175,11 @@ static const ot_io_host board_io_host = {io_open, io_read, io_write, io_close, N
 /* Formats the partition only when it is blank, so damaged files are left for
  * someone to look at. */
 static void mount_data(void) {
-  esp_vfs_spiffs_conf_t config = {.base_path = "/data", .partition_label = "data", .max_files = 8};
-  esp_err_t error = esp_vfs_spiffs_register(&config);
+  esp_vfs_littlefs_conf_t config = {.base_path = "/data", .partition_label = "data"};
+  esp_err_t error = esp_vfs_littlefs_register(&config);
   if (error == ESP_OK) return;
-  const esp_partition_t* partition =
-      esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "data");
+  const esp_partition_t* partition = esp_partition_find_first(
+      ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_LITTLEFS, "data");
   uint32_t words[64];
   bool blank = partition != NULL;
   for (size_t at = 0; blank && at < 16384; at += sizeof words) {
@@ -181,7 +189,7 @@ static void mount_data(void) {
   if (blank) {
     puts("otos: formatting /data");
     config.format_if_mount_failed = true;
-    error = esp_vfs_spiffs_register(&config);
+    error = esp_vfs_littlefs_register(&config);
   }
   if (error != ESP_OK) printf("otos: cannot open /data: %s\n", esp_err_to_name(error));
 }
@@ -198,6 +206,7 @@ static void report_boot(void) {
   if (esp_core_dump_image_check() == ESP_OK) {
     if (esp_core_dump_get_panic_reason(reason, sizeof reason) == ESP_OK)
       printf("otos: it crashed with: %s\n", reason);
+    crash_report();
     puts("otos: read the crash dump with `just esp32s3-crash`");
   }
 }
@@ -210,16 +219,20 @@ bool board_start(ot_state* rt, int* status) {
       !ot_eval(rt, require, sizeof require - 1, &result))
     printf("otos: the board module isn't available: %s\n", ot_error(rt));
   monitor_start(rt);
+  crash_watch(rt);
   report_boot();
   struct stat info;
-  if (stat(STARTUP_PROGRAM, &info)) return true;
-  if (this_boot.safe_mode) {
-    printf("otos: safe mode: not running " STARTUP_PROGRAM ", after %lu crashes soon after "
-           "starting. (board/restart!) tries it again.\n",
-           (unsigned long)this_boot.failures);
+  const char* program = stat(STARTUP_PROGRAM, &info) ? HOME_PROGRAM : STARTUP_PROGRAM;
+  /* The home screen has a safe mode of its own, without the app, unless the
+   * board keeps crashing even so. */
+  if (this_boot.safe_mode && this_boot.failures < GIVE_UP) program = HOME_PROGRAM;
+  else if (this_boot.safe_mode) {
+    printf("otos: safe mode: not running %s, after %lu crashes soon after starting. "
+           "(board/restart!) tries it again.\n",
+           program, (unsigned long)this_boot.failures);
     return true;
   }
-  return kernel_run_file(rt, STARTUP_PROGRAM, status);
+  return kernel_run_file(rt, program, status);
 }
 
 void board_stop(ot_state* rt) {
@@ -235,8 +248,9 @@ void board_stop(ot_state* rt) {
 [[noreturn]] void board_reset(bool failure) {
   puts(failure ? "otos: restarting after a failure" : "otos: restarting");
   fflush(stdout);
-  esp_vfs_spiffs_unregister("data");
+  esp_vfs_littlefs_unregister("data");
   monitor_stopping(failure ? STOP_FAILURE : STOP_PLANNED);
+  screen_stop();
   uart_wait_tx_done(CONSOLE, pdMS_TO_TICKS(1000));
   /* So a runtime that can't start doesn't restart in a tight loop. */
   if (failure) vTaskDelay(pdMS_TO_TICKS(2000));
@@ -245,6 +259,7 @@ void board_stop(ot_state* rt) {
 
 static void run_otium(void* unused) {
   (void)unused;
+  crash_screen();
   kmain();
 }
 
@@ -255,9 +270,13 @@ void app_main(void) {
     error = nvs_flash_init();
   }
   ESP_ERROR_CHECK(error);
+  /* Where ext.ui.native finds ui-config.ot. */
+  setenv("OTIUM_BUILD", "/otos/esp32s3/ui", 1);
   monitor_boot();
   console_init();
   mount_data();
+  const char* problem = network_start();
+  if (problem) printf("otos: no network: %s\n", problem);
   chunks = heap_caps_aligned_alloc(CHUNK_SIZE, CHUNK_COUNT * CHUNK_SIZE, MALLOC_CAP_SPIRAM);
   if (!chunks) puts("otos: no PSRAM for the heap");
   /* Internal memory, which is faster than PSRAM and works while flash is

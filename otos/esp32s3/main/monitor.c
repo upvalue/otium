@@ -8,6 +8,7 @@
 #include "esp_heap_caps.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 
@@ -138,19 +139,54 @@ void monitor_stopping(stop_kind stop) {
 
 void monitor_watchdog(uint32_t seconds) { deadline = seconds ? uptime() + seconds + 1 : 0; }
 
+/* The largest free block, to within 1 KB. heap_caps_get_largest_free_block goes
+ * through the whole heap with interrupts off, which takes 8 ms, and the screen
+ * shows it: its interrupt has to come every half a millisecond. Trying sizes
+ * takes longer, but never holds anything up. */
+static uint32_t largest_block(uint32_t free_bytes, uint32_t kind) {
+  uint32_t fits = 0, too_large = free_bytes / 1024 + 1;
+  while (too_large - fits > 1) {
+    uint32_t middle = fits + (too_large - fits) / 2;
+    void* block = heap_caps_malloc(middle * 1024, kind);
+    heap_caps_free(block);
+    if (block) fits = middle;
+    else too_large = middle;
+  }
+  return fits * 1024;
+}
+
+static uint32_t lower(uint32_t* lowest, uint32_t kind) {
+  uint32_t now = heap_caps_get_minimum_free_size(kind);
+  if (now < *lowest) *lowest = now;
+  return *lowest;
+}
+
 void monitor_sample(memory_sample* out) {
-  multi_heap_info_t internal, psram;
-  heap_caps_get_info(&internal, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  heap_caps_get_info(&psram, MALLOC_CAP_SPIRAM);
+  /* Trying sizes lowers the least that has been free, which ESP-IDF keeps. So
+   * that is read first and kept here, and starts again afterwards. */
+  static uint32_t internal_lowest = UINT32_MAX, psram_lowest = UINT32_MAX;
+  static StaticSemaphore_t storage;
+  static SemaphoreHandle_t sampling;
+  taskENTER_CRITICAL(&lock);
+  if (!sampling) sampling = xSemaphoreCreateMutexStatic(&storage);
+  taskEXIT_CRITICAL(&lock);
+  xSemaphoreTake(sampling, portMAX_DELAY);
+  const uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT, psram = MALLOC_CAP_SPIRAM;
+  uint32_t lowest_internal = lower(&internal_lowest, internal);
+  uint32_t lowest_psram = lower(&psram_lowest, psram);
+  uint32_t internal_free = heap_caps_get_free_size(internal);
+  uint32_t psram_free = heap_caps_get_free_size(psram);
   *out = (memory_sample){
       .uptime = uptime(),
-      .internal_free = internal.total_free_bytes,
-      .internal_largest = internal.largest_free_block,
-      .internal_lowest = internal.minimum_free_bytes,
-      .psram_free = psram.total_free_bytes,
-      .psram_largest = psram.largest_free_block,
-      .psram_lowest = psram.minimum_free_bytes,
+      .internal_free = internal_free,
+      .internal_largest = largest_block(internal_free, internal),
+      .internal_lowest = lowest_internal,
+      .psram_free = psram_free,
+      .psram_largest = largest_block(psram_free, psram),
+      .psram_lowest = lowest_psram,
   };
+  heap_caps_monitor_local_minimum_free_size_start();
+  xSemaphoreGive(sampling);
   if (!watched) return;
   /* Counters only, each read whole, so it doesn't matter that Otium may be
    * changing them on the other CPU. */

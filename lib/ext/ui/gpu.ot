@@ -110,9 +110,17 @@
   (native/node-shrink p shrink?))
 
 ;; Send only what changed since the last layout. Yoga keeps measurements and
-;; layout for nodes that stay clean, so an unchanged tree lays out in one pass
-;; with no measure queries.
+;; layout for nodes that stay clean. Sets :changed? in pass if anything did.
 (def- (sync-node! node pass shrink?)
+  ;; What a :static widget was last synced from is still there.
+  (unless (and (node :still?)
+               (node :layout)
+               (eq? shrink? (node :synced-shrink))
+               (eq? (node :synced-generation) (pass :generation)))
+    (sync-changed-node! node pass shrink?)
+    (set! (node :synced-generation) (pass :generation))))
+
+(def- (sync-changed-node! node pass shrink?)
   (unless (node :layout)
     (let ((p (allocate-node)))
       (set! (node :layout) p)
@@ -130,6 +138,7 @@
                  (equal? height (node :synced-height))
                  (eq? shrink? (node :synced-shrink)))
       (push-style! p s width height shrink?)
+      (put! pass :changed? #t)
       (set! (node :synced-style) s)
       (set! (node :synced-width) width)
       (set! (node :synced-height) height)
@@ -138,6 +147,7 @@
     (let ((overlay? (get (node :options) :overlay #f)))
       (unless (eq? overlay? (node :synced-overlay))
         (native/node-overlay p overlay?)
+        (put! pass :changed? #t)
         (set! (node :synced-overlay) overlay?)))
     ;; Yoga refuses a measure callback on a node with children, and children
     ;; on a node with a callback.
@@ -149,14 +159,15 @@
                        (equal? key (node :synced-key))
                        (eq? (node :synced-generation) (pass :generation)))
             ;; Drops recorded answers and marks the node dirty.
-            (native/node-intrinsic p 0 0 #t))
-          (set! (node :synced-key) key)
-          (set! (node :synced-generation) (pass :generation)))
+            (native/node-intrinsic p 0 0 #t)
+            (put! pass :changed? #t))
+          (set! (node :synced-key) key))
         (when (node :measured?)
           ;; Removing the callback does not dirty the node; Yoga only lets a
           ;; node with a callback be marked.
           (native/node-retry p)
-          (native/node-intrinsic p 0 0 #f)))
+          (native/node-intrinsic p 0 0 #f)
+          (put! pass :changed? #t)))
     (set! (node :measured?) measured)
     (unless leaf?
       (let ((shrinks? (not (eq? (dispatch-type w) ui/Scroll))))
@@ -166,6 +177,7 @@
       (unless (same-nodes? children (node :synced-children))
         (native/node-clear p)
         (for-each (fn (child) (native/node-append p (child :layout))) children)))
+    (unless (same-nodes? children (node :synced-children)) (put! pass :changed? #t))
     (set! (node :synced-children) children)))
 
 (def- (measure-mode value)
@@ -204,8 +216,8 @@
 (def- (snap value scale)
   (/ (round (* value scale)) scale))
 
-;; Records each Scroll node that is still animating after layout.
-(def- (save-bounds! node x y scale animations)
+;; Collects the Scroll nodes in scrolls.
+(def- (save-bounds! node x y scale scrolls)
   (let ((p (node :layout))
         (left (+ x (native/node-bounds p native/BOUNDS_X)))
         (top (+ y (native/node-bounds p native/BOUNDS_Y))))
@@ -238,12 +250,12 @@
                 (set! (w :target) (min (w :target) (w :limit)))))
           (reveal! w (ui/children node) start span viewport)
           (set! (w :applied) (snap (w :offset) scale))
-          (when (ui/scroll-animating? w) (push! animations node))
+          (push! scrolls node)
           (set! offset (w :applied))))
       (for-each (fn (child)
                   (if x?
-                      (save-bounds! child (- left offset) top scale animations)
-                      (save-bounds! child left (- top offset) scale animations)))
+                      (save-bounds! child (- left offset) top scale scrolls)
+                      (save-bounds! child left (- top offset) scale scrolls)))
                 (ui/children node)))))
 
 (def- (reveal! w children start span viewport)
@@ -281,23 +293,40 @@
 (def (animating? tree)
   (let ((animations (tree :animations))) (and animations (not (empty? animations)))))
 
+;; Move a Scroll's content to its offset.
+(def- (apply-offset! node scale)
+  (let ((w (ui/instance node))
+        (before (w :applied)))
+    (set! (w :applied) (snap (w :offset) scale))
+    (let ((d (- before (w :applied))))
+      (unless (= d 0)
+        (for-each (fn (child)
+                    (if (eq? (w :axis) :x)
+                        (shift! child d 0)
+                        (shift! child 0 d)))
+                  (ui/children node))))))
+
+;; Whether w has more to do than move to its offset: show a new :reveal child,
+;; or follow content it has only now been told to.
+(def- (unsettled? w)
+  (or (and (w :reveal) (not (and (w :revealed) (equal? (w :reveal) (car (w :revealed))))))
+      (and (w :stick-to-bottom) (w :following?) (not (= (w :offset) (w :limit))))))
+
+(def- (place! tree scale)
+  "Save the bounds of every node after Yoga has laid them out."
+  (let ((scrolls []))
+    (for-each (fn (node) (save-bounds! node 0 0 scale scrolls)) (ui/children tree))
+    (set! (tree :scrolls) scrolls)))
+
 (def (animate! tree now scale)
   "Advance scroll animations to time now, in seconds, and move their content
 without relayout. Returns true while any animation continues."
   (let ((active []))
     (for-each (fn (node)
                 (when (ui/active? node)
-                  (let ((w (ui/instance node))
-                        (before (w :applied)))
+                  (let ((w (ui/instance node)))
                     (ui/scroll-step! w now)
-                    (set! (w :applied) (snap (w :offset) scale))
-                    (let ((d (- before (w :applied))))
-                      (unless (= d 0)
-                        (for-each (fn (child)
-                                    (if (eq? (w :axis) :x)
-                                        (shift! child d 0)
-                                        (shift! child 0 d)))
-                                  (ui/children node))))
+                    (apply-offset! node scale)
                     (when (ui/scroll-animating? w) (push! active node)))))
               (tree :animations))
     (set! (tree :animations) active)
@@ -308,41 +337,63 @@ without relayout. Returns true while any animation continues."
 measure-key cannot see."
   (set! (tree :layout-generation) (+ 1 (tree :layout-generation))))
 
+(def (apply-scrolling! tree scale)
+  "Move what scrolls to where it has been scrolled, without a layout."
+  (if (find (fn (node) (unsettled? (ui/instance node))) (tree :scrolls))
+      (place! tree scale)
+      (for-each (fn (node) (apply-offset! node scale)) (tree :scrolls)))
+  (set! (tree :animations) (filter (fn (node) (ui/scroll-animating? (ui/instance node))) (tree :scrolls))))
+
+(def- (run-yoga! tree width height scale)
+  (let ((root (allocate-node))
+        (done? #f))
+    (unwind-protect
+      (begin
+        (unless (native/node-style root width height 0 0 0 0) (error "Invalid root size"))
+        (for-each (fn (node) (native/node-append root (node :layout))) (ui/children tree))
+        (let loop ((pass 0))
+          (when (> pass 256) (error "Yoga measurement did not converge"))
+          (native/node-layout root width height)
+          (let ((changed #f))
+            (for-each (fn (node) (when (answer-queries! node scale) (set! changed #t))) (ui/children tree))
+            (when changed (loop (+ pass 1)))))
+        (set! done? #t))
+      ;; A failed measurement leaves placeholder answers behind.
+      (unless done? (invalidate-layout! tree))
+      (native/node-free root))))
+
 (def (layout! tree width height &optional (scale 1))
   "Measure leaves using Yoga constraints, replaying until every query is answered."
   (unless (and (> width 0) (> height 0)) (error "Layout dimensions must be positive"))
-  (let ((root (allocate-node))
-        (measurers (generic-methods ui/measure))
-        (done? #f))
+  (let ((measurers (generic-methods ui/measure)))
     (unless (and (equal? measurers (tree :measurers)) (equal? scale (tree :layout-scale))) (invalidate-layout! tree))
     (set! (tree :measurers) measurers)
     (set! (tree :layout-scale) scale)
-    (let ((pass {:measurers measurers
+    (let ((size (list width height))
+          (children (ui/children tree))
+          (laid-out (tree :laid-out-generation))
+          (pass {:measurers measurers
                  :generation (tree :layout-generation)
                  :resizing []
-                 :instant (not (equal? (tree :size) (list width height)))}))
-      (set! (tree :size) (list width height))
-      (unwind-protect
-        (begin
-          (unless (native/node-style root width height 0 0 0 0) (error "Invalid root size"))
-          (for-each (fn (node)
-                      (sync-node! node pass #t)
-                      (native/node-append root (node :layout)))
-                    (ui/children tree))
-          (set! (tree :resizing) (pass :resizing))
-          (let loop ((pass 0))
-            (when (> pass 256) (error "Yoga measurement did not converge"))
-            (native/node-layout root width height)
-            (let ((changed #f))
-              (for-each (fn (node) (when (answer-queries! node scale) (set! changed #t))) (ui/children tree))
-              (when changed (loop (+ pass 1)))))
-          (let ((animations []))
-            (for-each (fn (node) (save-bounds! node 0 0 scale animations)) (ui/children tree))
-            (set! (tree :animations) animations))
-          (set! done? #t))
-        ;; A failed measurement leaves placeholder answers behind.
-        (unless done? (invalidate-layout! tree))
-        (native/node-free root))))
+                 :changed? #f
+                 :instant (not (equal? (tree :size) size))}))
+      ;; Until this is done, for the next layout in case it fails.
+      (set! (tree :laid-out-generation) nil)
+      (for-each (fn (node) (sync-node! node pass #t)) children)
+      (set! (tree :resizing) (pass :resizing))
+      ;; When nothing that Yoga sees has changed, only scrolling can move
+      ;; anything.
+      (if (or (pass :changed?)
+              (pass :instant)
+              (not (eq? laid-out (tree :layout-generation)))
+              (not (same-nodes? children (tree :laid-out-children))))
+          (begin
+            (set! (tree :size) size)
+            (run-yoga! tree width height scale)
+            (place! tree scale)
+            (set! (tree :laid-out-children) children)))
+      (apply-scrolling! tree scale)
+      (set! (tree :laid-out-generation) (tree :layout-generation))))
   tree)
 
 (def- (inset bounds x y)

@@ -61,6 +61,9 @@ otium.tui."
   (painted-y :init nil)
   (painted-generation :init nil)
   (painted-children :init nil)
+  (description :init nil)
+  ;; Whether reconciling skipped this subtree, since it is :static.
+  (still? :init #f)
   (changed-at :init 0)
   (recorded-at :init nil)
   (paint-cacheable? :init #f))
@@ -86,7 +89,12 @@ otium.tui."
   (layout-generation :init 0)
   (paint-frame :init 0)
   (layout-scale :init nil)
-  (measurers :init nil))
+  (measurers :init nil)
+  ;; What the last finished layout was of: its generation, its children, and
+  ;; the nodes in it that scroll.
+  (laid-out-generation :init nil)
+  (laid-out-children :init nil)
+  (scrolls :init []))
 
 (def palette
   {:muted 0x71849fff
@@ -395,6 +403,8 @@ otium.tui."
     ((or (eq? (get event :kind) :pointer-down) (eq? (get event :kind) :pointer-up)) :handled)
     (else nil)))
 
+;; :static says that while a widget is given by the same description, from an
+;; earlier view, nothing in it has changed, so that it isn't gone through again.
 (def- (describe-widget class opts children extra)
   (unless (class-subtype? class Widget) (error "ui/new: expected widget class"))
   (unless (or (nil? opts) (table? opts)) (error "ui/new: expected options table or nil"))
@@ -414,6 +424,7 @@ otium.tui."
                                        :keymap
                                        :on-action
                                        :cache
+                                       :static
                                        :animate-size))
                      (set! options opts))
                     (else (set! args (cons k (cons (get opts k) args))))))
@@ -546,15 +557,19 @@ Empty options may be nil. :tab-navigation defaults to #t."
                       candidate
                       (make Mounted :instance (class-mount (d :properties)) :key (d :key) :children [] :parent parent)))
             (focus? (and (get (d :options) :focus #f) (not (and matched? (get (node :options) :focus #f))))))
+        ;; The same :static description again means the same subtree.
+        (set! (node :still?) (and matched? (get (d :options) :static #f) (eq? d (node :description))))
+        (set! (node :description) d)
         (set! (node :options) (d :options))
         (unless (enabled? node) (set! (node :pressed?) #f))
-        (when matched? (class-update-properties! (node :instance) (d :properties)))
+        (when (and matched? (not (node :still?))) (class-update-properties! (node :instance) (d :properties)))
         ;; Builds don't nest, so a leaf sees building-children's default.
-        (let ((built (if (null? (d :children))
-                         (build (node :instance))
-                         (with-params ((building-children (d :children))) (build (node :instance))))))
-          (unless (and (empty? (node :children)) (or (nil? built) (null? built) (and (array? built) (empty? built))))
-            (set! (node :children) (reconcile-children (node :children) built node))))
+        (unless (node :still?)
+          (let ((built (if (null? (d :children))
+                           (build (node :instance))
+                           (with-params ((building-children (d :children))) (build (node :instance))))))
+            (unless (and (empty? (node :children)) (or (nil? built) (null? built) (and (array? built) (empty? built))))
+              (set! (node :children) (reconcile-children (node :children) built node)))))
         (when matched? (set! (node :stamp) stamp))
         ;; :autofocus takes focus on mount when nothing has it; :focus takes
         ;; it on mount or when the option turns on.

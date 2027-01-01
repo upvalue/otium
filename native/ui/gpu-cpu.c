@@ -11,13 +11,20 @@
 #include <string.h>
 #include "renderer.h"
 
+#ifndef BAND
 #define BAND 16
+#endif
+// Where the band being drawn is kept. It is read and written for every pixel.
+#ifndef BAND_MALLOC
+#define BAND_MALLOC malloc
+#endif
 // A screen that flips between two buffers needs what each of them holds.
 #define BUFFERS 2
 
 // The pixels an instance can touch, clipped to the frame.
 typedef struct {
   int x0, y0, x1, y1;
+  Uint32 hash;  // Of the whole instance.
 } Box;
 
 typedef struct {
@@ -68,7 +75,7 @@ static const char* cpu_driver(Gpu* g) {
 static bool cpu_resize(Gpu* g, Uint32 width, Uint32 height) {
   if (width > 16384 || height > 16384) return SDL_SetError("UI frame is too large for the CPU");
   size_t bands = (height + BAND - 1) / BAND;
-  Uint32* band = malloc((size_t)width * BAND * sizeof *band);
+  Uint32* band = BAND_MALLOC((size_t)width * BAND * sizeof *band);
   Uint32* target = g->offscreen ? malloc((size_t)width * height * sizeof *target) : NULL;
   Uint32* hashes[BUFFERS];
   bool ok = band && (target || !g->offscreen);
@@ -115,6 +122,12 @@ static int pixel_from(float v, float scale, int limit) {
   return clamp(ceilf(v * scale - 0.5f), limit);
 }
 
+static Uint32 hash_words(Uint32 hash, const void* data, size_t size) {
+  const Uint32* words = data;
+  for (size_t i = 0; i < size / 4; ++i) hash = (hash ^ words[i]) * 16777619u;
+  return hash;
+}
+
 static Box instance_box(const Rect* r, float sx, float sy, int width, int height) {
   // Coverage reaches half a pixel past an edge.
   float margin = r->shape[3] > 0 ? 0 : 0.5f;
@@ -122,7 +135,8 @@ static Box instance_box(const Rect* r, float sx, float sy, int width, int height
   return (Box){pixel_from(fmaxf(r->rect[0] - mx, r->clip[0]), sx, width),
                pixel_from(fmaxf(r->rect[1] - my, r->clip[1]), sy, height),
                pixel_from(fminf(r->rect[0] + r->rect[2] + mx, r->clip[2]), sx, width),
-               pixel_from(fminf(r->rect[1] + r->rect[3] + my, r->clip[3]), sy, height)};
+               pixel_from(fminf(r->rect[1] + r->rect[3] + my, r->clip[3]), sy, height),
+               hash_words(2166136261u, r, sizeof *r)};
 }
 
 static Uint32 to_byte(float v) { return v <= 0 ? 0 : v >= 1 ? 255 : (Uint32)(v * 255 + 0.5f); }
@@ -174,10 +188,19 @@ static void draw_rect(Gpu* g, const Rect* r, const Box* b, int top, int y0, int 
   if (solid0 < b->x0) solid0 = b->x0;
   if (solid1 > b->x1) solid1 = b->x1;
   if (solid1 < solid0) solid0 = solid1 = b->x1;
+  // Between the corners only the sides themselves are partly covered.
+  int side0 = pixel_from(r->rect[0] + pixel, sx, (int)g->width);
+  int side1 = pixel_from(r->rect[0] + r->rect[2] - pixel, sx, (int)g->width);
+  if (side0 < b->x0) side0 = b->x0;
+  if (side1 > b->x1) side1 = b->x1;
+  int corner0 = solid0, corner1 = solid1;
   for (int y = y0; y < y1; ++y) {
     Uint32* row = g->band + (size_t)(y - top) * g->width;
     float ly = (y + 0.5f) / sy - r->rect[1];
     bool inner = ly >= inset && ly <= r->rect[3] - inset;
+    bool straight = inner && side1 > side0;
+    solid0 = straight ? side0 : corner0;
+    solid1 = straight ? side1 : corner1;
     for (int x = b->x0; x < b->x1; ++x) {
       if (x == solid0 && solid1 > solid0) {
         float c = inner ? 1 : coverage(hx, ly, hx, hy, radius, pixel);
@@ -223,12 +246,6 @@ static void draw_mask(Gpu* g, const Rect* r, const Box* b, int top, int y0, int 
   }
 }
 
-static Uint32 hash_words(Uint32 hash, const void* data, size_t size) {
-  const Uint32* words = data;
-  for (size_t i = 0; i < size / 4; ++i) hash = (hash ^ words[i]) * 16777619u;
-  return hash;
-}
-
 // Draw one band, unless its buffer already shows it. Returns whether it drew.
 static bool draw_band(Gpu* g, const GpuFrame* f, int top, int bottom, Uint32* shown) {
   Uint32 clear = to_byte(f->clear.r) << 16 | to_byte(f->clear.g) << 8 | to_byte(f->clear.b);
@@ -236,7 +253,7 @@ static bool draw_band(Gpu* g, const GpuFrame* f, int top, int bottom, Uint32* sh
     Uint32 hash = hash_words(2166136261u ^ clear, &f->atlas_generation, 4);
     for (Uint32 i = 0; i < f->count; ++i)
       if (g->boxes[i].y0 < bottom && g->boxes[i].y1 > top)
-        hash = hash_words(hash, &f->rects[i], sizeof(Rect));
+        hash = (hash ^ g->boxes[i].hash) * 16777619u;
     if (!hash) hash = 1;
     if (*shown == hash) return false;
     *shown = hash;

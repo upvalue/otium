@@ -1,0 +1,125 @@
+(require otium.ui :as ui)
+(require ext.ui.window :as window)
+(require ext.ui.gpu :as gpu)
+(require otium.test :refer (check report))
+
+;; A layout that is skipped because nothing changed leaves everything where a
+;; full one would.
+(def w (window/open {:width 300 :height 200 :headless #t :driver "cpu" :render-on-demand? #t}))
+
+(def items 20)
+
+(def reveal nil)
+
+(def text "a")
+
+(def stick #f)
+
+(ui/set-view! w
+              (fn ()
+                (ui/column {:width 300 :height 200}
+                           (ui/label {:key :l} text)
+                           (ui/scroll {:key :s :grow 1 :reveal reveal :smoothing 0 :stick-to-bottom stick}
+                                      (map (fn (i) (ui/label {:key i :height 30} (str i))) (range 0 items))))))
+
+(def tree (w :tree))
+
+(def (f!)
+  (ui/invalidate! w)
+  (window/frame! w))
+
+(def (sc)
+  (get (ui/children (get (ui/children tree) 0)) 1))
+
+(def (bounds)
+  (map (fn (n) ((n :bounds) :y)) (ui/children (sc))))
+
+(def (relaid)
+  (let ((a (bounds)))
+    (gpu/invalidate-layout! tree)
+    (gpu/layout! tree 300 200 (tree :layout-scale))
+    (check "same as a full layout" a (bounds))))
+
+(f!)
+(relaid)
+(ui/scroll-to! (ui/instance (sc)) 47)
+(f!)
+(check "scrolled" #t (= 47.0 ((ui/instance (sc)) :applied)))
+(relaid)
+(set! reveal 15)
+(f!)
+(check "revealed" #t (> ((ui/instance (sc)) :applied) 47))
+(relaid)
+(ui/scroll-to! (ui/instance (sc)) 10)
+(f!)
+(check "stays" #t (= 10 ((ui/instance (sc)) :applied)))
+(relaid)
+(set! text "a much longer label\nwith\nlines")
+(f!)
+(relaid)
+(set! items 4)
+(f!)
+(check "shrunk" #t (= 0 ((ui/instance (sc)) :limit)))
+(relaid)
+(set! items 30)
+(set! reveal nil)
+(set! stick #t)
+(f!)
+(relaid)
+(ui/scroll-to! (ui/instance (sc)) 99999)
+(f!)
+(set! items 40)
+(f!)
+(check "follows" ((ui/instance (sc)) :limit) ((ui/instance (sc)) :applied))
+(relaid)
+(check "no error" #f (w :last-error))
+
+;; A :static description is gone through once, until there is another.
+(def builds 0)
+
+(defclass Part
+  :is ui/Widget
+  (text :init ""))
+
+(defmethod (ui/build (w Part))
+  (set! builds (+ builds 1))
+  (ui/label {} (w :text)))
+
+(def (part text)
+  (ui/column {:static #t} (ui/new Part {:text text})))
+
+(def shown (part "one"))
+
+(ui/set-view! w (fn () (ui/column {} (ui/label {} (str text)) shown)))
+
+(def (shown-text)
+  (let loop ((n (get (ui/children (get (ui/children tree) 0)) 1)))
+    (if (empty? (ui/children n))
+        ((ui/instance n) :text)
+        (loop (get (ui/children n) 0)))))
+
+(f!)
+
+(f!)
+
+(check "built once" 1 builds)
+
+(set! text "x")
+
+(f!)
+
+(relaid)
+
+(check "still once" 1 builds)
+
+(set! shown (part "two"))
+
+(f!)
+
+(check "built again" 2 builds)
+
+(check "shows the new one" "two" (shown-text))
+
+(check "no error" #f (w :last-error))
+
+(report "relayout")

@@ -266,7 +266,10 @@ by a colon and a WebGPU backend name."
              (not (eq? captured (pointer :captured)))
              (not (eq? focused (ui/focused tree)))
              (not (eq? armed ((tree :focus) :armed))))
-         (ui/invalidate! window))
+         ;; Scrolling only moves what is there.
+         (if (and (eq? kind :wheel) (eq? (dispatch-type (ui/instance handled)) ui/Scroll))
+             (repaint! window)
+             (ui/invalidate! window)))
         ((not (equal? hovered (pointer :hovered))) (repaint! window)))
       (when (get window :view) (sync-text! window)))))
 
@@ -315,6 +318,7 @@ by a colon and a WebGPU backend name."
                   (sync! window)))
               (when (gpu/resizing? tree) (gpu/step-sizes! tree now))
               (when relayout? (gpu/layout! tree (get window :width) (get window :height) (get window :scale)))
+              (unless relayout? (gpu/apply-scrolling! tree (get window :scale)))
               (when (gpu/animating? tree) (gpu/animate! tree now (get window :scale))))
             ;; Paint compares hover state itself, so a change needs no
             ;; invalidation.

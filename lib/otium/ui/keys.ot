@@ -1,6 +1,7 @@
 (ns otium.ui.keys)
 "A keyboard on the screen, for touch screens without a real one."
 
+(require otium.dev :as dev)
 (require otium.ui :as ui)
 
 (def- LETTERS ["qwertyuiop" "asdfghjkl" "zxcvbnm"])
@@ -19,6 +20,15 @@
 :width and, in :state, a table this keeps its own state in. Other options go
 to the column of rows."
   (let ((state (opts :state))
+        (shown (list (state :layer) (state :shift?) (opts :width) dev/revision)))
+    (put! state :text text :on-change on-change)
+    ;; The same keys as before are the same description, so that typing doesn't
+    ;; go through all of them again.
+    (unless (equal? shown (state :shown)) (put! state :shown shown :keys (build-keyboard opts)))
+    (state :keys)))
+
+(def- (build-keyboard opts)
+  (let ((state (opts :state))
         (layer (get state :layer :letters))
         (shift? (get state :shift? #f))
         (unit (quotient (- (opts :width) (* 9 GAP)) 10)))
@@ -29,7 +39,7 @@ to the column of rows."
     (def (type! c)
       (fn ()
         (put! state :shift? #f)
-        (on-change (string-append text c))
+        ((state :on-change) (string-append (state :text) c))
         nil))
     (def (row characters before after)
       (ui/row {:gap GAP :grow 1}
@@ -42,14 +52,15 @@ to the column of rows."
                 => keys)
               after))
     (def (erase!)
-      (when (> (string-length text) 0) (on-change (substring text 0 (- (string-length text) 1))))
+      (let ((text (state :text)))
+        (when (> (string-length text) 0) ((state :on-change) (substring text 0 (- (string-length text) 1)))))
       nil)
     (let ((rows (case layer
                   ((:letters) LETTERS)
                   ((:symbols) SYMBOLS)
                   (else MORE)))
           (wide (+ unit (quotient unit 2))))
-      (ui/column (put (put opts :state nil) :gap GAP)
+      (ui/column (put (put (put opts :state nil) :gap GAP) :static #t)
                  (row (rows 0) nil nil)
                  (row (rows 1) nil nil)
                  (row (rows 2)

@@ -25,6 +25,11 @@ def reuse(t):
     t.expect(skip_without_display(t.otium('tests/ui/reuse.ot')), contains=['checks passed'])
 
 
+@test('ui relayout', suite='gpu', needs=['ui'], parallel=False)
+def relayout(t):
+    t.expect(t.otium('tests/ui/relayout.ot'), contains=['checks passed'])
+
+
 def pixel(rows, x, y):
     return tuple(rows[y][x*3:x*3+3])
 

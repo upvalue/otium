@@ -136,6 +136,8 @@ typedef struct {
   /* Blocks not on the free list, bytes in large objects, and lines marked by
    * the last collection. Capacity limits object bytes, not these. */
   size_t blocks_used, large_bytes, live_lines;
+  /* Blocks in use when live_lines was counted. */
+  size_t swept_blocks;
   size_t capacity, limit;
   /* The current mark: 1, 2 or 3. An object or line is marked when it holds
    * the current value. */

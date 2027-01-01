@@ -223,15 +223,34 @@ ot_value ot_make_host_object(ot_state* rt, const ot_host_type* type, const void*
 /* The object's data, or NULL when v is not a host object of this type. */
 void* ot_host_object_data(ot_value v, const ot_host_type* type);
 
+/* A freestanding runtime built with OTIUM_HOST_CHUNKS takes the heap's memory
+ * from its host, so the host decides how much there is and where. Each chunk
+ * has the given size, a power of two, and is aligned to it. NULL means there
+ * are no more: the runtime then collects, or reports that memory ran out. */
+#ifdef OTIUM_HOST_CHUNKS
+void* ot_host_chunk_alloc(size_t size);
+void ot_host_chunk_free(void* chunk);
+#endif
+
+/* With OTIUM_HOST_SLEEP, a freestanding runtime with nothing to run calls this
+ * to wait about ns nanoseconds, rather than watching the clock. */
+#ifdef OTIUM_HOST_SLEEP
+void ot_host_sleep(uint64_t ns);
+#endif
+
 /* Diagnostics. The heap fields describe the mark-region collector: capacity
  * and limit count object bytes, copied bytes are what collections moved out of
- * sparse blocks, and reclaimed bytes are what they freed. Foreign record counts include cached
+ * sparse blocks, and reclaimed bytes are what they freed. Swept bytes are the
+ * blocks still in use after the last collection, and live line bytes the part
+ * of them holding objects: the rest is lost to fragmentation until objects
+ * are moved together. Foreign record counts include cached
  * signatures and retained library handles. allocations/bytes describe
  * explicitly owned native buffers, not process RSS. */
 typedef struct {
   size_t collections, max_frames, heap_capacity, heap_limit;
   size_t heap_allocated_bytes, heap_copied_bytes, heap_reclaimed_bytes;
   size_t heap_used, heap_peak_used;
+  size_t heap_swept_bytes, heap_live_line_bytes;
   /* Time spent collecting and the longest collection, in microseconds. */
   size_t gc_microseconds, gc_longest_microseconds;
   size_t libraries, bindings, signatures, memory_records, allocations, bytes;

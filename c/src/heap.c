@@ -92,7 +92,11 @@ static oti_chunk* heap_map_chunk(void) {
   if (end > start + OTI_CHUNK) munmap((void*)(start + OTI_CHUNK), end - (start + OTI_CHUNK));
   return (oti_chunk*)start;
 #else
+#ifdef OTIUM_HOST_CHUNKS
+  oti_chunk* c = ot_host_chunk_alloc(OTI_CHUNK);
+#else
   oti_chunk* c = aligned_alloc(OTI_CHUNK, OTI_CHUNK);
+#endif
   if (c) memset(c, 0, sizeof(*c));
   return c;
 #endif
@@ -101,6 +105,8 @@ static oti_chunk* heap_map_chunk(void) {
 static void heap_unmap_chunk(oti_chunk* c) {
 #ifndef OTIUM_FREESTANDING
   munmap(c, OTI_CHUNK);
+#elif defined(OTIUM_HOST_CHUNKS)
+  ot_host_chunk_free(c);
 #else
   free(c);
 #endif
@@ -288,7 +294,13 @@ static unsigned char* heap_bump_overflow(oti_heap* h, size_t size) {
 
 static unsigned char* heap_alloc_large(oti_heap* h, size_t size) {
   if (!heap_affordable(h, size)) return NULL;
+#ifdef OTIUM_FREESTANDING
+  /* ESP-IDF's malloc aligns to four bytes, which would make this look like a
+   * pair. */
+  oti_large* l = aligned_alloc(8, sizeof(oti_large) + size);
+#else
   oti_large* l = malloc(sizeof(oti_large) + size);
+#endif
   if (!l) return NULL;
   *l = (oti_large){NULL, h->large, size, 0};
   if (h->large) h->large->previous = l;
@@ -629,6 +641,7 @@ static void heap_sweep(oti_heap* h) {
     free(l);
   }
   h->live_lines = live_lines;
+  h->swept_blocks = h->blocks_used;
   h->defragment = h->blocks_used >= 8 &&
                   live_lines * OTI_LINE * 100 < h->blocks_used * OTI_BLOCK * OTI_DEFRAG_PERCENT;
 }

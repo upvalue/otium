@@ -1349,7 +1349,9 @@ ot_stats ot_get_stats(const ot_state* rt) {
                     .heap_reclaimed_bytes = h->reclaimed_bytes,
                     .heap_used = oti_heap_used(h),
                     .heap_peak_used =
-                        oti_heap_used(h) > h->peak_used ? oti_heap_used(h) : h->peak_used};
+                        oti_heap_used(h) > h->peak_used ? oti_heap_used(h) : h->peak_used,
+                    .heap_swept_bytes = h->swept_blocks * OTI_BLOCK,
+                    .heap_live_line_bytes = h->live_lines * OTI_LINE};
   oti_foreign_stats(rt, &stats);
   return stats;
 }

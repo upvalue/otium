@@ -225,6 +225,8 @@ static void pause_for(uint64_t ns) {
 #ifdef OTI_TICKER
   struct timespec pause = {(time_t)(ns / 1000000000u), (long)(ns % 1000000000u)};
   nanosleep(&pause, NULL);
+#elif defined(OTIUM_HOST_SLEEP)
+  ot_host_sleep(ns);
 #else
   for (uint64_t end = now(NULL) + ns; now(NULL) < end;) {}
 #endif
@@ -280,9 +282,12 @@ static bool deadline_arg(ot_state* rt, const char* who, ot_value v, uint64_t* de
     *deadline = 0;
     return true;
   }
-  if (!ot_is_int(v) || ot_to_int(v) <= 0)
+  double ns = 0;
+  if (ot_is_int(v)) ns = ot_to_int(v) > 0;
+  else if (oti_kind(v, K_FLOAT)) ns = oti_as_float(v)->value;
+  if (!(ns >= 1 && ns < 9e18))
     return oti_type_error(rt, who, "a deadline from %thread-deadline", v);
-  *deadline = (uint64_t)ot_to_int(v);
+  *deadline = ot_is_int(v) ? (uint64_t)ot_to_int(v) : (uint64_t)ns;
   return true;
 }
 
@@ -1765,12 +1770,19 @@ BUILTIN(atomic_builtin) {
 }
 
 /* (%thread-deadline seconds): an absolute deadline for the waiting
- * builtins, or nil. Virtual under the test scheduler, so it sets that up. */
+ * builtins, in nanoseconds, or nil. Virtual under the test scheduler, so it
+ * sets that up. On a 32-bit target it's a float, since nanoseconds pass the
+ * largest integer within a second or so; that's exact for 104 days. */
 BUILTIN(deadline_builtin) {
   if (!setup(rt)) return 0;
   uint64_t deadline = 0;
   if (!deadline_after(rt, "%thread-deadline", rt->stack[first], &deadline)) return 0;
-  return deadline ? ot_int((intptr_t)deadline) : OT_NIL;
+  if (!deadline) return OT_NIL;
+#if INTPTR_MAX > INT32_MAX
+  return ot_int((intptr_t)deadline);
+#else
+  return oti_float(rt, (double)deadline);
+#endif
 }
 
 /* Seconds on the scheduler's clock, virtual under the test scheduler. */

@@ -619,16 +619,16 @@ waits; foreign calls stop them all."
 (def (every seconds f)
   "(thread/every seconds f)\nCall f every so many seconds, first after one interval, in a daemon thread. Returns the thread; stop it with thread/kill!. Calls never overlap: one that runs past the next due time skips it. An error from f ends the thread."
   (unless (and (number? seconds) (> seconds 0)) (error "thread/every: seconds must be more than 0" seconds))
-  ;; Deadlines count nanoseconds. Adding up whole steps keeps to the interval
-  ;; however long f takes.
-  (let ((step (max 1 (exact (round (* seconds 1000000000)))))
+  ;; Adding up whole steps keeps to the interval however long f takes. They are
+  ;; in nanoseconds, as floats because those don't fit 32-bit integers.
+  (let ((step (max 1.0 (round (* seconds 1e9))))
         (start (%thread-deadline 0)))
     (daemon! (spawn-named 'every
                           (fn ()
                             (let loop ((due (+ start step)))
                               (%sleep due)
                               (f)
-                              (loop (+ due (* step (+ 1 (quotient (- (%thread-deadline 0) due) step)))))))))))
+                              (loop (+ due (* step (+ 1 (truncate (/ (- (%thread-deadline 0) due) step))))))))))))
 
 (def (%with-timeout seconds body)
   (if seconds

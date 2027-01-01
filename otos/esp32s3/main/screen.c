@@ -48,6 +48,9 @@ static bool set_outputs(uint8_t value) {
 }
 
 static bool start_bus(void) {
+  /* Once, so that starting the screen can be tried again. */
+  static bool ready;
+  if (ready) return true;
   i2c_master_bus_handle_t bus;
   i2c_master_bus_config_t config = {.i2c_port = I2C_NUM_0,
                                     .sda_io_num = GPIO_NUM_8,
@@ -62,7 +65,7 @@ static bool start_bus(void) {
   device.device_address = EXPANDER_OUTPUT;
   if (i2c_master_bus_add_device(bus, &device, &expander_output) != ESP_OK) return false;
   device.device_address = 0x5D;
-  return i2c_master_bus_add_device(bus, &device, &touch) == ESP_OK;
+  return ready = i2c_master_bus_add_device(bus, &device, &touch) == ESP_OK;
 }
 
 /* Holding the interrupt line low through the reset gives the sensor address
@@ -152,9 +155,11 @@ bool screen_touch(int* x, int* y) {
       status & 0x80) {
     /* The sensor has a new reading, which it keeps until it is acknowledged. */
     uint8_t point_register[2] = {TOUCH_POINT >> 8, TOUCH_POINT & 0xff}, point[4];
-    touched = (status & 0x0f) > 0 &&
-              i2c_master_transmit_receive(touch, point_register, 2, point, 4, 20) == ESP_OK;
-    if (touched) {
+    bool pressed = (status & 0x0f) > 0;
+    /* A failed read says nothing about the finger, so it changes nothing. */
+    if (!pressed) touched = false;
+    else if (i2c_master_transmit_receive(touch, point_register, 2, point, 4, 20) == ESP_OK) {
+      touched = true;
       touch_x = point[0] | point[1] << 8;
       touch_y = point[2] | point[3] << 8;
     }

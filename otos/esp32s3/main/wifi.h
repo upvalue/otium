@@ -36,4 +36,8 @@ wifi_status wifi_state(char name[33], char address[16]);
 /* Why connecting failed last, as text, or NULL. */
 const char* wifi_problem(void);
 
+/* Whether the radio is on, which makes the random number generator a true
+ * one. */
+bool wifi_started(void);
+
 #endif

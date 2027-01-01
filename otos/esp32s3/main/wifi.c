@@ -6,6 +6,8 @@
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,13 +16,39 @@
 static bool started, wanted;
 static volatile wifi_status status;
 static volatile bool scanning;
+/* What the last scan found. Written only while scanning is true, and read only
+ * while it is false. */
+static wifi_network found[16];
+static size_t found_count;
 static volatile int reason;
 static char address[16];
 static esp_timer_handle_t retry;
 
 static void connect_again(void* unused) {
   (void)unused;
-  if (wanted) esp_wifi_connect();
+  /* Connecting would cut a scan short. */
+  if (scanning) esp_timer_start_once(retry, 1000000);
+  else if (wanted && status != WIFI_CONNECTED) esp_wifi_connect();
+}
+
+/* ESP-IDF gives a scan's results once, and drops them when it connects, so they
+ * are copied as soon as the scan is done. */
+static void keep_results(void) {
+  uint16_t length = 20;
+  wifi_ap_record_t* records = calloc(length, sizeof *records);
+  esp_err_t error = records ? esp_wifi_scan_get_ap_records(&length, records) : ESP_ERR_NO_MEM;
+  if (error != ESP_OK) length = 0;
+  found_count = 0;
+  for (size_t i = 0; i < length && found_count < sizeof found / sizeof found[0]; i++) {
+    const char* name = (const char*)records[i].ssid;
+    bool seen = !*name;
+    for (size_t j = 0; j < found_count; j++) seen = seen || !strcmp(found[j].name, name);
+    if (seen) continue;
+    found[found_count] =
+        (wifi_network){.signal = records[i].rssi, .locked = records[i].authmode != WIFI_AUTH_OPEN};
+    strlcpy(found[found_count++].name, name, sizeof found->name);
+  }
+  free(records);
 }
 
 static void on_event(void* unused, esp_event_base_t base, int32_t id, void* data) {
@@ -30,6 +58,7 @@ static void on_event(void* unused, esp_event_base_t base, int32_t id, void* data
     snprintf(address, sizeof address, IPSTR, IP2STR(&event->ip_info.ip));
     reason = 0;
     status = WIFI_CONNECTED;
+    esp_timer_stop(retry);
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
     const wifi_event_sta_disconnected_t* event = data;
     address[0] = 0;
@@ -42,6 +71,7 @@ static void on_event(void* unused, esp_event_base_t base, int32_t id, void* data
     esp_timer_stop(retry);
     esp_timer_start_once(retry, 3000000);
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+    if (scanning) keep_results();
     scanning = false;
   }
 }
@@ -58,11 +88,14 @@ const char* network_start(void) {
 static const char* start(void) {
   if (started) return NULL;
   static bool prepared;
+  static esp_netif_t* station;
   esp_err_t error;
   if (!prepared) {
     wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
     const esp_timer_create_args_t timer = {.callback = connect_again, .name = "wifi retry"};
-    if (!esp_netif_create_default_wifi_sta()) return "out of memory";
+    /* Making a second one stops the board, so a failure further on must not
+     * lead back here. */
+    if (!station) station = esp_netif_create_default_wifi_sta();
     if ((error = esp_wifi_init(&config)) || (error = esp_timer_create(&timer, &retry)) ||
         (error = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL)) ||
         (error = esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL)))
@@ -99,6 +132,9 @@ const char* wifi_join(const char* name, const char* password) {
   config.sta.threshold.authmode = length ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
   config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
   wanted = false;
+  /* Connecting cuts a scan short, perhaps without saying that it is done. */
+  if (scanning) esp_wifi_scan_stop();
+  scanning = false;
   esp_wifi_disconnect();
   error = message(esp_wifi_set_config(WIFI_IF_STA, &config));
   return error ? error : connect_now();
@@ -112,7 +148,7 @@ const char* wifi_rejoin(void) {
   const char* error = start();
   if (error) return error;
   wifi_config_t config;
-  if (!saved(&config)) return "no network has been joined yet";
+  if (!saved(&config)) return NULL;
   return wanted ? NULL : connect_now();
 }
 
@@ -132,29 +168,28 @@ const char* wifi_forget(void) {
 const char* wifi_scan(void) {
   const char* error = start();
   if (error || scanning) return error;
+  /* Nor can it scan while it is trying to connect. */
+  if (status != WIFI_CONNECTED) {
+    esp_timer_stop(retry);
+    esp_wifi_disconnect();
+    if (wanted) esp_timer_start_once(retry, 5000000);
+  }
   scanning = true;
-  error = message(esp_wifi_scan_start(NULL, false));
-  if (error) scanning = false;
-  return error;
+  /* Disconnecting takes a moment. */
+  esp_err_t result = esp_wifi_scan_start(NULL, false);
+  for (int i = 0; result == ESP_ERR_WIFI_STATE && i < 10; i++) {
+    vTaskDelay(pdMS_TO_TICKS(50));
+    result = esp_wifi_scan_start(NULL, false);
+  }
+  if (result != ESP_OK) scanning = false;
+  return message(result);
 }
 
 int wifi_scan_results(wifi_network* networks, size_t limit) {
   if (!started || scanning) return -1;
-  uint16_t count = 20;
-  wifi_ap_record_t* records = calloc(count, sizeof *records);
-  if (!records || esp_wifi_scan_get_ap_records(&count, records) != ESP_OK) count = 0;
-  size_t found = 0;
-  for (size_t i = 0; i < count && found < limit; i++) {
-    const char* name = (const char*)records[i].ssid;
-    bool seen = !*name;
-    for (size_t j = 0; j < found; j++) seen = seen || !strcmp(networks[j].name, name);
-    if (seen) continue;
-    networks[found] =
-        (wifi_network){.signal = records[i].rssi, .locked = records[i].authmode != WIFI_AUTH_OPEN};
-    strlcpy(networks[found++].name, name, sizeof networks->name);
-  }
-  free(records);
-  return (int)found;
+  size_t given = found_count < limit ? found_count : limit;
+  memcpy(networks, found, given * sizeof *networks);
+  return (int)given;
 }
 
 wifi_status wifi_state(char name[33], char shown[16]) {
@@ -183,3 +218,5 @@ const char* wifi_problem(void) {
     default: return "the connection failed";
   }
 }
+
+bool wifi_started(void) { return started; }

@@ -5,6 +5,7 @@
 #include "screen.h"
 #include "wifi.h"
 
+#include "bootloader_random.h"
 #include "esp_random.h"
 
 #include <stdlib.h>
@@ -175,12 +176,16 @@ static ot_value native_wifi(ot_state* rt, void* data, const ot_value* args, size
 }
 
 /* (random-number limit): from 0 up to limit, from the hardware generator,
- * which is a true one while Wi-Fi is on. */
+ * which needs another source of noise while Wi-Fi is off. */
 static ot_value native_random(ot_state* rt, void* data, const ot_value* args, size_t count) {
   (void)data, (void)count;
   if (!ot_is_int(args[0]) || ot_to_int(args[0]) <= 0)
     return ot_native_error(rt, "random-number: expected a limit above 0");
-  return ot_int((intptr_t)(esp_random() % (uint32_t)ot_to_int(args[0])));
+  bool quiet = !wifi_started();
+  if (quiet) bootloader_random_enable();
+  uint32_t number = esp_random();
+  if (quiet) bootloader_random_disable();
+  return ot_int((intptr_t)(number % (uint32_t)ot_to_int(args[0])));
 }
 
 bool define_board_natives(ot_state* rt) {

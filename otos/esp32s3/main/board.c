@@ -260,6 +260,7 @@ void board_stop(ot_state* rt) {
 static void run_otium(void* unused) {
   (void)unused;
   crash_screen();
+  monitor_run();
   kmain();
 }
 

@@ -91,6 +91,8 @@ SDL_Window* SDL_CreateWindow(const char* title, int width, int height, Uint64 fl
                                  .h = SCREEN_HEIGHT,
                                  .pitch = SCREEN_WIDTH * 2};
   window_open = true;
+  /* Nothing left from a window before this one. */
+  queue_length = 0;
   /* Whatever size was asked for. */
   push((SDL_Event){.window = {SDL_EVENT_WINDOW_RESIZED, WINDOW_ID, SCREEN_WIDTH, SCREEN_HEIGHT}});
   return &window;

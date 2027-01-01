@@ -38,6 +38,8 @@ typedef struct {
 
 /* Reads and updates the boot record. Call before monitor_start. */
 void monitor_boot(void);
+/* Counts uptime from now. Call once, when Otium starts. */
+void monitor_run(void);
 /* Starts sampling, with the runtime whose heap to watch. */
 void monitor_start(const ot_state* rt);
 void monitor_sample(memory_sample* out);

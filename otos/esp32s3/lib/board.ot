@@ -5,7 +5,7 @@ its memory is doing, and how to restart it. Built into otos for the ESP32-S3.
 Also here, from C: (uptime), in seconds; (watchdog! seconds), which restarts
 the board unless it is called again in time, with 0 to stop; (test-screen!), which shows red, green, blue and grey bands in a white
 border; (random-number limit); (wifi-join! name password), which also
-remembers the network, (wifi-rejoin!), (wifi-forget!) and (wifi-scan!), none
+remembers the network, (wifi-rejoin!), which does nothing when there is none, (wifi-forget!) and (wifi-scan!), none
 of which wait; (touch), the (x y) under a finger or nil, once the screen has started;
 and (crash-for-testing!)."
 (ns board)

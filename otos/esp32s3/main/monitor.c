@@ -54,7 +54,11 @@ static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 /* Uptime in seconds when the watchdog bites, or 0. */
 static volatile uint32_t deadline;
 
-static uint32_t uptime(void) { return (uint32_t)(kernel_uptime_ns() / 1000000000u); }
+/* When Otium started. The crash screen can wait for minutes before that, which
+ * mustn't make a crash at startup look like one after a long run. */
+static uint32_t run_start;
+
+static uint32_t uptime(void) { return (uint32_t)(kernel_uptime_ns() / 1000000000u) - run_start; }
 
 static void write_run_record(uint32_t seconds, uint32_t stop) {
   run_record.magic = RECORD_MAGIC;
@@ -121,6 +125,8 @@ void monitor_boot(void) {
   write_run_record(0, STOP_NONE);
   save();
 }
+
+void monitor_run(void) { run_start += uptime(); }
 
 void monitor_stopping(stop_kind stop) {
   deadline = 0;

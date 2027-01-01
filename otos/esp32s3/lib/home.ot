@@ -33,6 +33,8 @@ for tools/otium-dev on a computer. It asks for the token the screen shows."
 
 (defonce main-window nil)
 
+(defonce watcher nil)
+
 (def (show! screen)
   (put! state :screen screen :message nil)
   nil)
@@ -305,10 +307,12 @@ stops it and leaves the REPL."
   (if ((board/boot-info) :safe-mode)
       (put! state :message "Safe mode, after a crash: Wi-Fi, development mode and the app weren't started")
       (begin
-        (attempt (fn () (when ((board/wifi) :name) (board/wifi-rejoin!))))
+        (attempt board/wifi-rejoin!)
         (when (settings :development) (attempt development!))
         (when (file-exists? APP-FILE) (attempt start-app!))))
   (set! main-window (window/open {:width WIDTH :height HEIGHT}))
   (ui/set-view! main-window (fn () (view)))
-  (thread/daemon! (thread/spawn-named :home-watch watch!))
+  ;; One may be left from a run that ^C stopped.
+  (when watcher (thread/kill! watcher))
+  (set! watcher (thread/daemon! (thread/spawn-named :home-watch watch!)))
   (window/run))

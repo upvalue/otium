@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""run-tests KERNEL FILE: type an Otium test file into the kernel's REPL on
+QEMU, a line at a time, and fail unless it reports that its checks passed."""
+import subprocess
+import sys
+import threading
+import time
+
+LIMIT = 50  # Seconds for the whole run.
+
+kernel, path = sys.argv[1:]
+machine = subprocess.Popen(
+    ['qemu-system-arm', '-machine', 'mps2-an505', '-nographic', '-no-reboot', '-kernel', kernel],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+output = bytearray()
+threading.Thread(target=lambda: [output.extend(c) for c in iter(lambda: machine.stdout.read1(4096), b'')],
+                 daemon=True).start()
+deadline = time.monotonic() + LIMIT
+
+
+def wait(done):
+    while not done():
+        if time.monotonic() > deadline or machine.poll() is not None:
+            sys.exit(f'{output.decode(errors="replace")[-3000:]}\n{path}: no answer')
+        time.sleep(0.0001)
+
+
+def send(chunk):
+    before = len(output)
+    machine.stdin.write(chunk)
+    machine.stdin.flush()
+    wait(lambda: len(output) >= before + len(chunk))
+
+
+try:
+    wait(lambda: b'ot> ' in output)
+    for line in open(path):
+        line = line.strip()
+        if not line or line.startswith(';'):
+            continue
+        # The UART drops what its small buffer can't hold, so send a little at
+        # a time and wait for the line editor to echo it.
+        line = line.encode()
+        # One byte at a time: the kernel's UART handler can miss the interrupt
+        # for a byte that arrives while it is taking the last.
+        for at in range(len(line)):
+            send(line[at:at + 1])
+        machine.stdin.write(b'\n')
+        before = len(output)
+        machine.stdin.flush()
+        # Each line ends in a new prompt, except one that ends the run.
+        wait(lambda: len(output) > before and
+             (output.endswith((b'ot> ', b'..> ')) or b'FAIL' in output[before:]))
+    wait(lambda: b'checks passed' in output or b'checks failed' in output or b'FAIL' in output)
+    time.sleep(0.2)
+finally:
+    machine.kill()
+text = output.decode(errors='replace')
+failed = 'checks passed' not in text or 'FAIL' in text or 'error:' in text
+print(text[-3000:] if failed else next(l for l in text.splitlines() if 'checks passed' in l))
+sys.exit(failed)

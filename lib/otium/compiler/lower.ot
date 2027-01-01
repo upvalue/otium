@@ -67,6 +67,8 @@
 
 (def kind-record 11)
 
+(def kind-integer 13)
+
 (def offset-array-data 8)
 
 (def offset-array-length 16)
@@ -183,7 +185,7 @@
 ;; The operand for a constant: an immediate when it is one, else nil.
 (def (immediate value)
   (cond
-    ((int? value) [:fix value])
+    ((int? value) (and (cv/fixnum? value) [:fix value]))
     ((nil? value) [:imm word-nil])
     ((eq? value #t) [:imm word-true])
     ((eq? value #f) [:imm word-false])
@@ -639,8 +641,7 @@
   (and (array? op) (eq? (get op 0) :fix)))
 
 ;; A fixnum operand whose doubled value, the difference its tagged word
-;; makes to a sum, is itself a fixnum: an immediate the compiler can work out.
-;; Doubling a bigger one would wrap in Otium's 63-bit fixnums.
+;; makes to a sum, is itself a fixnum.
 (def (doubles-to-fixnum? op)
   (and (fixnum-operand? op) (< -2305843009213693953 (get op 1) 2305843009213693952)))
 
@@ -723,24 +724,34 @@
           slow)
         builtin)))
 
-(def (fixnum-arithmetic fc name a b r)
+;; Jumps to slow, with a and b as they were, when the result isn't a fixnum.
+;; The last step that can overflow is on the whole tagged word, or on it less
+;; its tag bit, so it overflows exactly then.
+(def (fixnum-arithmetic fc name a b r slow)
   (case name
     ((+)
      (cond
-       ((doubles-to-fixnum? b) (emit! fc [:op2 :add 0 r a [:imm (* 2 (get b 1))]]))
-       ((doubles-to-fixnum? a) (emit! fc [:op2 :add 0 r b [:imm (* 2 (get a 1))]]))
-       (else (emit! fc [:op2 :add 0 r (in-vreg fc a) b]) (emit! fc [:op2 :sub 0 r r [:imm 1]]))))
+       ((doubles-to-fixnum? b) (emit! fc [:op2 :add :overflow r a [:imm (* 2 (get b 1))]]))
+       ((doubles-to-fixnum? a) (emit! fc [:op2 :add :overflow r b [:imm (* 2 (get a 1))]]))
+       (else (let ((x (raw! fc)))
+               (emit! fc [:op2 :sub 0 x (in-vreg fc a) [:imm 1]])
+               (emit! fc [:op2 :add :overflow r x b]))))
+     (emit! fc [:jcond :overflow slow]))
     ((-)
      (if (doubles-to-fixnum? b)
-         (emit! fc [:op2 :sub 0 r a [:imm (* 2 (get b 1))]])
          (begin
-           (emit! fc [:op2 :sub 0 r (in-vreg fc a) b])
-           (emit! fc [:op2 :add 0 r r [:imm 1]]))))
+           (emit! fc [:op2 :sub :overflow r a [:imm (* 2 (get b 1))]])
+           (emit! fc [:jcond :overflow slow]))
+         (let ((x (raw! fc)))
+           (emit! fc [:op2 :sub :overflow x (in-vreg fc a) b])
+           (emit! fc [:jcond :overflow slow])
+           (emit! fc [:op2 :add 0 r x [:imm 1]]))))
     (else (let ((x (raw! fc))
                 (y (raw! fc)))
             (emit! fc [:op2 :sub 0 x a [:imm 1]])
             (emit! fc [:op2 :ashr 0 y b [:imm 1]])
-            (emit! fc [:op2 :mul 0 x x y])
+            (emit! fc [:op2 :mul :overflow x x y])
+            (emit! fc [:jcond :overflow slow])
             (emit! fc [:op2 :add 0 r x [:imm 1]])))))
 
 ;; Where a failed check of an unchecked operation goes, in check mode.
@@ -778,7 +789,7 @@
            (join (label! fc))
            (slow (slow-arithmetic fc name a b r offset join)))
        (both-fixnums fc a b slow)
-       (fixnum-arithmetic fc name a b r)
+       (fixnum-arithmetic fc name a b r slow)
        (emit! fc [:label join])
        r))
     ;; Unchecked operations the types pass proved safe. Check mode keeps the
@@ -797,9 +808,12 @@
     ((%fx+ %fx- %fx*)
      (let ((a (operand fc (get args 0)))
            (b (operand fc (get args 1)))
-           (r (vreg! fc)))
+           (r (vreg! fc))
+           (join (label! fc))
+           (name (known/checked-name name)))
        (when options/check-mode (both-fixnums fc a b (proof-trap fc offset)))
-       (fixnum-arithmetic fc (known/checked-name name) a b r)
+       (fixnum-arithmetic fc name a b r (slow-builtin fc name [a b] r offset join))
+       (emit! fc [:label join])
        r))
     ((%fx< %fx<= %fx> %fx>= %fx=) (boolean fc (fn (otherwise) (test-primitive fc name args otherwise offset))))
     ((< <= > >= =) (boolean fc (fn (otherwise) (test-primitive fc name args otherwise offset))))
@@ -1029,16 +1043,25 @@
         (test (get inline-tests (get node 2))))
     (case test
       ((:nil) (emit! fc [:cmpj :ne x [:imm word-nil] otherwise]))
-      ((:int) (emit! fc [:op2u :and :zero x [:imm 1]]) (emit! fc [:jcond :zero otherwise]))
+      ((:int)
+       (let ((yes (label! fc)))
+         (emit! fc [:op2u :and :zero x [:imm 1]])
+         (emit! fc [:jcond :nonzero yes])
+         (kind-check fc x kind-integer otherwise)
+         (emit! fc [:label yes])))
       ((:char)
        (let ((t (raw! fc)))
          (emit! fc [:op2 :and 0 t x [:imm 255]])
          (emit! fc [:cmpj :ne t [:imm 22] otherwise])))
       ((:number)
-       (let ((yes (label! fc)))
+       (let ((yes (label! fc))
+             (integer (label! fc)))
          (emit! fc [:op2u :and :zero x [:imm 1]])
          (emit! fc [:jcond :nonzero yes])
-         (float-check fc x otherwise)
+         (float-check fc x integer)
+         (emit! fc [:jump yes])
+         (emit! fc [:label integer])
+         (kind-check fc x kind-integer otherwise)
          (emit! fc [:label yes])))
       (else (kind-check fc x test otherwise)))))
 
@@ -1132,8 +1155,8 @@
              (in-vreg fc op)))
        (arguments fc (get node 4))))
 
-;; + - * of three or more, and - of one, inline when all are fixnums. The
-;; builtin takes the rest at once, since one float makes it add them all as
+;; + - * of three or more, and - of one, inline when all are fixnums and so
+;; is each step. The builtin takes the rest at once, since one float makes it add them all as
 ;; floats.
 (def (fixnum-chain fc node offset)
   (let ((name (get node 2))
@@ -1151,7 +1174,7 @@
               (to (if last
                       r
                       (vreg! fc))))
-          (fixnum-arithmetic fc name acc (get terms i) to)
+          (fixnum-arithmetic fc name acc (get terms i) to slow)
           (unless last (loop to (+ i 1))))))
     (or-builtin fc name ops r offset slow join)
     r))

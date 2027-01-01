@@ -120,6 +120,7 @@ static uint32_t hash_within(ot_value key, unsigned* pairs) {
     memcpy(&bits, &d, sizeof(bits));
     return mix(bits);
   }
+  if (kind == K_INTEGER) return mix(oti_integer_hash(key));
   return mix(((uint64_t)kind << 32) | object_identity(key));
 }
 
@@ -137,7 +138,8 @@ static inline uint32_t hash(ot_value key) {
 static inline bool structural(ot_value key) {
   if (!value_is_ptr(key)) return false;
   unsigned kind = object_kind(key);
-  return kind == K_STRING || kind == K_SYMBOL || kind == K_FLOAT || kind == K_PAIR;
+  return kind == K_STRING || kind == K_SYMBOL || kind == K_FLOAT || kind == K_PAIR ||
+         kind == K_INTEGER;
 }
 
 /* OT_TRUE or OT_FALSE as a stored key matches a structural one, as equal?
@@ -148,6 +150,7 @@ static ot_value key_equal(ot_state* rt, ot_value stored, ot_value key) {
   unsigned kind = object_kind(key);
   if (object_kind(stored) != kind) return OT_FALSE;
   if (kind == K_PAIR) return oti_equal(rt, stored, key, true);
+  if (kind == K_INTEGER) return ot_bool(oti_integer_equal(stored, key));
   if (kind == K_FLOAT) {
     double x = oti_as_float(stored)->value, y = oti_as_float(key)->value;
     return ot_bool(x == y || (x != x && y != y));
@@ -475,18 +478,19 @@ BUILTIN(table_apply) { return oti_fail(rt, "apply called as a plain builtin"); }
 BUILTIN(table_scan) {
   if (!oti_kind(rt->stack[first], K_TABLE))
     return oti_fail_type(rt, "table-scan", "a table", rt->stack[first]);
-  if (!ot_is_int(rt->stack[first + 1]))
+  if (!oti_is_integer(rt->stack[first + 1]))
     return oti_fail_type(rt, "table-scan", "a revision", rt->stack[first + 1]);
-  if (!ot_is_int(rt->stack[first + 2]))
+  if (!oti_is_integer(rt->stack[first + 2]))
     return oti_fail_type(rt, "table-scan", "an offset", rt->stack[first + 2]);
-  intptr_t expected = ot_to_int(rt->stack[first + 1]), start = ot_to_int(rt->stack[first + 2]);
+  int64_t expected = oti_integer_value(rt->stack[first + 1]);
+  intptr_t start = oti_index_value(rt->stack[first + 2]);
   uint32_t revision = oti_as_table(rt->stack[first])->revision;
   if (start < 0 || (size_t)start > oti_as_table(rt->stack[first])->used)
     return oti_fail(rt, "invalid table scan offset");
-  if (expected != -1 && expected != (intptr_t)revision)
+  if (expected != -1 && expected != (int64_t)revision)
     return oti_fail(rt, "table changed; restart scan");
   size_t base = rt->sp, at = (size_t)start, scanned = 0;
-  oti_push(rt, ot_int((intptr_t)revision));
+  oti_push(rt, oti_integer(rt, revision));
   oti_push(rt, OT_NIL);
   oti_push(rt, OT_NIL);
   oti_push(rt, OT_NIL);

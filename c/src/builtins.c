@@ -77,8 +77,8 @@ bool oti_builtins(ot_state* rt) {
 }
 
 bool oti_number(ot_state* rt, const char* who, ot_value v, double* out) {
-  if (ot_is_int(v)) {
-    *out = (double)ot_to_int(v);
+  if (oti_is_integer(v)) {
+    *out = oti_integer_double(v);
     return true;
   }
   if (oti_kind(v, K_FLOAT)) {
@@ -90,7 +90,7 @@ bool oti_number(ot_state* rt, const char* who, ot_value v, double* out) {
 
 /* Record E0401 unless v is a number, naming the operator. */
 static bool number_operand(ot_state* rt, const oti_builtin_def* self, ot_value v) {
-  if (ot_is_int(v) || oti_kind(v, K_FLOAT)) return true;
+  if (oti_is_integer(v) || oti_kind(v, K_FLOAT)) return true;
   unsigned id = self->id;
   const char* what = id == B_DIV                                            ? "int or float"
                      : id == B_LT || id == B_LE || id == B_GT || id == B_GE ? "a real number"
@@ -100,79 +100,41 @@ static bool number_operand(ot_state* rt, const oti_builtin_def* self, ot_value v
 
 BUILTIN(arithmetic) {
   unsigned id = self->id;
-  intptr_t integer = id == B_MUL || id == B_DIV ? 1 : 0;
-  double real = 0;
+  /* While every number so far is an integer, total has the answer so far. */
+  ot_value total = ot_int(id == B_MUL || id == B_DIV ? 1 : 0);
+  double real = id == B_MUL || id == B_DIV ? 1 : 0;
   bool exact = !(id == B_DIV && count == 1);
   for (size_t j = 0; j < count; j++) {
-    if (!ot_is_int(rt->stack[first + j])) {
-      double ignored;
-      if (!number_operand(rt, self, rt->stack[first + j]) ||
-          !oti_number(rt, self->name, rt->stack[first + j], &ignored))
-        return 0;
-      exact = false;
-    }
+    if (!number_operand(rt, self, rt->stack[first + j])) return 0;
+    exact &= oti_is_integer(rt->stack[first + j]);
   }
-  if (!exact) real = (double)integer;
   size_t i = 0;
   if ((id == B_SUB || id == B_DIV) && count > 1) {
-    ot_value v = rt->stack[first];
-    if (exact) integer = ot_to_int(v);
-    else if (!oti_number(rt, self->name, v, &real)) return 0;
+    total = rt->stack[first];
+    if (!exact && !oti_number(rt, self->name, total, &real)) return 0;
     i = 1;
   }
   for (; i < count; i++) {
     ot_value v = rt->stack[first + i];
-    if (exact && ot_is_int(v)) {
-      intptr_t operand = ot_to_int(v), next = 0;
-      uintptr_t bits = 0;
-      switch (id) {
-        case B_ADD: bits = (uintptr_t)integer + (uintptr_t)operand; break;
-        case B_SUB: bits = (uintptr_t)integer - (uintptr_t)operand; break;
-        case B_MUL: bits = (uintptr_t)integer * (uintptr_t)operand; break;
-        case B_DIV:
-          if (!operand) return oti_fail(rt, "division by zero");
-          if (integer % operand) {
-            exact = false;
-            real = (double)integer / (double)operand;
-            continue;
-          }
-          bits = (uintptr_t)(integer / operand);
-          break;
-      }
-      next = ot_to_int((bits << 1) | 1);
-      integer = next;
+    if (id == B_DIV && v == ot_int(0)) return oti_fail(rt, "division by zero");
+    if (exact && id == B_DIV) {
+      if (!oti_integer_divide(rt, total, v, &total, &real)) return 0;
+      exact = total != OT_NIL;
+    } else if (exact) {
+      total = oti_integer_arithmetic(rt, id == B_ADD ? '+' : id == B_SUB ? '-' : '*', total, v);
+      if (!total) return 0;
     } else {
       double operand = 0;
       if (!oti_number(rt, self->name, v, &operand)) return 0;
-      if (exact) {
-        exact = false;
-        real = (double)integer;
-      }
       switch (id) {
         case B_ADD: real += operand; break;
         case B_SUB: real -= operand; break;
         case B_MUL: real *= operand; break;
-        case B_DIV:
-          /* Dividing by integer zero is an error; by 0.0 it follows IEEE. */
-          if (ot_is_int(v) && operand == 0) return oti_fail(rt, "division by zero");
-          real /= operand;
-          break;
+        case B_DIV: real /= operand; break;
       }
     }
   }
-  return exact ? ot_int(integer) : oti_float(rt, real);
-}
-
-/* Compare integers without rounding them through double, including on hosts
- * where long double has no more precision than double. Two means unordered. */
-int oti_integer_real(intptr_t integer, double real) {
-  if (isnan(real)) return 2;
-  if (real < (double)(INTPTR_MIN / 2)) return 1;
-  if (real >= -(double)(INTPTR_MIN / 2)) return -1;
-  intptr_t truncated = (intptr_t)real;
-  if (integer < truncated) return -1;
-  if (integer > truncated) return 1;
-  return (double)truncated < real ? -1 : (double)truncated > real ? 1 : 0;
+  return exact ? total : oti_float(rt, real);
 }
 
 BUILTIN(compare) {
@@ -185,19 +147,19 @@ BUILTIN(compare) {
   for (size_t i = 0; i < count; i++) {
     ot_value v = rt->stack[first + i];
     double current = 0;
-    if (!number_operand(rt, self, v) || (!ot_is_int(v) && !oti_number(rt, self->name, v, &current)))
+    if (!number_operand(rt, self, v) ||
+        (!oti_is_integer(v) && !oti_number(rt, self->name, v, &current)))
       return 0;
     if (i) {
       int order;
-      if (ot_is_int(previous) && ot_is_int(v)) {
-        intptr_t left = ot_to_int(previous), right = ot_to_int(v);
-        order = left < right ? -1 : left > right ? 1 : 0;
-      } else if (ot_is_int(previous)) order = oti_integer_real(ot_to_int(previous), current);
+      if (oti_is_integer(previous) && oti_is_integer(v)) {
+        order = oti_integer_compare(previous, v);
+      } else if (oti_is_integer(previous)) order = oti_integer_real(previous, current);
       else {
         double left = 0;
         if (!oti_number(rt, self->name, previous, &left)) return 0;
-        if (ot_is_int(v)) {
-          order = oti_integer_real(ot_to_int(v), left);
+        if (oti_is_integer(v)) {
+          order = oti_integer_real(v, left);
           if (order != 2) order = -order;
         } else
           order = isnan(left) || isnan(current) ? 2 : left < current ? -1 : left > current ? 1 : 0;
@@ -281,13 +243,15 @@ ot_value oti_list_from(ot_state* rt, size_t first, size_t count) {
 BUILTIN(remainder_modulo) {
   bool modulo = self->id == B_MODULO;
   ot_value a = rt->stack[first], b = rt->stack[first + 1];
-  if (!ot_is_int(a)) return oti_fail_type(rt, self->name, "an integer", a);
-  if (!ot_is_int(b)) return oti_fail_type(rt, self->name, "an integer", b);
-  intptr_t divisor = ot_to_int(b);
-  if (!divisor) return oti_fail(rt, "division by zero");
-  intptr_t r = ot_to_int(a) % divisor;
-  if (modulo && r && ((r < 0) != (divisor < 0))) r += divisor;
-  return ot_int(r);
+  if (!oti_is_integer(a)) return oti_fail_type(rt, self->name, "an integer", a);
+  if (!oti_is_integer(b)) return oti_fail_type(rt, self->name, "an integer", b);
+  if (b == ot_int(0)) return oti_fail(rt, "division by zero");
+  ot_value r = oti_integer_arithmetic(rt, '%', a, b);
+  b = rt->stack[first + 1];
+  if (!r || !modulo || r == ot_int(0)) return r;
+  bool negative = oti_integer_compare(r, ot_int(0)) < 0;
+  if (negative == (oti_integer_compare(b, ot_int(0)) < 0)) return r;
+  return oti_integer_arithmetic(rt, '+', r, b);
 }
 
 BUILTIN(eq_builtin) { return ot_bool(rt->stack[first] == rt->stack[first + 1]); }
@@ -301,7 +265,7 @@ BUILTIN(nil_builtin) { return ot_bool(rt->stack[first] == OT_NIL); }
 BUILTIN(integer_builtin) {
   ot_value a = rt->stack[first];
   double real;
-  if (ot_is_int(a)) return OT_TRUE;
+  if (oti_is_integer(a)) return OT_TRUE;
   if (!oti_kind(a, K_FLOAT)) return OT_FALSE;
   real = oti_as_float(a)->value;
   return ot_bool(isfinite(real) && trunc(real) == real);
@@ -309,7 +273,7 @@ BUILTIN(integer_builtin) {
 
 BUILTIN(number_builtin) {
   ot_value a = rt->stack[first];
-  return ot_bool(ot_is_int(a) || oti_kind(a, K_FLOAT));
+  return ot_bool(oti_is_integer(a) || oti_kind(a, K_FLOAT));
 }
 
 BUILTIN(cons_builtin) {

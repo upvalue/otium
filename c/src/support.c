@@ -35,13 +35,14 @@ BUILTIN(support_string_append) { return oti_bytes_append(rt, K_STRING, first, co
 
 BUILTIN(support_number_string) {
   ot_value v = rt->stack[first];
-  char buffer[128];
-  int n;
-  if (ot_is_int(v)) n = snprintf(buffer, sizeof(buffer), "%" PRIdPTR, ot_to_int(v));
-  else if (oti_kind(v, K_FLOAT)) {
-    n = (int)oti_format_float(oti_as_float(v)->value, buffer, sizeof(buffer));
-  } else return oti_fail_type(rt, "number->string", "a number", v);
-  return oti_text(rt, K_STRING, buffer, (size_t)n);
+  if (!oti_is_integer(v) && !oti_kind(v, K_FLOAT))
+    return oti_fail_type(rt, "number->string", "a number", v);
+  oti_out out = {0};
+  oti_print(rt, &out, v, false);
+  ot_value text = out.failed ? oti_fail(rt, "out of host memory")
+                             : oti_text(rt, K_STRING, oti_out_data(&out), out.length);
+  oti_out_free(&out);
+  return text;
 }
 
 enum { IS_INT, IS_CHAR, IS_BOOLEAN, IS_LIST, IS_PROCEDURE };
@@ -50,7 +51,7 @@ enum { IS_INT, IS_CHAR, IS_BOOLEAN, IS_LIST, IS_PROCEDURE };
 BUILTIN(support_type_p) {
   ot_value v = rt->stack[first];
   switch (self->op) {
-    case IS_INT: return ot_bool(ot_is_int(v));
+    case IS_INT: return ot_bool(oti_is_integer(v));
     case IS_CHAR: return ot_bool((v & 255) == TAG_CHAR);
     case IS_BOOLEAN: return ot_bool(v == OT_TRUE || v == OT_FALSE);
     case IS_LIST: return ot_bool(oti_list_length(v) < OTI_CYCLIC);
@@ -208,7 +209,7 @@ EXPORT_BUILTIN(oti_string_length_builtin) {
 BUILTIN(support_string_ref) {
   ot_value v = rt->stack[first];
   if (!oti_kind(v, K_STRING)) return oti_fail_type(rt, "string-ref", "a string", v);
-  if (!ot_is_int(rt->stack[first + 1]))
+  if (!oti_is_integer(rt->stack[first + 1]))
     return oti_fail_type(rt, "string-ref", "a string index", rt->stack[first + 1]);
   ot_value c = oti_string_get(v, rt->stack[first + 1], OT_NIL);
   return c == OT_NIL ? oti_fail(rt, "string index out of bounds") : c;
@@ -219,12 +220,12 @@ BUILTIN(support_substring) {
   if (!oti_kind(v, K_STRING)) return oti_fail_type(rt, "substring", "a string", v);
   size_t n;
   const char* s = oti_text_bytes(v, &n);
-  if (!ot_is_int(rt->stack[first + 1]))
+  if (!oti_is_integer(rt->stack[first + 1]))
     return oti_fail_type(rt, "substring", "a string index", rt->stack[first + 1]);
-  intptr_t start = ot_to_int(rt->stack[first + 1]);
-  if (count == 3 && !ot_is_int(rt->stack[first + 2]))
+  intptr_t start = oti_index_value(rt->stack[first + 1]);
+  if (count == 3 && !oti_is_integer(rt->stack[first + 2]))
     return oti_fail_type(rt, "substring", "a string index", rt->stack[first + 2]);
-  intptr_t end = count == 3 ? ot_to_int(rt->stack[first + 2]) : INTPTR_MAX;
+  intptr_t end = count == 3 ? oti_index_value(rt->stack[first + 2]) : INTPTR_MAX;
   if (start < 0) start = 0;
   if (end < start) end = start;
   size_t a = oti_utf8_offset(s, n, (size_t)start);
@@ -238,11 +239,12 @@ BUILTIN(support_text_chunk) {
   ot_value source = rt->stack[first];
   if (!(oti_kind(source, K_STRING) || oti_kind(source, K_SYMBOL) || oti_kind(source, K_KEYWORD)))
     return oti_fail_type(rt, "text-chunk", "a string, symbol or keyword", source);
-  if (!ot_is_int(rt->stack[first + 1]))
+  if (!oti_is_integer(rt->stack[first + 1]))
     return oti_fail_type(rt, "text-chunk", "a byte offset", rt->stack[first + 1]);
-  if (!ot_is_int(rt->stack[first + 2]))
+  if (!oti_is_integer(rt->stack[first + 2]))
     return oti_fail_type(rt, "text-chunk", "a byte budget", rt->stack[first + 2]);
-  intptr_t offset = ot_to_int(rt->stack[first + 1]), budget = ot_to_int(rt->stack[first + 2]);
+  intptr_t offset = oti_index_value(rt->stack[first + 1]),
+           budget = oti_index_value(rt->stack[first + 2]);
   size_t n = oti_bytes_length(source);
   if (offset < 0 || (size_t)offset > n || budget < 4 || budget > 4096)
     return oti_fail(rt, "invalid text chunk bounds (budget 4..4096)");

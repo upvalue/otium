@@ -4,15 +4,34 @@
 #include "otium.h"
 #include <assert.h>
 
-/* These operations require integer operands. False reports fixnum overflow. */
+/* The integers that fit in a tagged word; integers.c has the rest.
+ * OTIUM_SMALL_INTS keeps to those a 32-bit word holds, to test the others. */
+#ifdef OTIUM_SMALL_INTS
+#define OTI_IMMEDIATE_MIN (-((intptr_t)1 << 30))
+#define OTI_IMMEDIATE_MAX (((intptr_t)1 << 30) - 1)
+#else
+#define OTI_IMMEDIATE_MIN (INTPTR_MIN / 2)
+#define OTI_IMMEDIATE_MAX (INTPTR_MAX / 2)
+#endif
+
+/* Tagged words can be added and multiplied as they are when overflowing the
+ * word is the same as not fitting in it. */
+#if OTIUM_FAST_INT_REPR && !defined(OTIUM_SMALL_INTS)
+#define OTI_WORD_ARITHMETIC 1
+#else
+#define OTI_WORD_ARITHMETIC 0
+#endif
+
+/* These operations require immediate operands. False means that the answer
+ * isn't one. */
 static inline bool value_int_add(ot_value a, ot_value b, ot_value* out) {
   intptr_t n;
-#if OTIUM_FAST_INT_REPR
+#if OTI_WORD_ARITHMETIC
   if (__builtin_add_overflow(ot_int_bits(a), ot_int_bits(b) - 1, &n)) return false;
   *out = (ot_value)n;
 #else
-  if (__builtin_add_overflow(ot_to_int(a), ot_to_int(b), &n) || n < INTPTR_MIN / 2 ||
-      n > INTPTR_MAX / 2)
+  if (__builtin_add_overflow(ot_to_int(a), ot_to_int(b), &n) || n < OTI_IMMEDIATE_MIN ||
+      n > OTI_IMMEDIATE_MAX)
     return false;
   *out = ot_int(n);
 #endif
@@ -21,12 +40,12 @@ static inline bool value_int_add(ot_value a, ot_value b, ot_value* out) {
 
 static inline bool value_int_sub(ot_value a, ot_value b, ot_value* out) {
   intptr_t n;
-#if OTIUM_FAST_INT_REPR
+#if OTI_WORD_ARITHMETIC
   if (__builtin_sub_overflow(ot_int_bits(a), ot_int_bits(b) - 1, &n)) return false;
   *out = (ot_value)n;
 #else
-  if (__builtin_sub_overflow(ot_to_int(a), ot_to_int(b), &n) || n < INTPTR_MIN / 2 ||
-      n > INTPTR_MAX / 2)
+  if (__builtin_sub_overflow(ot_to_int(a), ot_to_int(b), &n) || n < OTI_IMMEDIATE_MIN ||
+      n > OTI_IMMEDIATE_MAX)
     return false;
   *out = ot_int(n);
 #endif
@@ -35,12 +54,12 @@ static inline bool value_int_sub(ot_value a, ot_value b, ot_value* out) {
 
 static inline bool value_int_mul(ot_value a, ot_value b, ot_value* out) {
   intptr_t n;
-#if OTIUM_FAST_INT_REPR
+#if OTI_WORD_ARITHMETIC
   if (__builtin_mul_overflow(ot_int_bits(a) - 1, ot_to_int(b), &n)) return false;
   *out = (ot_value)n | 1;
 #else
-  if (__builtin_mul_overflow(ot_to_int(a), ot_to_int(b), &n) || n < INTPTR_MIN / 2 ||
-      n > INTPTR_MAX / 2)
+  if (__builtin_mul_overflow(ot_to_int(a), ot_to_int(b), &n) || n < OTI_IMMEDIATE_MIN ||
+      n > OTI_IMMEDIATE_MAX)
     return false;
   *out = ot_int(n);
 #endif

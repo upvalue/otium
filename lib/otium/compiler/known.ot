@@ -119,7 +119,7 @@
 
 (defknown integer? (any) boolean :flags (:foldable :flushable :direct))
 
-(defknown int? (any) boolean :flags (:foldable :flushable :direct) :narrows fixnum)
+(defknown int? (any) boolean :flags (:foldable :flushable :direct) :narrows integer)
 
 (defknown float? (any) boolean :flags (:foldable :flushable :direct) :narrows float)
 
@@ -184,15 +184,15 @@
 
 (defknown inexact (number) float :flags (:foldable :flushable-if-typed :direct))
 
-(defknown bitwise-and rest fixnum :flags (:foldable :direct))
+(defknown bitwise-and rest integer :flags (:foldable :direct))
 
-(defknown bitwise-ior rest fixnum :flags (:foldable :direct))
+(defknown bitwise-ior rest integer :flags (:foldable :direct))
 
-(defknown bitwise-xor rest fixnum :flags (:foldable :direct))
+(defknown bitwise-xor rest integer :flags (:foldable :direct))
 
-(defknown bitwise-not (fixnum) fixnum :flags (:foldable :flushable-if-typed :direct))
+(defknown bitwise-not (integer) integer :flags (:foldable :flushable-if-typed :direct))
 
-(defknown bitwise-arithmetic-shift (fixnum fixnum) fixnum :flags (:foldable :direct))
+(defknown bitwise-arithmetic-shift (integer integer) integer :flags (:foldable :direct))
 
 ;; --- Collections -----------------------------------------------------------------
 

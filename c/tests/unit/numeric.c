@@ -26,14 +26,14 @@ TEST(integer_and_float_boundaries) {
   ot_state* rt = new_runtime(32768, 8192);
   ot_gc_stress(rt, true);
   const char* checks[] = {
-      "(= (+ 4611686018427387903 1) -4611686018427387904)",
-      "(= (- -4611686018427387904 1) 4611686018427387903)",
-      "(= (* 4611686018427387903 4) -4)",
-      "(= (abs -4611686018427387904) -4611686018427387904)",
-      "(= (quotient -4611686018427387904 -1) -4611686018427387904)",
-      "(= (/ -4611686018427387904 -1) -4611686018427387904)",
-      "(= (expt 2 62) -4611686018427387904)",
-      "(= (expt 2 63) 0)",
+      "(= (+ 4611686018427387903 1) 4611686018427387904)",
+      "(= (- -4611686018427387904 1) -4611686018427387905)",
+      "(= (* 4611686018427387903 4) 18446744073709551612)",
+      "(= (abs -4611686018427387904) 4611686018427387904)",
+      "(= (quotient -4611686018427387904 -1) 4611686018427387904)",
+      "(= (/ -4611686018427387904 -1) 4611686018427387904)",
+      "(= (expt 2 62) 4611686018427387904)",
+      "(= (expt 2 64) 18446744073709551616)",
       "(= (expt 0 0) 1)",
       "(= (expt -1 4611686018427387903) -1)",
       "(= (min 9007199254740993 9007199254740992) 9007199254740992)",
@@ -48,28 +48,19 @@ TEST(integer_and_float_boundaries) {
       "(= (bitwise-arithmetic-shift -1 62) -4611686018427387904)",
       "(= (bitwise-arithmetic-shift -3 -1) -2)",
       "(= (bitwise-arithmetic-shift -4611686018427387904 -4611686018427387904) -1)",
+      "(= (exact 4611686018427387904.0) 4611686018427387904)",
+      "(= (floor -4611686018427388928.0) -4611686018427388928)",
+      "(= (bitwise-arithmetic-shift 1 62) 4611686018427387904)",
       "(= (round -2.5) -3)",
       "(= (round 2.5) 3)",
       "(and (float? (/ 1)) (= (/ 1) 1.0))",
       "(= (atan 0 -1) (acos -1))"};
   for (size_t i = 0; i < sizeof(checks) / sizeof(*checks); i++) check_true(rt, checks[i]);
-  const char* bad[] = {"(exact 2.5)",
-                       "(exact (exp 1000))",
-                       "(exact (sqrt -1))",
-                       "(exact 4611686018427387904.0)",
-                       "(floor 4611686018427387904.0)",
-                       "(floor -4611686018427388928.0)",
-                       "(quotient 1 0)",
-                       "(quotient 1.0 1)",
-                       "(min)",
-                       "(max 1 #f)",
-                       "(exact? #f)",
-                       "(atan)",
-                       "(atan 1 2 3)",
-                       "(bitwise-and 1.0)",
-                       "(bitwise-arithmetic-shift 1 62)",
-                       "(bitwise-arithmetic-shift -1 63)",
-                       "(bitwise-arithmetic-shift 1 4611686018427387903)"};
+  const char* bad[] = {
+      "(exact 2.5)",    "(exact (exp 1000))", "(exact (sqrt -1))",
+      "(quotient 1 0)", "(quotient 1.0 1)",   "(min)",
+      "(max 1 #f)",     "(exact? #f)",        "(atan)",
+      "(atan 1 2 3)",   "(bitwise-and 1.0)",  "(bitwise-arithmetic-shift 1 4611686018427387903)"};
   /* Any message will do; check_error also checks that the runtime recovers. */
   for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) check_error(rt, bad[i], "");
   ot_destroy(rt);

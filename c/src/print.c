@@ -112,8 +112,8 @@ static void print_value(ot_state* rt, oti_out* out, ot_value v, unsigned depth) 
     oti_puts(out, "...");
     return;
   }
-  if (ot_is_int(v)) {
-    oti_putf(out, "%" PRIdPTR, ot_to_int(v));
+  if (oti_is_integer(v)) {
+    oti_put_integer(out, v);
     return;
   }
   if (v == OT_NIL) oti_puts(out, "nil");

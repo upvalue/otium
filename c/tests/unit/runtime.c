@@ -87,9 +87,9 @@ TEST(core_evaluation) {
   check_error(rt, "((fn (x) x) 1 2)", "arguments");
   check_error(rt, "(+ 1 #f)", "number");
   check_error(rt, "(/ 1 0)", "zero");
-  check_int(rt, "(+ 4611686018427387903 1)", -4611686018427387904);
-  check_int(rt, "(* 4611686018427387903 4)", -4);
-  check_error(rt, "4611686018427387904", "immediate range");
+  check_true(rt, "(= (+ 4611686018427387903 1) 4611686018427387904)");
+  check_true(rt, "(= (* 4611686018427387903 4) 18446744073709551612)");
+  check_true(rt, "(= 4611686018427387904 (- -4611686018427387904))");
   check_error(rt, "(let () (def x y) (def y 2) x)", "uninitialized");
   check_error(rt, "(let () (if #f (begin (def x 1))) ((fn () x)))", "definition is only allowed");
   check_error(rt, "(+ 1 (def invalid 2))", "definition is only allowed");

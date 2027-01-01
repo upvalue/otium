@@ -145,8 +145,8 @@ ot_value ot_make_list(ot_state* rt, const ot_value* items, size_t count) {
 }
 
 bool ot_number_value(ot_value v, double* out) {
-  if (ot_is_int(v)) {
-    *out = (double)ot_to_int(v);
+  if (oti_is_integer(v)) {
+    *out = oti_integer_double(v);
     return true;
   }
   if (!oti_kind(v, K_FLOAT)) return false;

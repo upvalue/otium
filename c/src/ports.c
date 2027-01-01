@@ -1060,18 +1060,17 @@ static bool input_port(ot_state* rt, const oti_builtin_def* self, size_t first, 
  * read passes to every call after %port-position: 1 if so, and -1 when
  * position isn't one. */
 static int moved(ot_state* rt, const char* who, ot_value live[2], ot_value position) {
-  size_t expected;
-  if (!oti_natural(position, &expected)) {
+  if (!oti_is_integer(position) || oti_integer_value(position) < 0) {
     oti_type_error(rt, who, "a port position", position);
     return -1;
   }
-  return port_object(live[0])->position != expected;
+  return port_object(live[0])->position != (uint64_t)oti_integer_value(position);
 }
 
 /* (%port-position port): the number of bytes read from port so far. */
 PORT_BUILTIN(port_position) {
   if (!input_port(rt, self, first, live)) return 0;
-  return ot_int((intptr_t)port_object(live[0])->position);
+  return oti_integer(rt, (int64_t)port_object(live[0])->position);
 }
 
 /* (%port-fill port need): read until at least need bytes are buffered past

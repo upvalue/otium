@@ -34,6 +34,7 @@ static const struct {
     [K_THREAD] = {":thread", C_OTHER, false},
     [K_WAITQ] = {":wait-queue", C_OTHER, false},
     [K_TIMER] = {":timer", C_OTHER, false},
+    [K_INTEGER] = {":int", C_NUMBER, false},
 };
 
 #define KIND_COUNT (sizeof(kinds) / sizeof(*kinds))
@@ -43,7 +44,7 @@ static const char* type_name(ot_value value) {
   if (value == OT_EMPTY) return ":null";
   if (value == OT_TRUE || value == OT_FALSE) return ":boolean";
   if (value == OT_EOF) return ":eof";
-  if (ot_is_int(value)) return ":int";
+  if (oti_is_integer(value)) return ":int";
   if ((value & 255) == TAG_CHAR) return ":char";
   if ((value & 255) == TAG_BUILTIN) return ":function";
   unsigned kind = value_is_ptr(value) ? object_kind(value) : 0;
@@ -125,8 +126,8 @@ static ot_value arity_mask(ot_state* rt, ot_value value) {
     high = (unsigned)(fn->arity + fn->optional);
     any = fn->rest;
   }
-  if (any) return ot_int(-((intptr_t)1 << low));
-  return ot_int((((intptr_t)1 << (high - low + 1)) - 1) << low);
+  if (any) return oti_integer(rt, -((int64_t)1 << low));
+  return oti_integer(rt, (((int64_t)1 << (high - low + 1)) - 1) << low);
 }
 
 /* (%cell-info cell [space]): [namespace name kind public? doc arity-mask value

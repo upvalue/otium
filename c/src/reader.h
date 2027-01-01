@@ -9,6 +9,7 @@ typedef enum {
   AST_NIL,
   AST_BOOL,
   AST_INT,
+  AST_BIG_INT, /* Past 64 bits: as.text is how it was written. */
   AST_FLOAT,
   AST_CHAR,
   AST_STRING,

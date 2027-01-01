@@ -187,10 +187,11 @@
 (def (fold off name args)
   (when (and (known/flag? name :foldable) (all? const? args))
     (let ((values (map (fn (a) (get a 2)) (array-to-list args))))
-      ;; Strings and floats can be equal without being one object; which
-      ;; ones are depends on how literals are stored.
+      ;; Strings, floats and big integers can be equal without being one
+      ;; object; which ones are depends on how literals are stored.
       (when (and (all? atom? (list-to-array values))
-                 (not (and (eq? name 'eq?) (find (fn (v) (or (string? v) (float? v))) values))))
+                 (not (and (eq? name 'eq?)
+                           (find (fn (v) (or (string? v) (float? v) (and (int? v) (not (cv/small-int? v))))) values))))
         (let ((result (try
                         [(apply (procedure-of name) values)]
                         (catch _ nil))))

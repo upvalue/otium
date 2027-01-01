@@ -2,6 +2,8 @@ option('runtime_checks', type: 'combo', choices: ['none', 'kinds', 'roots'], val
   description: 'kinds checks the kind behind object casts; roots also moves the heap and stack so missed roots fault')
 option('gc_profile', type: 'combo', choices: ['auto', 'large', 'small'], value: 'auto',
   description: 'Collector block and line sizes; auto picks large on 64-bit and small on 32-bit')
+option('small_ints', type: 'boolean', value: false,
+  description: 'Keep only 31-bit integers in tagged words, as 32-bit targets do, to test the heap ones; turns native code off')
 option('vm_switch', type: 'boolean', value: false,
   description: 'Build the VM with portable switch dispatch instead of computed goto')
 option('ui', type: 'feature', value: 'auto', description: 'SDL3, HarfBuzz, FreeType and Yoga UI bridge')

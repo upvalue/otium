@@ -82,10 +82,10 @@ char* oti_strndup(ot_state* rt, const char* s, size_t n) {
 }
 
 ot_value oti_string_get(ot_value string, ot_value key, ot_value fallback) {
-  if (!ot_is_int(key) || ot_to_int(key) < 0) return fallback;
-  size_t n;
+  size_t n, index;
+  if (!oti_natural(key, &index)) return fallback;
   const char* s = oti_text_bytes(string, &n);
-  size_t at = oti_utf8_offset(s, n, (size_t)ot_to_int(key));
+  size_t at = oti_utf8_offset(s, n, index);
   if (at == n) return fallback;
   uint32_t cp;
   oti_utf8_next(s, n, at, &cp);
@@ -258,9 +258,7 @@ BUILTIN(string_to_number) {
   oti_ast* form = oti_reader_one(&reader);
   ot_value result = OT_NIL;
   if (form && !reader.error) {
-    if (form->kind == AST_INT && form->as.integer >= INTPTR_MIN / 2 &&
-        form->as.integer <= INTPTR_MAX / 2)
-      result = ot_int((intptr_t)form->as.integer);
+    if (form->kind == AST_INT || form->kind == AST_BIG_INT) result = oti_ast_integer(rt, form);
     else if (form->kind == AST_FLOAT) result = oti_float(rt, form->as.real);
   }
   oti_reader_destroy(&reader);
@@ -269,8 +267,9 @@ BUILTIN(string_to_number) {
 
 BUILTIN(string_integer_char) {
   ot_value value = rt->stack[first];
-  if (!ot_is_int(value)) return oti_fail_type(rt, "integer->char", "an integer code point", value);
-  intptr_t cp = ot_to_int(value);
+  if (!oti_is_integer(value))
+    return oti_fail_type(rt, "integer->char", "an integer code point", value);
+  intptr_t cp = oti_index_value(value);
   if (cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
     return oti_fail(rt, "invalid character code point");
   return ((ot_value)cp << 8) | TAG_CHAR;

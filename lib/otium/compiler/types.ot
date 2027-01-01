@@ -44,6 +44,9 @@
 
 (def t-array 2048)
 
+;; An integer too big for a machine word, which is an object.
+(def t-bignum 4096)
+
 ;; table, closure, record, instance and other: values are never proven to be
 ;; one of these, so they only appear as part of any.
 (def t-any 131071)
@@ -52,12 +55,15 @@
 
 (def t-boolean (bitwise-ior t-true t-false))
 
-(def t-number (bitwise-ior t-fixnum t-float))
+(def t-integer (bitwise-ior t-fixnum t-bignum))
+
+(def t-number (bitwise-ior t-integer t-float))
 
 ;; Types by the names known.ot uses. Names not here are any.
 (def- named
   {'any t-any
    'fixnum t-fixnum
+   'integer t-integer
    'float t-float
    'number t-number
    'empty t-empty
@@ -86,7 +92,10 @@
 
 (def (constant-type value)
   (cond
-    ((int? value) t-fixnum)
+    ((int? value)
+     (if (cv/fixnum? value)
+         t-fixnum
+         t-bignum))
     ((float? value) t-float)
     ((null? value) t-empty)
     ((nil? value) t-nil)
@@ -218,7 +227,8 @@
     ((= t t-any) "not known")
     ((= t t-fixnum) "a fixnum")
     ((= t t-float) "a float")
-    ((= t t-number) "a number, fixnum or float")
+    ((= t t-integer) "an integer of any size")
+    ((= t t-number) "a number, integer or float")
     ((within? t t-number) "a number")
     ((= (meet t t-number) 0) "never a number")
     (else "not known to be a fixnum")))
@@ -347,7 +357,6 @@
     ((= (meet t n) 0) t-false)
     (else t-boolean)))
 
-;; Fixnum arithmetic wraps, so its result is a fixnum.
 (def (all-fixnums? types)
   (let loop ((i 0)) (or (= i (length types)) (and (within? (get types i) t-fixnum) (loop (+ i 1))))))
 
@@ -358,7 +367,8 @@
            (cond
              ((not e) t-any)
              ((and (narrows name) (= (length args) 1)) (predicate-result (narrows name) (get types 0)))
-             ((and (memq name '(+ - *)) (all-fixnums? types)) t-fixnum)
+             ((and (memq name '(+ - *)) (all-fixnums? types)) t-integer)
+             ((and (memq name '(bitwise-and bitwise-ior bitwise-xor bitwise-not)) (all-fixnums? types)) t-fixnum)
              (else (type-named (e :result))))
            node)))
 
@@ -402,8 +412,9 @@
          (typed st
                 (cond
                   ((memq name '(+ - * %fx+ %fx- %fx*))
-                   (if fixnums
-                       t-fixnum
+                   ;; A sum of fixnums may not fit in one.
+                   (if (and (within? (get types 0) t-integer) (within? (get types 1) t-integer))
+                       t-integer
                        t-number))
                   (else t-boolean))
                 node)))

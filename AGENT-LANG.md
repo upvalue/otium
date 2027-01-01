@@ -78,8 +78,9 @@ Prefer expressing features in Otium over adding runtime escape hatches.
   `buffer`, `buffer-push!` and `buffer->string`.
 - `/` keeps exact integer results but returns floats for fractional results:
   `(/ 6 3)` is `2`, `(/ 3 2)` is `1.5`. Do not assume Scheme rational division.
-  Integers are bounded, `[-2^62, 2^62-1]`; there are no bignums, and `+`, `-`
-  and `*` silently wrap past the bounds.
+  Integers can be any size. Ones past `[-2^62, 2^62-1]` (`[-2^30, 2^30-1]` on
+  32-bit machines) are objects, so compare integers with `=` or `equal?`,
+  not `eq?`.
 
 ## Records and classes
 

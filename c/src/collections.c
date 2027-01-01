@@ -37,9 +37,7 @@ static ot_value array_new(ot_state* rt, size_t length) {
 }
 
 static bool index_of(ot_value key, size_t length, size_t* index) {
-  if (!ot_is_int(key) || ot_to_int(key) < 0) return false;
-  *index = (size_t)ot_to_int(key);
-  return *index < length;
+  return oti_natural(key, index) && *index < length;
 }
 
 static ot_value get(ot_state* rt, ot_value a, ot_value key, ot_value fallback) {
@@ -64,7 +62,8 @@ ot_value oti_collection_call(ot_state* rt, size_t callable, size_t first, size_t
   ot_value fallback = count == 2 ? rt->stack[first + 1] : OT_NIL;
   if (oti_kind(a, K_KEYWORD))
     return oti_kind(b, K_TABLE) ? oti_table_get(rt, b, a, fallback) : fallback;
-  if (oti_kind(a, K_ARRAY) && !ot_is_int(b)) return oti_fail(rt, "array index must be an integer");
+  if (oti_kind(a, K_ARRAY) && !oti_is_integer(b))
+    return oti_fail(rt, "array index must be an integer");
   return get(rt, a, b, fallback);
 }
 
@@ -100,6 +99,11 @@ ot_value oti_equal(ot_state* rt, ot_value a, ot_value b, bool keys) {
       break;
     }
     unsigned kind = object_kind(p.a);
+    if (kind == K_INTEGER) {
+      if (oti_integer_equal(p.a, p.b)) continue;
+      result = OT_FALSE;
+      break;
+    }
     if (kind == K_FLOAT) {
       /* Unlike =, equal? treats every NaN as equal to every other. */
       double x = oti_as_float(p.a)->value, y = oti_as_float(p.b)->value;

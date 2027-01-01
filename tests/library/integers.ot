@@ -1,0 +1,335 @@
+;; Integers on both sides of the 31-bit range, past which 32-bit targets keep
+;; them in objects. `just test-integers` in otos/ runs the same file on a
+;; 32-bit machine, so every answer here is the one for both.
+(require otium.test :refer (check fails? report))
+(require otium.json :as json)
+(require otium.thread :as thread)
+
+;; Both sides of where integers stop fitting a word, and 32 and 64 bits, and
+;; some well past them all.
+(def edges
+  [-1000000000000000000000000000000
+   -18446744073709551616
+   -9223372036854775809
+   -9223372036854775808
+   -4611686018427387905
+   -4611686018427387904
+   -4294967296
+   -1073741825
+   -1073741824
+   -1073741823
+   -1
+   0
+   1
+   1073741822
+   1073741823
+   1073741824
+   2147483647
+   2147483648
+   4294967295
+   4294967296
+   4611686018427387903
+   4611686018427387904
+   9223372036854775807
+   9223372036854775808
+   18446744073709551616
+   1000000000000000000000000000000
+   265613988875874769338781322035779626829233452653394495974574961739092490901302182994384699044001])
+
+(def texts
+  ["-1000000000000000000000000000000"
+   "-18446744073709551616"
+   "-9223372036854775809"
+   "-9223372036854775808"
+   "-4611686018427387905"
+   "-4611686018427387904"
+   "-4294967296"
+   "-1073741825"
+   "-1073741824"
+   "-1073741823"
+   "-1"
+   "0"
+   "1"
+   "1073741822"
+   "1073741823"
+   "1073741824"
+   "2147483647"
+   "2147483648"
+   "4294967295"
+   "4294967296"
+   "4611686018427387903"
+   "4611686018427387904"
+   "9223372036854775807"
+   "9223372036854775808"
+   "18446744073709551616"
+   "1000000000000000000000000000000"
+   "265613988875874769338781322035779626829233452653394495974574961739092490901302182994384699044001"])
+
+;; Work that the compiler can't do ahead of time.
+(def (id x)
+  x)
+
+(for ((n :in edges) (text :in texts))
+  (check text text (number->string n))
+  (check text (string-append "(" text ")") (str (list n)))
+  (check text n (string->number text))
+  (check text n (read-string text))
+  (check text n (json/parse text))
+  (check text #t (and (int? n) (integer? n) (number? n) (exact? n) (not (inexact? n)) (not (float? n))))
+  (check text :int (type n)))
+
+;; The same number however it's reached: equal, and the same table key. eq?
+;; asks whether they are one object, which big ones needn't be.
+(for ((n :in edges) (text :in texts))
+  (let ((again (+ (- n 7) 7))
+        (table {}))
+    (check text #t (and (= n again) (equal? n again) (equal? [n] [again])))
+    (check text #t (and (eq? n n) (< n (+ n 1)) (> n (- n 1))))
+    (check text #f (or (= n (+ n 1)) (equal? n (+ n 1))))
+    (check text #f (or (eq? n (inexact n)) (equal? n (inexact n)) (eq? n 'n) (eq? n nil)))
+    (put! table n 'found)
+    (check text 'found (get table (id again)))
+    (check text nil (get table (+ n 1)))
+    (put! table again 'replaced)
+    (check text 1 (length table))
+    (put! table (list n) 'pair)
+    (check text 'pair (get table (list again)))))
+
+;; A table big enough to be indexed.
+(let ((table {}))
+  (dotimes (i 200)
+    (put! table (* i 1000000007) i))
+  (check 200 (length table))
+  (dotimes (i 200)
+    (check i (get table (- (* (+ i 1) 1000000007) 1000000007))))
+  (check nil (get table 1000000008))
+  (dotimes (i 200)
+    (put! table (* i 1000000007) nil))
+  (check 0 (length table)))
+
+(check 'big
+       (case (id (* 65536 65536))
+         ((1 2) 'small)
+         ((4294967296) 'big)
+         (else 'neither)))
+(check 'big
+       (match (id (* 65536 65536))
+         (4294967295 'less)
+         (4294967296 'big)
+         (_ 'neither)))
+
+;; Every operator on every pair of edges. A checksum of the printed answers
+;; stands for them; it only needs small integers itself. The answers behind
+;; these were compared with Python's.
+(def (checksum texts)
+  (let ((a 1)
+        (b 0))
+    (for ((text :in texts))
+      (for ((c :in text))
+        (set! a (remainder (+ a (char->integer c)) 16381))
+        (set! b (remainder (+ b a) 16381))))
+    (+ (* b 16384) a)))
+
+(def (answers f)
+  (let ((out []))
+    (for ((a :in edges))
+      (for ((b :in edges))
+        (push! out
+               (try
+                 (str (f a b))
+                 (catch _ "error")))
+        (push! out " ")))
+    out))
+
+(def expected
+  {"+" 32651734
+   "+ builtin" 244201441
+   "-" 80962445
+   "- alone" 172444583
+   "*" 65436790
+   "/" 189623224
+   "<" 155907209
+   "<=" 221558275
+   ">" 42674221
+   ">=" 256518162
+   "=" 106817905
+   "< float" 183366877
+   "= float" 133784231
+   "+ float" 112500731
+   "quotient" 83655717
+   "remainder" 126487023
+   "modulo" 33254842
+   "min" 182865028
+   "max" 132064463
+   "abs" 112411763
+   "expt" 47150761
+   "expt small" 147995373
+   "and" 221692354
+   "ior" 218439871
+   "xor" 173430744
+   "not" 127821911
+   "shift" 227579572
+   "left 1" 260085893
+   "left 31" 179475342
+   "right 1" 131021905
+   "right 31" 216094377
+   "floor" 169232833
+   "exact" 169232833
+   "sqrt" 242766119})
+
+(for ((name f
+            :in {"+" (fn (a b) (+ a b))
+                 "+ builtin" (fn (a b) (+ a b 1))
+                 "-" (fn (a b) (- a b))
+                 "- alone" (fn (a b) (- a))
+                 "*" (fn (a b) (* a b))
+                 "/" (fn (a b) (/ a b))
+                 "<" (fn (a b) (< a b))
+                 "<=" (fn (a b) (<= a b))
+                 ">" (fn (a b)
+                       (if (> a b)
+                           1
+                           2))
+                 ">=" (fn (a b)
+                        (if (>= a b)
+                            1
+                            2))
+                 "=" (fn (a b)
+                       (if (= a b)
+                           1
+                           2))
+                 "< float" (fn (a b) (< a (inexact b)))
+                 "= float" (fn (a b) (= (inexact a) b))
+                 "+ float" (fn (a b) (+ a (inexact b)))
+                 "quotient" quotient
+                 "remainder" remainder
+                 "modulo" modulo
+                 "min" min
+                 "max" max
+                 "abs" (fn (a b) (abs a))
+                 "expt" expt
+                 "expt small" (fn (a b) (expt a 3))
+                 "and" bitwise-and
+                 "ior" bitwise-ior
+                 "xor" bitwise-xor
+                 "not" (fn (a b) (bitwise-not a))
+                 "shift" bitwise-arithmetic-shift
+                 "left 1" (fn (a b) (bitwise-arithmetic-shift a 1))
+                 "left 31" (fn (a b) (bitwise-arithmetic-shift a 31))
+                 "right 1" (fn (a b) (bitwise-arithmetic-shift a -1))
+                 "right 31" (fn (a b) (bitwise-arithmetic-shift a -31))
+                 "floor" (fn (a b) (floor (inexact a)))
+                 "exact" (fn (a b) (exact (inexact a)))
+                 "sqrt" (fn (a b) (sqrt (abs a)))}))
+  (check name (get expected name) (checksum (answers f))))
+
+;; Counting up and down across the ends of the range, a step at a time.
+(let ((n 1073741800))
+  (dotimes (i 50)
+    (set! n (+ n 1)))
+  (check 1073741850 n)
+  (dotimes (i 50)
+    (set! n (- n 1)))
+  (check 1073741800 n)
+  (check #t (eq? n 1073741800)))
+(let ((n 4611686018427387880))
+  (dotimes (i 50)
+    (set! n (+ n 1)))
+  (check 4611686018427387930 n)
+  (dotimes (i 50)
+    (set! n (- n 1)))
+  (check 4611686018427387880 n))
+(check 500000500000
+       (let loop ((n 1000000)
+                  (total 0))
+         (if (= n 0)
+             total
+             (loop (- n 1) (+ total n)))))
+(check 2432902008176640000
+       (let loop ((n 20)
+                  (product 1))
+         (if (= n 0)
+             product
+             (loop (- n 1) (* product n)))))
+
+;; Constants, in code compiled here.
+(check 4294967295 0xffffffff)
+(check 1767225600 (exact (floor 1767225600.0)))
+(check 1767225600 (get (json/parse "{\"dt\": 1767225600}") "dt"))
+(check 340282366920938463463374607431768211455 0xffffffffffffffffffffffffffffffff)
+(check -18446744073709551616 (read-string "-0x10000000000000000"))
+(check 1000000000000000019884624838656 (exact 1e30))
+(check #t (fails? (fn () (exact (/ 1 0.0)))))
+(check #t (fails? (fn () (round (sqrt -1)))))
+
+;; Floats and integers compare by their exact values, and round once.
+(check #t (< 1e30 1000000000000000019884624838657))
+(check #t (= 1e30 1000000000000000019884624838656))
+(check #t (> 1e30 1000000000000000019884624838655))
+(check #t (< (expt 10 400) (/ 1 0.0)))
+(check #t (> (- (expt 10 400)) (/ -1 0.0)))
+(check #f (= (expt 10 400) (sqrt -1)))
+(check 9007199254740996.0 (inexact 9007199254740995))
+(check 1.8446744073709556e19 (inexact 18446744073709553665))
+(check #t (infinite? (inexact (expt 10 400))))
+(check 2.5 (/ (* 5 (expt 10 400)) (* 2 (expt 10 400))))
+(check 1000 (/ (expt 10 403) (expt 10 400)))
+
+;; Just past halfway between two floats, by less than 64 bits can show.
+(check 18014398509481988.0 (/ 18014398509481986000000000000000000000000000001 1000000000000000000000000000000))
+(check -18014398509481988.0 (/ -18014398509481986000000000000000000000000000001 1000000000000000000000000000000))
+
+;; There is a limit, far enough out that only a mistake reaches it.
+(check #t (fails? (fn () (expt 10 1000000000))))
+(check #t (fails? (fn () (bitwise-arithmetic-shift 1 1000000000))))
+(check 1 (expt 1 (expt 10 100)))
+(check -1 (expt -1 (+ 1 (expt 10 100))))
+(check -1 (bitwise-arithmetic-shift -1 (- (expt 10 100))))
+
+;; Long division, and back.
+(let ((a (expt 7 1000))
+      (b (+ (expt 2 640) (- (expt 2 96) 1))))
+  (let ((q (quotient a b))
+        (r (remainder a b)))
+    (check a (+ (* q b) r))
+    (check #t (and (<= 0 r) (< r b)))
+    (check (- q) (quotient (- a) b))
+    (check (- r) (remainder (- a) b))
+    (check (- b r) (modulo (- a) b))
+    (check a (string->number (str a)))
+    (check 846 (string-length (str a)))))
+
+;; Too big to be an index, a size or a byte.
+(for ((big :in [4294967296 1267650600228229401496703205376]))
+  (check nil (get [1 2 3] big))
+  (check 'no (get "abc" big 'no))
+  (check nil (get (bytevector 1 2) big))
+  (check nil ([1 2 3] big))
+  (check "bc" (substring "abc" 1 big))
+  (check "" (substring "abc" big))
+  (check #t (fails? (fn () (string-ref "abc" big))))
+  (check #t (fails? (fn () (bytevector big))))
+  (check #t (fails? (fn () (integer->char (+ big 65)))))
+  (check #t (fails? (fn () (put! [1 2 3] big 1))))
+  (check #t (fails? (fn () (make-bytevector (* big 64))))))
+
+;; Clocks count nanoseconds.
+(check 1000000000 (jiffies-per-second))
+(let ((before (current-jiffy)))
+  (thread/sleep 0.01)
+  (let ((passed (- (current-jiffy) before))) (check #t (and (int? passed) (>= passed 9000000) (< passed 10000000000)))))
+(let ((ticks 0))
+  (let ((ticker (thread/every 0.02 (fn () (set! ticks (+ ticks 1))))))
+    (thread/sleep 0.11)
+    (thread/kill! ticker))
+  (check #t (<= 1 ticks 6)))
+
+;; They are garbage like anything else.
+(let ((kept (map (fn (i) (* i 1000000007)) (range 100)))
+      (total 0))
+  (dotimes (i 200000)
+    (set! total (+ total 1000000007)))
+  (check 200000001400 (quotient total 1000))
+  (check (* 4950 1000000007) (reduce + 0 kept)))
+
+(report "integers")

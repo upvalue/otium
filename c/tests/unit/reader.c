@@ -26,6 +26,7 @@ static bool same(const oti_ast* actual, const oti_ast* expected, bool evaluate) 
     case AST_CHAR:
     case AST_INT: return actual->as.integer == expected->as.integer;
     case AST_FLOAT: return actual->as.real == expected->as.real;
+    case AST_BIG_INT:
     case AST_STRING:
     case AST_SYMBOL:
     case AST_KEYWORD:
@@ -89,8 +90,6 @@ TEST(limits_are_rejected) {
   reject("\0", 1, 65536);
   reject("\xc0\xaf", 2, 65536);
   reject("\"\xed\xa0\x80\"", 5, 65536);
-  reject("9223372036854775808", 19, 65536);
-  reject("-9223372036854775809", 20, 65536);
   reject("1e999", 5, 65536);
   char deep[600];
   memset(deep, '\'', sizeof(deep));
@@ -105,6 +104,10 @@ TEST(integer_extremes_and_error_offset) {
   CHECK(oti_reader_next(&r)->as.integer == INT64_MAX);
   CHECK(!oti_reader_next(&r));
   CHECK_EQ_INT(r.error_offset, strlen(source) - 1);
+  oti_reader_destroy(&r);
+  oti_reader_init(&r, "-9223372036854775809", 20, 65536);
+  oti_ast* past = oti_reader_next(&r);
+  CHECK(past->kind == AST_BIG_INT && past->as.text.size == 20);
   oti_reader_destroy(&r);
 }
 

@@ -1,20 +1,11 @@
 #include "internal.h"
-#include <limits.h>
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
 
-static ot_value wrapped(uintptr_t bits) { return (bits << 1) | 1; }
-
-static ot_value integral(ot_state* rt, double n) {
-  if (!isfinite(n) || n < (double)(INTPTR_MIN / 2) || n >= -(double)(INTPTR_MIN / 2))
-    return oti_fail(rt, "integer conversion out of range");
-  return ot_int((intptr_t)n);
-}
-
 static bool numeric_integers(ot_state* rt, const char* who, size_t first, size_t count) {
   for (size_t i = 0; i < count; i++)
-    if (!ot_is_int(rt->stack[first + i]))
+    if (!oti_is_integer(rt->stack[first + i]))
       return oti_type_error(rt, who, "an integer", rt->stack[first + i]);
   return true;
 }
@@ -22,38 +13,20 @@ static bool numeric_integers(ot_state* rt, const char* who, size_t first, size_t
 /* bitwise-and, bitwise-ior and bitwise-xor fold any number of integers. */
 BUILTIN(numeric_bit_fold) {
   if (!numeric_integers(rt, self->name, first, count)) return 0;
-  uintptr_t bits = self->op == '&' ? UINTPTR_MAX : 0;
-  for (size_t i = 0; i < count; i++) {
-    uintptr_t n = (uintptr_t)ot_to_int(rt->stack[first + i]);
-    if (self->op == '&') bits &= n;
-    else if (self->op == '|') bits |= n;
-    else bits ^= n;
-  }
-  return wrapped(bits);
+  ot_value bits = ot_int(self->op == '&' ? -1 : 0);
+  for (size_t i = 0; bits && i < count; i++)
+    bits = oti_integer_arithmetic(rt, (char)self->op, bits, rt->stack[first + i]);
+  return bits;
 }
 
 BUILTIN(numeric_bit_not) {
   if (!numeric_integers(rt, "bitwise-not", first, count)) return 0;
-  return wrapped(~(uintptr_t)ot_to_int(rt->stack[first]));
+  return oti_integer_arithmetic(rt, '^', rt->stack[first], ot_int(-1));
 }
 
 BUILTIN(numeric_bit_shift) {
   if (!numeric_integers(rt, "bitwise-arithmetic-shift", first, count)) return 0;
-  intptr_t n = ot_to_int(rt->stack[first]), shift = ot_to_int(rt->stack[first + 1]);
-  const intptr_t width = sizeof(ot_value) * CHAR_BIT - 1;
-  if (!n) return ot_int(0);
-  if (shift <= -width) return ot_int(n < 0 ? -1 : 0);
-  if (shift < 0) {
-    unsigned right = (unsigned)-shift;
-    uintptr_t magnitude = n < 0 ? ~(uintptr_t)n : (uintptr_t)n;
-    magnitude >>= right;
-    return wrapped(n < 0 ? ~magnitude : magnitude);
-  }
-  if (shift >= width) return oti_fail(rt, "integer shift overflow");
-  uintptr_t magnitude = n < 0 ? 0 - (uintptr_t)n : (uintptr_t)n;
-  uintptr_t limit = n < 0 ? (uintptr_t)INTPTR_MAX / 2 + 1 : (uintptr_t)INTPTR_MAX / 2;
-  if (magnitude > (limit >> shift)) return oti_fail(rt, "integer shift overflow");
-  return wrapped((uintptr_t)n << shift);
+  return oti_integer_shift(rt, rt->stack[first], oti_integer_value(rt->stack[first + 1]));
 }
 
 /* min and max. self->op is the order that makes a later argument the better one. */
@@ -62,19 +35,17 @@ BUILTIN(numeric_extremum) {
   ot_value selected = rt->stack[first];
   double best;
   if (!oti_number(rt, who, selected, &best)) return 0;
-  bool inexact = !ot_is_int(selected);
+  bool inexact = !oti_is_integer(selected);
   for (size_t i = 1; i < count; i++) {
     ot_value v = rt->stack[first + i];
     double n;
     if (!oti_number(rt, who, v, &n)) return 0;
-    inexact |= !ot_is_int(v);
+    inexact |= !oti_is_integer(v);
     int order;
-    if (ot_is_int(selected) && ot_is_int(v)) {
-      intptr_t a = ot_to_int(selected), b = ot_to_int(v);
-      order = a < b ? -1 : a > b ? 1 : 0;
-    } else if (ot_is_int(selected)) order = oti_integer_real(ot_to_int(selected), n);
-    else if (ot_is_int(v)) {
-      order = oti_integer_real(ot_to_int(v), best);
+    if (oti_is_integer(selected) && oti_is_integer(v)) order = oti_integer_compare(selected, v);
+    else if (oti_is_integer(selected)) order = oti_integer_real(selected, n);
+    else if (oti_is_integer(v)) {
+      order = oti_integer_real(v, best);
       if (order != 2) order = -order;
     } else order = best < n ? -1 : best > n ? 1 : 0;
     if (isnan(n) || (!isnan(best) && order == self->op)) {
@@ -96,20 +67,18 @@ BUILTIN(numeric_quotient) {
   double a, b;
   if (!numeric_args(rt, self, first, count, &a, &b)) return 0;
   ot_value n = rt->stack[first], d = rt->stack[first + 1];
-  if (!ot_is_int(n)) return oti_fail_type(rt, "quotient", "an integer", n);
-  if (!ot_is_int(d)) return oti_fail_type(rt, "quotient", "an integer", d);
-  if (!ot_to_int(d)) return oti_fail(rt, "division by zero");
-  return wrapped((uintptr_t)(ot_to_int(n) / ot_to_int(d)));
+  if (!oti_is_integer(n)) return oti_fail_type(rt, "quotient", "an integer", n);
+  if (!oti_is_integer(d)) return oti_fail_type(rt, "quotient", "an integer", d);
+  if (d == ot_int(0)) return oti_fail(rt, "division by zero");
+  return oti_integer_arithmetic(rt, '/', n, d);
 }
 
 BUILTIN(numeric_abs) {
   double a;
   if (!numeric_args(rt, self, first, count, &a, NULL)) return 0;
   ot_value value = rt->stack[first];
-  if (ot_is_int(value)) {
-    intptr_t n = ot_to_int(value);
-    return wrapped(n < 0 ? 0 - (uintptr_t)n : (uintptr_t)n);
-  }
+  if (oti_is_integer(value))
+    return oti_integer_value(value) < 0 ? oti_integer_arithmetic(rt, '-', ot_int(0), value) : value;
   return oti_float(rt, fabs(a));
 }
 
@@ -120,8 +89,8 @@ BUILTIN(numeric_classify) {
   double a;
   if (!numeric_args(rt, self, first, count, &a, NULL)) return 0;
   switch (self->op) {
-    case IS_EXACT: return ot_bool(ot_is_int(rt->stack[first]));
-    case IS_INEXACT: return ot_bool(!ot_is_int(rt->stack[first]));
+    case IS_EXACT: return ot_bool(oti_is_integer(rt->stack[first]));
+    case IS_INEXACT: return ot_bool(!oti_is_integer(rt->stack[first]));
     case IS_FINITE: return ot_bool(isfinite(a));
     case IS_INFINITE: return ot_bool(isinf(a));
     default: return ot_bool(isnan(a));
@@ -132,23 +101,24 @@ BUILTIN(numeric_exact) {
   double a;
   if (!numeric_args(rt, self, first, count, &a, NULL)) return 0;
   ot_value value = rt->stack[first];
-  if (ot_is_int(value)) return value;
+  if (oti_is_integer(value)) return value;
   if (trunc(a) != a) return oti_fail_type(rt, "exact", "an integer-valued number", value);
-  return integral(rt, a);
+  return oti_integer_from_real(rt, a);
 }
 
 BUILTIN(numeric_inexact) {
   double a;
   if (!numeric_args(rt, self, first, count, &a, NULL)) return 0;
   ot_value value = rt->stack[first];
-  return ot_is_int(value) ? oti_float(rt, a) : value;
+  return oti_is_integer(value) ? oti_float(rt, a) : value;
 }
 
 /* floor, ceiling, round and truncate. */
 BUILTIN(numeric_rounding) {
   double a;
   if (!numeric_args(rt, self, first, count, &a, NULL)) return 0;
-  return ot_is_int(rt->stack[first]) ? rt->stack[first] : integral(rt, self->math(a));
+  return oti_is_integer(rt->stack[first]) ? rt->stack[first]
+                                          : oti_integer_from_real(rt, self->math(a));
 }
 
 /* The functions of one argument from libm. */
@@ -168,16 +138,8 @@ BUILTIN(numeric_expt) {
   double a, b;
   if (!numeric_args(rt, self, first, count, &a, &b)) return 0;
   ot_value value = rt->stack[first], power = rt->stack[first + 1];
-  if (ot_is_int(value) && ot_is_int(power) && ot_to_int(power) >= 0) {
-    uintptr_t base = (uintptr_t)ot_to_int(value), exponent = (uintptr_t)ot_to_int(power),
-              result = 1;
-    while (exponent) {
-      if (exponent & 1) result *= base;
-      exponent >>= 1;
-      base *= base;
-    }
-    return wrapped(result);
-  }
+  if (oti_is_integer(value) && oti_is_integer(power) && oti_integer_value(power) >= 0)
+    return oti_integer_power(rt, value, power);
   return oti_float(rt, pow(a, b));
 }
 

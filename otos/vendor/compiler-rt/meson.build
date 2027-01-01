@@ -3,6 +3,7 @@
 # as anything on doubles. arm/ has the EABI entry points written in assembly.
 builtins = static_library('builtins',
   'arm/aeabi_dcmp.S',
+  'arm/aeabi_ldivmod.S',
   'arm/aeabi_uldivmod.S',
   'absvdi2.c',
   'absvsi2.c',

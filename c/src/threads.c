@@ -46,6 +46,8 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#elif defined(OTIUM_HOST_SOCKETS)
+#include <sys/poll.h>
 #else
 /* No descriptor is ever ready here, so polling is only waiting. */
 struct pollfd {
@@ -232,7 +234,19 @@ static void pause_for(uint64_t ns) {
 #endif
 }
 
-#ifndef OTI_TICKER
+#if defined(OTIUM_HOST_SOCKETS) && !defined(OTI_TICKER)
+/* poll, but short, so the caller sees an interrupt, and without the wake pipe,
+ * which is -1 here: ESP-IDF's poll looks that up in its sets. */
+static int poll_briefly(struct pollfd* fds, nfds_t count, int timeout_ms) {
+  for (; count && fds->fd < 0; fds++, count--) fds->revents = 0;
+  if (timeout_ms < 0 || timeout_ms > 10) timeout_ms = 10;
+  if (count) return poll(fds, count, timeout_ms);
+  if (timeout_ms) pause_for(timeout_ms * 1000000ull);
+  return 0;
+}
+
+#define poll poll_briefly
+#elif !defined(OTI_TICKER)
 static int poll(struct pollfd* fds, nfds_t count, int timeout_ms) {
   for (nfds_t i = 0; i < count; i++) fds[i].revents = 0;
   /* Short, so the caller sees an interrupt. */
@@ -282,12 +296,9 @@ static bool deadline_arg(ot_state* rt, const char* who, ot_value v, uint64_t* de
     *deadline = 0;
     return true;
   }
-  double ns = 0;
-  if (ot_is_int(v)) ns = ot_to_int(v) > 0;
-  else if (oti_kind(v, K_FLOAT)) ns = oti_as_float(v)->value;
-  if (!(ns >= 1 && ns < 9e18))
+  if (!oti_is_integer(v) || oti_integer_value(v) <= 0)
     return oti_type_error(rt, who, "a deadline from %thread-deadline", v);
-  *deadline = ot_is_int(v) ? (uint64_t)ot_to_int(v) : (uint64_t)ns;
+  *deadline = (uint64_t)oti_integer_value(v);
   return true;
 }
 
@@ -1628,12 +1639,12 @@ BUILTIN(timer_cancel_builtin) {
 /* Absolute monotonic milliseconds, matching dev/%clock. A deadline belongs
  * to its target thread and fires once; zero disables it, -1 queries it. */
 BUILTIN(watchdog_builtin) {
-  if (!ot_is_int(rt->stack[first]))
+  if (!oti_is_integer(rt->stack[first]))
     return oti_fail_type(rt, "%thread-watchdog", "a deadline in milliseconds", rt->stack[first]);
   if (!setup(rt)) return 0;
   oti_thread* me = rt->threads->current;
-  intptr_t ms = ot_to_int(rt->stack[first]);
-  if (ms == -1) return ot_int((intptr_t)(me->watchdog_at / 1000000u));
+  int64_t ms = oti_integer_value(rt->stack[first]);
+  if (ms == -1) return oti_integer(rt, (int64_t)(me->watchdog_at / 1000000u));
   if (ms < 0 || (uint64_t)ms > UINT64_MAX / 1000000u)
     return oti_fail(rt, "invalid watchdog deadline");
   if (ms && !oti_procedure(rt->stack[first + 1]))
@@ -1770,19 +1781,12 @@ BUILTIN(atomic_builtin) {
 }
 
 /* (%thread-deadline seconds): an absolute deadline for the waiting
- * builtins, in nanoseconds, or nil. Virtual under the test scheduler, so it
- * sets that up. On a 32-bit target it's a float, since nanoseconds pass the
- * largest integer within a second or so; that's exact for 104 days. */
+ * builtins, or nil. Virtual under the test scheduler, so it sets that up. */
 BUILTIN(deadline_builtin) {
   if (!setup(rt)) return 0;
   uint64_t deadline = 0;
   if (!deadline_after(rt, "%thread-deadline", rt->stack[first], &deadline)) return 0;
-  if (!deadline) return OT_NIL;
-#if INTPTR_MAX > INT32_MAX
-  return ot_int((intptr_t)deadline);
-#else
-  return oti_float(rt, (double)deadline);
-#endif
+  return deadline ? oti_integer(rt, (int64_t)deadline) : OT_NIL;
 }
 
 /* Seconds on the scheduler's clock, virtual under the test scheduler. */

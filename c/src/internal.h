@@ -14,8 +14,9 @@
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE
 #endif
-/* Foreign calls need libffi and dlopen, which otos and the web build lack. */
-#if !defined(OTIUM_FREESTANDING) && !defined(__EMSCRIPTEN__)
+/* Foreign calls need libffi and dlopen, which otos and the web build lack.
+ * A freestanding host can supply them: see OTIUM_HOST_SYMBOLS in otium.h. */
+#if (!defined(OTIUM_FREESTANDING) && !defined(__EMSCRIPTEN__)) || defined(OTIUM_HOST_SYMBOLS)
 #define OTIUM_FFI 1
 #endif
 
@@ -53,6 +54,7 @@ enum {
   K_TABLE,
   K_RECORD,
   K_BYTEVECTOR,
+  K_INTEGER,
 
   K_FOREIGN_LIBRARY,
   K_FOREIGN_FUNCTION,
@@ -77,7 +79,7 @@ enum {
   K_TIMER
 };
 
-_Static_assert(K_CLOSURE == 3 && K_BYTEVECTOR == 12, "kinds lower.ot numbers");
+_Static_assert(K_CLOSURE == 3 && K_BYTEVECTOR == 12 && K_INTEGER == 13, "kinds lower.ot numbers");
 
 enum { V_UNBOUND = 18, TAG_CHAR = 22, TAG_BUILTIN = 26 };
 
@@ -694,6 +696,7 @@ typedef struct {
 } oti_out;
 
 void oti_put(oti_out* out, const char* bytes, size_t n);
+void oti_put_integer(oti_out* out, ot_value v);
 void oti_puts(oti_out* out, const char* text);
 /* At most 127 bytes. */
 void oti_putf(oti_out* out, const char* format, ...) __attribute__((format(printf, 2, 3)));
@@ -899,11 +902,43 @@ typedef struct {
 ot_value oti_text_join(ot_state* rt, uint32_t kind, const oti_span* parts, size_t count);
 ot_value oti_intern_join(ot_state* rt, uint32_t kind, const oti_span* parts, size_t count);
 ot_value oti_float(ot_state* rt, double number);
+
+/* Integers, in integers.c. Any of these that return an integer may allocate,
+ * and return 0 after an error. */
+ot_value oti_big_integer(ot_state* rt, int64_t n); /* For oti_integer. */
+bool oti_big_integer_value(ot_value v, int64_t* out);
+ot_value oti_integer_unsigned(ot_state* rt, uint64_t n);
+/* False when it's negative or has more than 64 bits. */
+bool oti_integer_uint64(ot_value v, uint64_t* out);
+/* Drops a fraction, and fails for infinities and NaN. */
+ot_value oti_integer_from_real(ot_state* rt, double real);
+/* Digits in base 10 or 16, with a sign and the 0x if they have them. The
+ * text isn't in the heap. */
+ot_value oti_integer_from_text(ot_state* rt, const char* text, size_t length, unsigned base);
+/* Signed LEB128, as fasls have. */
+ot_value oti_integer_from_leb(ot_state* rt, const unsigned char* bytes, size_t length);
+/* The nearest double, or an infinity. */
+double oti_integer_double(ot_value v);
+/* op is one of + - * / % & | ^, where / rounds to zero and % goes with it. b
+ * isn't zero for those two. */
+ot_value oti_integer_arithmetic(ot_state* rt, char op, ot_value a, ot_value b);
+/* a / b as an integer, or else exact is nil and real has it. b isn't zero. */
+bool oti_integer_divide(ot_state* rt, ot_value a, ot_value b, ot_value* exact, double* real);
+ot_value oti_integer_shift(ot_state* rt, ot_value v, int64_t shift);
+/* The power isn't negative. */
+ot_value oti_integer_power(ot_state* rt, ot_value base, ot_value power);
+/* -1, 0 or 1, and with a double 2 when it's NaN. */
+int oti_integer_compare(ot_value a, ot_value b);
+int oti_integer_real(ot_value integer, double real);
+bool oti_integer_equal(ot_value a, ot_value b);
+uint64_t oti_integer_hash(ot_value v);
 ot_value oti_evaluator(ot_state* rt, uint32_t space);
 ot_value oti_eval_value(ot_state* rt, ot_value value);
 ot_value oti_read_string(ot_state* rt, ot_value string);
 /* A form as data. With locate, lists carry their source offsets, as the
  * expander sees them. */
+/* The value of an AST_INT or AST_BIG_INT. */
+ot_value oti_ast_integer(ot_state* rt, const oti_ast* form);
 ot_value oti_ast_datum(ot_state* rt, const oti_ast* form, bool locate);
 /* Expand a form, and compile an expanded one to a thunk. */
 ot_value oti_expand_form(ot_state* rt, ot_value form);
@@ -925,7 +960,6 @@ bool oti_generic_prepare(ot_state* rt, size_t call, size_t* count);
 size_t oti_format_float(double value, char* buffer, size_t size);
 /* Convert value to a double, else record E0401 for the builtin who. */
 bool oti_number(ot_state* rt, const char* who, ot_value value, double* result);
-int oti_integer_real(intptr_t integer, double real);
 size_t oti_utf8_next(const char* s, size_t n, size_t p, uint32_t* cp);
 /* The number of characters in n bytes of valid UTF-8. */
 size_t oti_utf8_count(const char* s, size_t n);
@@ -1120,13 +1154,6 @@ static inline bool oti_kind(ot_value v, unsigned kind) {
 
 static inline bool oti_truth(ot_value v) { return v != OT_NIL && v != OT_FALSE; }
 
-/* A non-negative integer argument as a size. */
-static inline bool oti_natural(ot_value v, size_t* n) {
-  if (!ot_is_int(v) || ot_to_int(v) < 0) return false;
-  *n = (size_t)ot_to_int(v);
-  return true;
-}
-
 ot_value oti_decode_error(ot_state* rt, size_t position);
 
 bool oti_install_restarts(ot_state* rt, size_t first, size_t count, size_t target);
@@ -1228,6 +1255,17 @@ typedef struct {
 } oti_float_obj;
 
 OTI_LAYOUT(oti_float_obj, 0, value);
+
+/* An integer that doesn't fit in a tagged word, as digits in two's complement,
+ * lowest first. One that fits is never kept in an object, and none has more
+ * digits than it needs. */
+typedef struct {
+  oti_object_header header;
+  uint32_t count;
+  uint32_t digits[];
+} oti_integer_obj;
+
+OTI_LAYOUT(oti_integer_obj, 0, count);
 
 /* Strings, symbols, keywords and bytevectors: a length, then that many bytes.
  * Text follows its bytes with a NUL, and a symbol then holds its gensym
@@ -1456,6 +1494,43 @@ static inline oti_float_obj* oti_as_float(ot_value v) {
 
 /* Unchecked: several kinds share this layout. */
 static inline oti_bytes_obj* oti_as_bytes(ot_value v) { return (oti_bytes_obj*)v; }
+
+/* ot_is_int and ot_to_int know only the integers in tagged words. */
+static inline bool oti_is_integer(ot_value v) { return ot_is_int(v) || oti_kind(v, K_INTEGER); }
+
+/* The value of an integer, or false, and the nearest int64_t, when it takes
+ * more than 64 bits. */
+static inline bool oti_integer_int64(ot_value v, int64_t* out) {
+  if (!ot_is_int(v)) return oti_big_integer_value(v, out);
+  *out = ot_to_int(v);
+  return true;
+}
+
+/* The value of an integer, or the nearest int64_t, for when either will do. */
+static inline int64_t oti_integer_value(ot_value v) {
+  int64_t n;
+  oti_integer_int64(v, &n);
+  return n;
+}
+
+static inline ot_value oti_integer(ot_state* rt, int64_t n) {
+  if (n < OTI_IMMEDIATE_MIN || n > OTI_IMMEDIATE_MAX) return oti_big_integer(rt, n);
+  return ot_int((intptr_t)n);
+}
+
+/* An integer argument that counts or indexes something in memory. One past
+ * intptr_t becomes the nearest that isn't, which is out of any range too. */
+static inline intptr_t oti_index_value(ot_value v) {
+  int64_t n = oti_integer_value(v);
+  return n < INTPTR_MIN ? INTPTR_MIN : n > INTPTR_MAX ? INTPTR_MAX : (intptr_t)n;
+}
+
+/* A non-negative integer argument as a size. */
+static inline bool oti_natural(ot_value v, size_t* n) {
+  if (!oti_is_integer(v) || oti_index_value(v) < 0) return false;
+  *n = (size_t)oti_index_value(v);
+  return true;
+}
 
 static inline size_t oti_bytes_length(ot_value v) { return oti_as_bytes(v)->length; }
 

@@ -45,8 +45,8 @@
             (number-check 2 (op 2) #t)
             (number-check 2 (op 2.0) #t)
             (number-check 0 (op -0.0) #t)
-            (check #t (fails? (fn () (op 1e30))))
-            (check #t (fails? (fn () (op -1e30))))
+            (number-check 1000000000000000019884624838656 (op 1e30) #t)
+            (number-check -1000000000000000019884624838656 (op -1e30) #t)
             (check #t (fails? (fn () (op (sqrt -1)))))
             (check #t (fails? (fn () (op "2")))))
           (list floor ceiling truncate round))
@@ -78,12 +78,12 @@
 (check #t (fails? (fn () (bitwise-not))))
 (check #t (fails? (fn () (bitwise-arithmetic-shift 1 1.0))))
 
-;; Fixnums are 63 bits; bitwise results outside that range fail.
+;; Either side of the largest integers that fit in a machine word.
 (check -4611686018427387904 (bitwise-not 4611686018427387903))
 (check 4611686018427387903 (bitwise-not -4611686018427387904))
 (check -4611686018427387904 (bitwise-arithmetic-shift -1 62))
-(check #t (fails? (fn () (bitwise-arithmetic-shift 1 62))))
-(check #t (fails? (fn () (bitwise-arithmetic-shift -1 63))))
+(check 4611686018427387904 (bitwise-arithmetic-shift 1 62))
+(check -9223372036854775808 (bitwise-arithmetic-shift -1 63))
 (check -1 (bitwise-arithmetic-shift -4611686018427387904 -4611686018427387904))
 (check 0 (bitwise-arithmetic-shift 4611686018427387903 -4611686018427387904))
 

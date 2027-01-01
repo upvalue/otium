@@ -21,6 +21,8 @@ enum { OT_NIL = 2, OT_FALSE = 6, OT_TRUE = 10, OT_EMPTY = 14, OT_EOF = 30 };
 
 static inline ot_value ot_int(intptr_t n) { return ((uintptr_t)n << 1) | 1; }
 
+/* Whether v is an integer that fits in the word. On 32-bit targets those
+ * outside 31 bits are objects; ot_number_value reads either kind. */
 static inline bool ot_is_int(ot_value v) { return (v & 1) != 0; }
 
 static inline ot_value ot_bool(bool b) { return b ? OT_TRUE : OT_FALSE; }
@@ -237,6 +239,20 @@ void ot_host_chunk_free(void* chunk);
 #ifdef OTIUM_HOST_SLEEP
 void ot_host_sleep(uint64_t ns);
 #endif
+
+/* With OTIUM_HOST_SYMBOLS, a freestanding runtime has otium.ffi, built with
+ * libffi. These stand in for dlopen and dlsym: whether there is a library of
+ * that name, and the address of a function or NULL. */
+#ifdef OTIUM_HOST_SYMBOLS
+#include <stdbool.h>
+bool ot_host_library(const char* name);
+void* ot_host_symbol(const char* name);
+#endif
+
+/* OTIUM_HOST_SOCKETS gives a freestanding runtime TCP sockets, when the host's
+ * C library has the BSD functions and poll, as ESP-IDF's does. OTIUM_HOST_FILES
+ * gives it file-exists?, list-directory and the other calls on files by path,
+ * for the files the C library knows. */
 
 /* Diagnostics. The heap fields describe the mark-region collector: capacity
  * and limit count object bytes, copied bytes are what collections moved out of

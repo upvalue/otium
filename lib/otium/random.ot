@@ -69,8 +69,8 @@ isn't there in the browser and embedded builds."
       (error "random/integer: expected exact integers" (list low high)))
     (unless (< low high) (error "random/integer: nothing to choose from" (list low high)))
     (let ((size (- high low)))
-      ;; Wraps when it is past the largest integer.
-      (unless (> size 0) (error "random/integer: range too large" (list low high)))
+      ;; More than one word can choose from.
+      (unless (<= size MOST_INTEGER) (error "random/integer: range too large" (list low high)))
       (+ low (below size)))))
 
 (def (float)

@@ -109,12 +109,13 @@ running. Requests run on threads of their own, so what they share needs a lock."
 
 (def- LARGEST 4611686018427387903)
 
-;; FNV-1a, in the 62 bits that a positive integer has.
+;; FNV-1a, keeping the 62 bits that fit in a machine word.
+(def- (hash-step h byte)
+  (bitwise-and (* (bitwise-xor h byte) 1099511628211) LARGEST))
+
 (def- (hash-name id name)
   (let ((bytes (string->utf8 name)))
-    (for ((i :range (bytevector-length bytes))
-          (h := (* (bitwise-xor id 47) 1099511628211) (* (bitwise-xor h (get bytes i)) 1099511628211)))
-      => (bitwise-and h LARGEST))))
+    (for ((i :range (bytevector-length bytes)) (h := (hash-step id 47) (hash-step h (get bytes i)))) => h)))
 
 (def- (root-place node)
   (let ((place (make-place :node node :name "/" :id (hash-name 0 "/"))))

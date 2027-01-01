@@ -102,15 +102,15 @@
 
 (println (captured))
 
-;; Arithmetic on proven fixnums in a loop, wrapping past the top.
-(def (wrap-loop)
+;; Arithmetic on proven fixnums in a loop, going past the largest.
+(def (past-loop)
   (let loop ((i 0)
              (x 4611686018427387900))
     (if (= i 6)
         x
         (loop (+ i 1) (+ x 1)))))
 
-(println (wrap-loop))
+(println (past-loop))
 
 (def (sum-to n)
   (let ((total 0)

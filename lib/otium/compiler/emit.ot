@@ -88,7 +88,7 @@
 
 (def- op-codes {:add 0 :sub 1 :mul 2 :and 3 :or 4 :xor 5 :shl 6 :lshr 7 :ashr 8})
 
-(def- conditions {:eq 0 :ne 1 :lt 2 :ge 3 :gt 4 :le 5 :slt 6 :sge 7 :sgt 8 :sle 9 :zero 0 :nonzero 1})
+(def- conditions {:eq 0 :ne 1 :lt 2 :ge 3 :gt 4 :le 5 :slt 6 :sge 7 :sgt 8 :sle 9 :zero 0 :nonzero 1 :overflow 10})
 
 (def- scratch 6)
 
@@ -515,6 +515,7 @@
 (def (flags f)
   (cond
     ((eq? f :zero) 1)
+    ((eq? f :overflow) 12)
     ((or (nil? f) (eq? f 0)) 0)
     (else f)))
 

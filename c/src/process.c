@@ -123,30 +123,26 @@ BUILTIN(process_arguments) {
 
 /* otium.memory reads these. Allocation is cumulative: bytes collections have
  * reclaimed plus bytes still held. */
-static ot_value memory_counter(uint64_t value) {
-  uint64_t limit = (uint64_t)(INTPTR_MAX / 2);
-  return ot_int((intptr_t)(value > limit ? limit : value));
-}
-
 BUILTIN(memory_allocated) {
   const oti_heap* h = &rt->heap;
   uint64_t allocated = h->allocated_bytes, current = h->start ? h->used : 0;
-  return memory_counter(current > UINT64_MAX - allocated ? UINT64_MAX : allocated + current);
+  return oti_integer_unsigned(rt,
+                              current > UINT64_MAX - allocated ? UINT64_MAX : allocated + current);
 }
 
-BUILTIN(memory_collections) { return memory_counter(rt->heap.collections); }
+BUILTIN(memory_collections) { return oti_integer_unsigned(rt, rt->heap.collections); }
 
 /* (%heap-stat n): one heap statistic as an integer, so reading it allocates
- * nothing. 0 live bytes after the last collection, 1 bytes in use, 2 the most
+ * nothing unless the integer is too big for a tagged word. 0 live bytes after the last collection, 1 bytes in use, 2 the most
  * in use at a collection, 3 bytes held in blocks and large objects, 4 the
  * limit, 5 collections, 6 nanoseconds spent collecting, 7 the longest
  * collection, 8 bytes reclaimed, 9 bytes copied. */
 BUILTIN(memory_heap_stat) {
   ot_value n = rt->stack[first];
-  if (!ot_is_int(n)) return oti_fail_type(rt, "otium.memory/%heap-stat", "an integer", n);
+  if (!oti_is_integer(n)) return oti_fail_type(rt, "otium.memory/%heap-stat", "an integer", n);
   const oti_heap* h = &rt->heap;
   uint64_t value;
-  switch (ot_to_int(n)) {
+  switch (oti_index_value(n)) {
     case 0: value = h->live_bytes; break;
     case 1: value = oti_heap_used(h); break;
     case 2: value = h->peak_used; break;
@@ -159,7 +155,7 @@ BUILTIN(memory_heap_stat) {
     case 9: value = h->copied_bytes; break;
     default: oti_error(rt, "unknown heap statistic"); return 0;
   }
-  return memory_counter(value);
+  return oti_integer_unsigned(rt, value);
 }
 
 const oti_builtin_def oti_process_builtins[] = {

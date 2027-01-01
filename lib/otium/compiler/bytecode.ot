@@ -142,7 +142,7 @@
 ;; bits, as c/src/internal.h tags them; else nil.
 (def- (immediate-word v)
   (cond
-    ((int? v) (and (>= v -1073741824) (<= v 1073741823) (+ (* v 2) 1)))
+    ((int? v) (and (cv/small-int? v) (+ (* v 2) 1)))
     ((nil? v) 2)
     ((eq? v #f) 6)
     ((eq? v #t) 10)

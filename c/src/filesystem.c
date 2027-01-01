@@ -1,11 +1,16 @@
 #include "internal.h"
 #include <errno.h>
-#ifndef OTIUM_FREESTANDING
+#if !defined(OTIUM_FREESTANDING) || defined(OTIUM_HOST_FILES)
 #include <dirent.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#ifdef OTIUM_FREESTANDING
+/* No symbolic links. */
+#define lstat stat
+#endif
 
 static bool path_valid(ot_value path) {
   return oti_kind(path, K_STRING) && !memchr(oti_bytes_data(path), 0, oti_bytes_length(path));
@@ -81,8 +86,7 @@ static ot_value directory(ot_state* rt, ot_value path) {
 }
 
 static ot_value metadata(ot_state* rt, const struct stat* st) {
-  if (st->st_size < 0 || (uintmax_t)st->st_size > (uintmax_t)(INTPTR_MAX / 2))
-    return oti_fail(rt, "file size exceeds integer range");
+  if (st->st_size < 0) return oti_fail(rt, "file size exceeds integer range");
 #ifdef __APPLE__
   double modified = (double)st->st_mtimespec.tv_sec + st->st_mtimespec.tv_nsec / 1e9;
 #else
@@ -94,12 +98,13 @@ static ot_value metadata(ot_state* rt, const struct stat* st) {
   size_t table = rt->sp;
   oti_push(rt, oti_table_new(rt));
   bool ok = oti_push(rt, oti_name(rt, K_KEYWORD, type)) && oti_pop_field(rt, table, ":type") &&
-            oti_push(rt, ot_int((intptr_t)st->st_size)) && oti_pop_field(rt, table, ":size") &&
+            oti_push(rt, oti_integer(rt, st->st_size)) && oti_pop_field(rt, table, ":size") &&
             oti_push(rt, oti_float(rt, modified)) && oti_pop_field(rt, table, ":modified");
   rt->sp = table;
   return ok ? rt->stack[table] : 0;
 }
 
+#ifndef OTIUM_FREESTANDING
 BUILTIN(filesystem_current_directory) {
   char local[256];
   if (getcwd(local, sizeof(local))) return oti_text(rt, K_STRING, local, strlen(local));
@@ -120,6 +125,8 @@ BUILTIN(filesystem_current_directory) {
   free(buffer);
   return result;
 }
+
+#endif
 
 /* Whether every argument is a path. */
 static bool filesystem_paths(ot_state* rt, const oti_builtin_def* self, size_t first,
@@ -187,6 +194,7 @@ BUILTIN(filesystem_make_directory) {
   return filesystem_done(rt, "make-directory", path, mkdir((char*)oti_bytes_data(path), mode));
 }
 
+#ifndef OTIUM_FREESTANDING
 /* (%real-path path): absolute, with every symbolic link followed. */
 BUILTIN(filesystem_real_path) {
   if (!filesystem_paths(rt, self, first, count)) return 0;
@@ -223,13 +231,18 @@ BUILTIN(filesystem_temporary_file) {
   return result;
 }
 
-#else
+#endif
+#endif
+
+#ifdef OTIUM_FREESTANDING
 /* Without an operating system the only files are the I/O host's, which has no
- * metadata or directory calls, so these fail as unsupported. */
+ * metadata or directory calls, so these fail as unsupported. With
+ * OTIUM_HOST_FILES some of them are the C library's. */
 BUILTIN(unsupported) {
   return oti_file_error(rt, self->name, count ? rt->stack[first] : OT_NIL, ENOSYS);
 }
 
+#ifndef OTIUM_HOST_FILES
 #define S_IFLNK 1
 #define filesystem_file_test unsupported
 #define filesystem_delete_file unsupported
@@ -237,6 +250,7 @@ BUILTIN(unsupported) {
 #define filesystem_file_info unsupported
 #define filesystem_list_directory unsupported
 #define filesystem_make_directory unsupported
+#endif
 #define filesystem_current_directory unsupported
 #define filesystem_real_path unsupported
 #define filesystem_executable unsupported

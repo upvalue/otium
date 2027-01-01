@@ -424,22 +424,13 @@ Includes runtime builtins, special forms, and the Otium prelude."
     (when (= step 0) (error "range: step must be nonzero"))
     (let ((out (array))
           (i a))
-      ;; An overflowing step wraps in the opposite direction.
       (if (> step 0)
           (while (< i b)
             (push! out i)
-            (let ((next (+ i step)))
-              (set! i
-                    (if (> next i)
-                        next
-                        b))))
+            (set! i (+ i step)))
           (while (> i b)
             (push! out i)
-            (let ((next (+ i step)))
-              (set! i
-                    (if (< next i)
-                        next
-                        b)))))
+            (set! i (+ i step))))
       out)))
 
 ;; lint: allow(rest-arguments) concatenates any number of sequences

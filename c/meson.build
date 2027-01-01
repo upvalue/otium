@@ -43,6 +43,9 @@ endif
 if get_option('vm_switch')
   runtime_args += '-DOTIUM_VM_SWITCH'
 endif
+if get_option('small_ints')
+  runtime_args += '-DOTIUM_SMALL_INTS'
+endif
 if get_option('gc_profile') == 'large'
   runtime_args += '-DOTIUM_GC_LARGE'
 elif get_option('gc_profile') == 'small'
@@ -54,6 +57,8 @@ native_supported = host_machine.cpu_family() in ['x86_64', 'aarch64'] and \
   host_machine.system() in ['linux', 'darwin']
 native_enabled = get_option('native').require(native_supported,
   error_message: 'native code needs x86-64 or arm64, on Linux or macOS').allowed()
+# Native code keeps 63-bit integers in words.
+native_enabled = native_enabled and not get_option('small_ints')
 # The amalgamation is the VM alone.
 amalgamation_args = runtime_args
 if native_enabled

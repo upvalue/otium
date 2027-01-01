@@ -390,7 +390,11 @@ static oti_ast* atom(oti_reader* r, size_t start) {
       if (!isfinite(a->as.real)) goto bad_number;
     } else {
       a->as.integer = strtoll(token, NULL, base);
-      if (errno == ERANGE) goto bad_number;
+      if (errno == ERANGE) {
+        a->kind = AST_BIG_INT;
+        a->as.text.data = token;
+        a->as.text.size = n;
+      }
     }
     return a;
   }
@@ -538,6 +542,14 @@ oti_ast* oti_reader_one(oti_reader* r) {
 
 /* --- Syntax and values ------------------------------------------------------ */
 
+ot_value oti_ast_integer(ot_state* rt, const oti_ast* a) {
+  if (a->kind == AST_INT) return oti_integer(rt, a->as.integer);
+  const char* digits = a->as.text.data;
+  if (*digits == '-' || *digits == '+') digits++;
+  return oti_integer_from_text(rt, a->as.text.data, a->as.text.size,
+                               (digits[1] | 32) == 'x' ? 16 : 10);
+}
+
 /* A form as a value. With locate, lists carry their source offsets, as
  * macros and the compiler see them. */
 static ot_value syntax_datum(ot_state* rt, const oti_ast* a, bool locate) {
@@ -545,14 +557,13 @@ static ot_value syntax_datum(ot_state* rt, const oti_ast* a, bool locate) {
     case AST_NIL: return OT_NIL;
     case AST_BOOL: return a->as.integer ? OT_TRUE : OT_FALSE;
     case AST_CHAR: return ((ot_value)a->as.integer << 8) | TAG_CHAR;
-    case AST_INT:
-      if (a->as.integer < INTPTR_MIN / 2 || a->as.integer > INTPTR_MAX / 2) {
-        bool fresh = !oti_failed(rt);
-        oti_error(rt, "integer exceeds immediate range");
-        if (fresh) oti_error_at(rt, a->offset);
-        return 0;
-      }
-      return ot_int((intptr_t)a->as.integer);
+    case AST_INT: return oti_integer(rt, a->as.integer);
+    case AST_BIG_INT: {
+      bool fresh = !oti_failed(rt);
+      ot_value v = oti_ast_integer(rt, a);
+      if (!v && fresh) oti_error_at(rt, a->offset);
+      return v;
+    }
     case AST_FLOAT: return oti_float(rt, a->as.real);
     case AST_STRING: return oti_text(rt, K_STRING, a->as.text.data, a->as.text.size);
     case AST_SYMBOL:

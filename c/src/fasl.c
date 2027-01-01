@@ -80,21 +80,6 @@ static uint64_t f_unsigned(oti_fasl* f) {
   return 0;
 }
 
-static int64_t f_signed(oti_fasl* f) {
-  uint64_t value = 0;
-  for (unsigned shift = 0; shift < 70; shift += 7) {
-    if (f->p >= f->end) break;
-    unsigned char byte = *f->p++;
-    if (shift < 64) value |= (uint64_t)(byte & 127) << shift;
-    if (!(byte & 128)) {
-      if (shift + 7 < 64 && (byte & 64)) value |= ~(uint64_t)0 << (shift + 7);
-      return (int64_t)value;
-    }
-  }
-  f->bad = true;
-  return 0;
-}
-
 static const char* f_text(oti_fasl* f, size_t* length) {
   *length = (size_t)f_unsigned(f);
   if (f->bad || *length > (size_t)(f->end - f->p)) {
@@ -154,11 +139,11 @@ static bool fasl_datum(oti_fasl* f, unsigned depth) {
     case D_EMPTY: return oti_push(rt, OT_EMPTY);
     case D_EOF: return oti_push(rt, OT_EOF);
     case D_INT: {
-      /* A fasl made on a 64-bit machine can hold integers too big here. */
-      int64_t n = f_signed(f);
-      if (n < INTPTR_MIN / 2 || n > INTPTR_MAX / 2)
-        return oti_error(rt, "fasl integer exceeds immediate range");
-      return oti_push(rt, ot_int((intptr_t)n));
+      const unsigned char* start = f->p;
+      while (f->p < f->end && *f->p & 128) f->p++;
+      if (f->p >= f->end) return malformed(f);
+      f->p++;
+      return oti_push(rt, oti_integer_from_leb(rt, start, (size_t)(f->p - start)));
     }
     case D_CHAR: return oti_push(rt, ((ot_value)f_unsigned(f) << 8) | TAG_CHAR);
     case D_FLOAT: {
@@ -240,7 +225,11 @@ static bool fasl_skip_datum(oti_fasl* f) {
     case D_FALSE:
     case D_EMPTY:
     case D_EOF: return true;
-    case D_INT: f_signed(f); return !f->bad;
+    case D_INT: /* Its bytes end as an unsigned number's do. */
+      while (f->p < f->end && *f->p & 128) f->p++;
+      if (f->p >= f->end) return malformed(f);
+      f->p++;
+      return true;
     case D_CHAR: f_unsigned(f); return !f->bad;
     case D_FLOAT:
     case D_STRING:

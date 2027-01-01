@@ -49,37 +49,29 @@ TEST(arguments_are_copied_and_kept) {
   ot_destroy(rt);
 }
 
+static uint64_t memory_builtin(ot_state* rt, const char* name, size_t count) {
+  uint64_t n = 0;
+  CHECK(oti_integer_uint64(oti_builtin(rt, (unsigned)oti_builtin_index(name), 0, count), &n));
+  return n;
+}
+
 TEST(memory_counters_stay_nonnegative) {
   ot_state* rt = new_runtime(1024 * 1024, 128 * 1024);
   CHECK(oti_stack(rt, 1));
   size_t allocated = rt->heap.allocated_bytes, collections = rt->heap.collections;
   uint64_t pauses = rt->heap.pause_nanoseconds;
-  size_t limit = (size_t)(INTPTR_MAX / 2);
   rt->heap.allocated_bytes = 17;
-  CHECK_EQ_INT(
-      ot_to_int(oti_builtin(rt, (unsigned)oti_builtin_index("otium.memory/%allocated"), 0, 0)),
-      17 + (rt->heap.start ? rt->heap.used : 0));
-  rt->heap.allocated_bytes = limit + 1;
-  CHECK_EQ_INT(
-      ot_to_int(oti_builtin(rt, (unsigned)oti_builtin_index("otium.memory/%allocated"), 0, 0)),
-      limit);
+  CHECK(memory_builtin(rt, "otium.memory/%allocated", 0) ==
+        17 + (rt->heap.start ? rt->heap.used : 0));
   rt->heap.allocated_bytes = SIZE_MAX;
-  CHECK_EQ_INT(
-      ot_to_int(oti_builtin(rt, (unsigned)oti_builtin_index("otium.memory/%allocated"), 0, 0)),
-      limit);
+  CHECK(memory_builtin(rt, "otium.memory/%allocated", 0) >= SIZE_MAX);
   rt->heap.collections = 17;
-  CHECK_EQ_INT(
-      ot_to_int(oti_builtin(rt, (unsigned)oti_builtin_index("otium.memory/%collections"), 0, 0)),
-      17);
+  CHECK(memory_builtin(rt, "otium.memory/%collections", 0) == 17);
   rt->heap.collections = SIZE_MAX;
-  CHECK_EQ_INT(
-      ot_to_int(oti_builtin(rt, (unsigned)oti_builtin_index("otium.memory/%collections"), 0, 0)),
-      limit);
+  CHECK(memory_builtin(rt, "otium.memory/%collections", 0) == SIZE_MAX);
   rt->heap.pause_nanoseconds = UINT64_MAX;
   rt->stack[0] = ot_int(6);
-  CHECK_EQ_INT(
-      ot_to_int(oti_builtin(rt, (unsigned)oti_builtin_index("otium.memory/%heap-stat"), 0, 1)),
-      limit);
+  CHECK(memory_builtin(rt, "otium.memory/%heap-stat", 1) == UINT64_MAX);
   rt->heap.allocated_bytes = allocated;
   rt->heap.collections = collections;
   rt->heap.pause_nanoseconds = pauses;

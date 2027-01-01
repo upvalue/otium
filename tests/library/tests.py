@@ -6,6 +6,7 @@ for name in ('sequences', 'reflection', 'printing'):
 case('library', 'tests/library/common.ot')
 case('library quality', 'tests/library/quality.ot')
 case('library arithmetic', 'tests/library/arithmetic.ot')
+case('library integers', 'tests/library/integers.ot')
 case('library json', 'tests/library/json.ot')
 case('library chars', 'tests/library/chars.ot')
 case('library loops', 'tests/library/loops.ot')

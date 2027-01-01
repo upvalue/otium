@@ -753,12 +753,22 @@
           'field-set!
           'field-get))))
 
+;; Whether an integer fits in a tagged word where native code runs, which is
+;; only on 64-bit machines.
+(def (fixnum? n)
+  (<= -4611686018427387904 n 4611686018427387903))
+
+;; An integer that is a tagged word on every target, so eq? finds it equal to
+;; itself. Bigger ones may be objects.
+(def (small-int? v)
+  (and (int? v) (<= -1073741824 v 1073741823)))
+
 ;; A constant that equal? compares as eq? does: a keyword, which is always
 ;; interned, or an immediate. A symbol isn't, since a gensym can have the
 ;; same name.
 (def (eq-constant? node)
   (and (eq? (get node 0) :const)
-       (let ((v (get node 2))) (or (keyword? v) (int? v) (char? v) (boolean? v) (nil? v) (null? v)))))
+       (let ((v (get node 2))) (or (keyword? v) (small-int? v) (char? v) (boolean? v) (nil? v) (null? v)))))
 
 (def (primitive name args site off)
   [:prim off name (list-to-array (map (fn (a) (expression a (non-tail site) off)) args))])

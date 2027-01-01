@@ -75,6 +75,7 @@ struct ot_connection {
   int fd;                // the attempt's pipe, then the socket
   int reason;
   char error[320];
+  unsigned char memory[OT_NET_MEMORY];
 };
 
 static void transport_free(transport* t) {
@@ -299,6 +300,10 @@ static void* attempt_run(void* argument) {
 
 // --- Connections ------------------------------------------------------------
 
+static int open_count;
+
+int ot_net_count(void) { return open_count; }
+
 ot_connection* ot_net_open(const char* host, const char* port, bool tls) {
   ot_connection* c = calloc(1, sizeof *c);
   attempt* a = calloc(1, sizeof *a);
@@ -316,7 +321,10 @@ ot_connection* ot_net_open(const char* host, const char* port, bool tls) {
   pthread_t thread;
   int error = pthread_create(&thread, &detached, attempt_run, a);
   pthread_attr_destroy(&detached);
-  if (!error) return c;
+  if (!error) {
+    open_count++;
+    return c;
+  }
   pthread_mutex_destroy(&a->lock);
 failed:
   for (int i = 0; i < 2; i++)
@@ -331,6 +339,8 @@ failed:
 }
 
 int ot_net_fd(const ot_connection* c) { return c->fd; }
+
+void* ot_net_memory(ot_connection* c) { return c->memory; }
 
 int ot_net_reason(const ot_connection* c) { return c->reason; }
 
@@ -388,6 +398,7 @@ long ot_net_write(ot_connection* c, const void* bytes, size_t size) {
 }
 
 void ot_net_close(ot_connection* c) {
+  open_count--;
   attempt* a = c->attempt;
   transport* t = c->transport;
   if (a) {

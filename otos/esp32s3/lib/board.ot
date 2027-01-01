@@ -46,6 +46,11 @@ when the home screen was asked for with three fingers and didn't come."
       :psram {:free psram-free :largest psram-largest :lowest psram-lowest :fragmented psram-fragmented}
       :heap {:used used :capacity capacity :collections collections :fragmented fragmented}})))
 
+(def (connection-memory)
+  "The memory set aside for connections, in bytes: how much is :free, and the
+:largest piece. Each new connection needs about 70 KB, and much less once made."
+  (match (%connection-memory) ((list free largest) {:free free :largest largest})))
+
 (def (memory)
   "Memory now, in bytes. :internal and :psram are the system's: what is free,
 the largest free block, the least that has ever been free, and the percentage

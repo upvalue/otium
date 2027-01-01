@@ -14,11 +14,14 @@
                  ((private %open) "ot_net_open" (utf8 utf8 bool) pointer #f)
                  ((private %start) "ot_net_start" (pointer) long #f)
                  ((private %fd) "ot_net_fd" (pointer) int #f)
+                 ((private %memory) "ot_net_memory" (pointer) pointer #f)
                  ((private %read) "ot_net_read" (pointer pointer size-t) long #f)
                  ((private %write) "ot_net_write" (pointer pointer size-t) long #f)
                  ((private %reason) "ot_net_reason" (pointer) int #f)
                  ((private %error) "ot_net_error" (pointer) utf8 #f)
-                 ((private %close) "ot_net_close" (pointer) void #f))
+                 ((private %close) "ot_net_close" (pointer) void #f)
+                 ;; For tests: how many handles there are.
+                 ((private %count) "ot_net_count" () int #f))
 
 (def- (load!)
   (unless native (%load! (ffi/built-library "otium-net" "OTIUM_NET_LIBRARY"))))
@@ -27,7 +30,7 @@
   "Raise the condition for a request that got no response, or not all of one."
   (error {:type 'http-error :message (str "http: " message) :reason reason}))
 
-;; What one call reads or writes at most, which is what a TLS record holds.
+;; What one call reads or writes at most: OT_NET_MEMORY in native/net/net.h.
 (def- SIZE 16384)
 
 ;; The longest header or chunk size line.
@@ -37,7 +40,7 @@
   ;; What it is connected to, for finding it again.
   key
   (handle :init nil)
-  ;; SIZE bytes for the native calls.
+  ;; SIZE bytes for the native calls, which belong to the handle.
   (memory :init nil)
   ;; Bytes received but not yet taken, from position on.
   (pending :init (bytevector))
@@ -106,9 +109,7 @@
   "Close the connection. Closing it again does nothing."
   (when (c :handle)
     (%close (c :handle))
-    (set! (c :handle) nil))
-  (when (c :memory)
-    (ffi/free! (c :memory))
+    (set! (c :handle) nil)
     (set! (c :memory) nil)))
 
 (defmacro closing-unless-done (c . body)
@@ -125,11 +126,11 @@
   (load!)
   (let ((c (make Connection :key key :deadline (sooner deadline (after seconds)))))
     (closing-unless-done c
-                         (set! (c :memory) (ffi/alloc 'u8 SIZE))
                          (set! (c :handle) (%open host (number->string port) tls?))
                          (when (ffi/null-pointer? (c :handle))
                            (set! (c :handle) nil)
                            (fail :connect "out of memory or descriptors"))
+                         (set! (c :memory) (%memory (c :handle)))
                          (complete c (fn () (%start (c :handle))))
                          (set! (c :deadline) deadline)
                          c)))

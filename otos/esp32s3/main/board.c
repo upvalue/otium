@@ -2,6 +2,7 @@
  * console, the clock, memory for the heap, files in flash, and restarting.
  * Otium runs in a task of its own on CPU 1. */
 #include "board.h"
+#include "connections.h"
 #include "crash.h"
 #include "kernel.h"
 #include "screen.h"
@@ -13,7 +14,6 @@
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
 #include "esp_littlefs.h"
-#include "esp_pthread.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -277,15 +277,6 @@ void board_stop(ot_state* rt) {
 
 static void run_otium(void* unused) {
   (void)unused;
-  /* Threads that C code starts for Otium, which are the ones that connect to
-   * sites. Checking certificates takes a second or more, so it is done on the
-   * system's CPU, to leave this one to the UI. sdkconfig.defaults gives them
-   * the idle task's priority, so they take turns with it: if it never ran,
-   * several connections in a row would look like a hang. */
-  esp_pthread_cfg_t threads = esp_pthread_get_default_config();
-  threads.stack_alloc_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
-  threads.pin_to_core = 0;
-  ESP_ERROR_CHECK(esp_pthread_set_cfg(&threads));
   crash_screen();
   monitor_run();
   kmain();
@@ -304,6 +295,7 @@ void app_main(void) {
   monitor_boot();
   console_init();
   mount_data();
+  connections_start();
   const char* problem = network_start();
   if (problem) printf("otos: no network: %s\n", problem);
   chunks = heap_caps_aligned_alloc(CHUNK_SIZE, CHUNK_COUNT * CHUNK_SIZE, MALLOC_CAP_SPIRAM);

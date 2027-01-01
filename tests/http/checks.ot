@@ -191,10 +191,11 @@
   (close response nil)
   (check #t (fails? (fn () (read-line (response :body))))))
 
-;; Only the kept connections still hold memory.
+;; Only the kept connections are still open.
 (check #t (<= 1 (length connection/kept) 8))
-(check (length connection/kept) (ffi/allocation-count))
+(check (length connection/kept) (connection/%count))
 (connection/close-kept!)
+(check 0 (connection/%count))
 (check 0 (ffi/allocation-count))
 
 (report "http")

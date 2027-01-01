@@ -2,6 +2,7 @@
  * and lists; the module makes tables of them. */
 #include "board.h"
 #include "clock.h"
+#include "connections.h"
 #include "kernel.h"
 #include "screen.h"
 #include "wifi.h"
@@ -222,6 +223,16 @@ static ot_value native_clock_set(ot_state* rt, void* data, const ot_value* args,
   return ot_bool(clock_is_set());
 }
 
+/* (%connection-memory): what is set aside for connections, as (free largest). */
+static ot_value native_connection_memory(ot_state* rt, void* data, const ot_value* args,
+                                         size_t count) {
+  (void)data, (void)args, (void)count;
+  size_t free, largest;
+  connections_memory(&free, &largest);
+  ot_value values[] = {ot_int((intptr_t)free), ot_int((intptr_t)largest)};
+  return ot_make_list(rt, values, sizeof values / sizeof values[0]);
+}
+
 /* (%remove-directory! path), which has to be empty. */
 static ot_value native_remove_directory(ot_state* rt, void* data, const ot_value* args,
                                         size_t count) {
@@ -252,6 +263,7 @@ bool define_board_natives(ot_state* rt) {
       {"random-number", native_random, 1, 1, NULL},
       {"escape-wanted?", native_escape_wanted, 0, 0, NULL},
       {"escape-done!", native_escape_done, 0, 0, NULL},
+      {"%connection-memory", native_connection_memory, 0, 0, NULL},
       {"clock-set?", native_clock_set, 0, 0, NULL},
       {"%remove-directory!", native_remove_directory, 1, 1, NULL},
       {"profile-start!", native_profile_start, 0, 0, NULL},

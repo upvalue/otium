@@ -406,10 +406,10 @@ ot_value oti_bytecode_install(ot_state* rt, size_t slot) {
     return 0;
   }
   uint32_t local_constants[64] = {0}, local_functions[32] = {0}, local_cells[64] = {0};
-  m.constants = m.constant_count + 1 <= 64 ? local_constants
-                                           : calloc(m.constant_count + 1, sizeof(uint32_t));
-  m.functions = m.function_count <= 32 ? local_functions
-                                       : calloc(m.function_count, sizeof(uint32_t));
+  m.constants =
+      m.constant_count + 1 <= 64 ? local_constants : calloc(m.constant_count + 1, sizeof(uint32_t));
+  m.functions =
+      m.function_count <= 32 ? local_functions : calloc(m.function_count, sizeof(uint32_t));
   m.cells = m.cell_count + 1 <= 64 ? local_cells : calloc(m.cell_count + 1, sizeof(uint32_t));
   bool ok = m.constants && m.functions && m.cells;
   if (!ok) oti_error(rt, "out of host memory");

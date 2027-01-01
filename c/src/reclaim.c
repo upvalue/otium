@@ -61,8 +61,13 @@ static bool enqueue(oti_reclaim_mark* m, ot_value value, bool function) {
   return true;
 }
 
-static bool bit_test(const unsigned char* bits, size_t i) { return (bits[i >> 3] & (1u << (i & 7))) != 0; }
-static void bit_set(unsigned char* bits, size_t i) { bits[i >> 3] |= (unsigned char)(1u << (i & 7)); }
+static bool bit_test(const unsigned char* bits, size_t i) {
+  return (bits[i >> 3] & (1u << (i & 7))) != 0;
+}
+
+static void bit_set(unsigned char* bits, size_t i) {
+  bits[i >> 3] |= (unsigned char)(1u << (i & 7));
+}
 
 static bool mark_function(oti_reclaim_mark* m, uint32_t id) {
   if (id >= m->rt->function_count || !m->rt->functions[id])

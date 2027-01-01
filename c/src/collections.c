@@ -169,7 +169,8 @@ ot_value oti_equal(ot_state* rt, ot_value a, ot_value b, bool keys) {
           next *= 2;
         }
         if (!result) break;
-        oti_comparison* grown = next <= SIZE_MAX / sizeof(*work) ? malloc(next * sizeof(*work)) : NULL;
+        oti_comparison* grown =
+            next <= SIZE_MAX / sizeof(*work) ? malloc(next * sizeof(*work)) : NULL;
         if (!grown) {
           result = oti_fail(rt, "out of host memory");
           break;

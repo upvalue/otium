@@ -52,7 +52,8 @@ static ot_value directory(ot_state* rt, ot_value path) {
         break;
       }
       oti_array_obj* a = oti_as_array(live[1]);
-      if (count) oti_copy_words(oti_as_array_data(storage)->items, oti_as_array_data(a->data)->items, count);
+      if (count)
+        oti_copy_words(oti_as_array_data(storage)->items, oti_as_array_data(a->data)->items, count);
       a->data = storage;
       a->capacity = next;
     }

@@ -1,6 +1,7 @@
 /* The procedures lib/board.ot is written with. They keep to numbers, strings
  * and lists; the module makes tables of them. */
 #include "board.h"
+#include "clock.h"
 #include "kernel.h"
 #include "screen.h"
 #include "wifi.h"
@@ -216,6 +217,11 @@ static ot_value native_escape_done(ot_state* rt, void* data, const ot_value* arg
   return OT_NIL;
 }
 
+static ot_value native_clock_set(ot_state* rt, void* data, const ot_value* args, size_t count) {
+  (void)rt, (void)data, (void)args, (void)count;
+  return ot_bool(clock_is_set());
+}
+
 /* (%remove-directory! path), which has to be empty. */
 static ot_value native_remove_directory(ot_state* rt, void* data, const ot_value* args,
                                         size_t count) {
@@ -246,6 +252,7 @@ bool define_board_natives(ot_state* rt) {
       {"random-number", native_random, 1, 1, NULL},
       {"escape-wanted?", native_escape_wanted, 0, 0, NULL},
       {"escape-done!", native_escape_done, 0, 0, NULL},
+      {"clock-set?", native_clock_set, 0, 0, NULL},
       {"%remove-directory!", native_remove_directory, 1, 1, NULL},
       {"profile-start!", native_profile_start, 0, 0, NULL},
       {"profile-stop!", native_profile_stop, 0, 0, NULL},

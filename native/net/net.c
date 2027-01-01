@@ -2,9 +2,10 @@
 //
 // Each call does what it can at once. When it has to wait it returns
 // OT_NET_READ or OT_NET_WRITE, and is made again once ot_net_fd is
-// ready for that. Everything runs on the calling thread except looking up the
-// host and connecting: getaddrinfo can only block, so a thread does both and
-// reports through a pipe.
+// ready for that. A thread for each connection looks up the host, connects and
+// does the TLS handshake, then reports through a pipe: getaddrinfo can only
+// block, and checking certificates takes a small computer over a second.
+// Everything after that runs on the calling thread.
 
 // getaddrinfo and MSG_NOSIGNAL are hidden in strict C.
 #ifndef _DEFAULT_SOURCE
@@ -20,6 +21,9 @@
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
+#if MBEDTLS_VERSION_MAJOR < 4
+#include <mbedtls/psa_util.h>
+#endif
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -33,31 +37,52 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#ifndef MBEDTLS_THREADING_C
+#error "Mbed TLS has to be built with MBEDTLS_THREADING_C, since handshakes have their own threads"
+#endif
+
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
 
-enum { ADDRESS_TIMEOUT_MS = 15000 };
+// Milliseconds: how long to try each address, and how often a handshake looks
+// whether its connection was closed.
+enum { ADDRESS_TIMEOUT_MS = 15000, ABANDONED_CHECK_MS = 250 };
+
+// A connected socket. The handshake's callbacks keep a pointer to it.
+typedef struct {
+  int fd;
+  bool tls;
+  mbedtls_ssl_context ssl;
+} transport;
 
 // What the connecting thread and the connection share. Whichever of them
 // finishes with it last frees it.
 typedef struct {
   pthread_mutex_t lock;
   char *host, *port;
+  bool tls;
   int signal;  // written once done
   bool done, abandoned;
-  int fd, reason;
-  char error[160];
+  transport* transport;  // NULL if it failed
+  int reason;
+  char error[320];
 } attempt;
 
 struct ot_connection {
-  attempt* attempt;
-  int fd;  // the attempt's pipe until connected, then the socket
-  bool tls, handshaken;
+  attempt* attempt;      // until connected
+  transport* transport;  // once connected
+  int fd;                // the attempt's pipe, then the socket
   int reason;
   char error[320];
-  mbedtls_ssl_context ssl;
 };
+
+static void transport_free(transport* t) {
+  if (!t) return;
+  close(t->fd);
+  mbedtls_ssl_free(&t->ssl);
+  free(t);
+}
 
 static void attempt_free(attempt* a) {
   pthread_mutex_destroy(&a->lock);
@@ -95,62 +120,25 @@ static int connect_address(const struct addrinfo* address) {
   return -error;
 }
 
-static void* attempt_run(void* argument) {
-  attempt* a = argument;
-  struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM}, *addresses = NULL;
-  int fd = -1, reason = 0;
-  char error[sizeof a->error] = "";
-  int status = getaddrinfo(a->host, a->port, &hints, &addresses);
-  if (status) {
-    reason = OT_NET_RESOLVE;
-    snprintf(error, sizeof error, "%s", gai_strerror(status));
-  } else {
-    for (struct addrinfo* p = addresses; p && fd < 0; p = p->ai_next) fd = connect_address(p);
-    if (fd < 0) {
-      reason = OT_NET_CONNECT;
-      strerror_r(-fd, error, sizeof error);
-    }
-    freeaddrinfo(addresses);
-  }
-  pthread_mutex_lock(&a->lock);
-  bool abandoned = a->abandoned;
-  if (!abandoned) {
-    a->fd = fd;
-    a->reason = reason;
-    memcpy(a->error, error, sizeof error);
-    a->done = true;
-    ssize_t written;
-    do written = write(a->signal, "", 1);
-    while (written < 0 && errno == EINTR);
-  }
-  pthread_mutex_unlock(&a->lock);
-  if (abandoned) {
-    if (fd >= 0) close(fd);
-    attempt_free(a);
-  }
-  return NULL;
-}
-
-static long fail(ot_connection* c, int reason, const char* message) {
-  c->reason = reason;
-  snprintf(c->error, sizeof c->error, "%s", message);
-  return OT_NET_ERROR;
-}
-
-static long fail_tls(ot_connection* c, int reason, int code) {
-  char text[200];
+static void describe(char* error, size_t size, transport* t, int code) {
   if (code == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
-    mbedtls_x509_crt_verify_info(text, sizeof text, "", mbedtls_ssl_get_verify_result(&c->ssl));
-    text[strcspn(text, "\n")] = 0;
-  } else mbedtls_strerror(code, text, sizeof text);
-  return fail(c, reason, text);
+    mbedtls_x509_crt_verify_info(error, size, "", mbedtls_ssl_get_verify_result(&t->ssl));
+    error[strcspn(error, "\n")] = 0;
+  } else mbedtls_strerror(code, error, size);
 }
 
 // --- TLS settings, shared by every connection ------------------------------
 
 static mbedtls_ssl_config settings;
-static mbedtls_x509_crt roots;
 static bool settings_ready;
+static pthread_mutex_t settings_lock = PTHREAD_MUTEX_INITIALIZER;
+
+#ifdef OT_NET_HOST_TRUST
+// Where there are no files to read, the host has the trusted certificates.
+// Returns NULL, or what is wrong.
+const char* ot_net_host_trust(mbedtls_ssl_config* settings);
+#else
+static mbedtls_x509_crt roots;
 
 static const char* const bundles[] = {
     "/etc/ssl/cert.pem",                   // macOS, Alpine, Arch
@@ -169,35 +157,46 @@ static bool load_roots(void) {
   return false;
 }
 
-static long prepare_settings(ot_connection* c) {
-  if (settings_ready) return 0;
-  static const char* protocols[] = {"http/1.1", NULL};
-  if (psa_crypto_init() != PSA_SUCCESS)
-    return fail(c, OT_NET_TLS, "could not start the random number generator");
-  mbedtls_ssl_config_init(&settings);
+static const char* ot_net_host_trust(mbedtls_ssl_config* config) {
   mbedtls_x509_crt_init(&roots);
+  if (!load_roots()) {
+    mbedtls_x509_crt_free(&roots);
+    return "no trusted certificates found; set SSL_CERT_FILE";
+  }
+  mbedtls_ssl_conf_ca_chain(config, &roots, NULL);
+  return NULL;
+}
+#endif
+
+// Returns NULL, or what is wrong, perhaps written in error.
+static const char* make_settings(char* error, size_t size) {
+  if (settings_ready) return NULL;
+  static const char* protocols[] = {"http/1.1", NULL};
+  if (psa_crypto_init() != PSA_SUCCESS) return "could not start the random number generator";
+  mbedtls_ssl_config_init(&settings);
   int code = mbedtls_ssl_config_defaults(&settings, MBEDTLS_SSL_IS_CLIENT,
                                          MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
   if (!code) code = mbedtls_ssl_conf_alpn_protocols(&settings, protocols);
-  bool trusted = !code && load_roots();
-  if (code || !trusted) {
+  const char* problem = code ? error : ot_net_host_trust(&settings);
+  if (code) mbedtls_strerror(code, error, size);
+  if (problem) {
     mbedtls_ssl_config_free(&settings);
-    mbedtls_x509_crt_free(&roots);
-    return code ? fail_tls(c, OT_NET_TLS, code)
-                : fail(c, OT_NET_TLS, "no trusted certificates found; set SSL_CERT_FILE");
+    return problem;
   }
+#if MBEDTLS_VERSION_MAJOR < 4
+  mbedtls_ssl_conf_rng(&settings, mbedtls_psa_get_random, MBEDTLS_PSA_RANDOM_STATE);
+#endif
   mbedtls_ssl_conf_authmode(&settings, MBEDTLS_SSL_VERIFY_REQUIRED);
-  mbedtls_ssl_conf_ca_chain(&settings, &roots, NULL);
   settings_ready = true;
-  return 0;
+  return NULL;
 }
 
 // --- Sockets ----------------------------------------------------------------
 
 static int socket_send(void* context, const unsigned char* bytes, size_t size) {
-  ot_connection* c = context;
+  transport* t = context;
   ssize_t n;
-  do n = send(c->fd, bytes, size, MSG_NOSIGNAL);
+  do n = send(t->fd, bytes, size, MSG_NOSIGNAL);
   while (n < 0 && errno == EINTR);
   if (n >= 0) return (int)n;
   return errno == EAGAIN || errno == EWOULDBLOCK ? MBEDTLS_ERR_SSL_WANT_WRITE
@@ -205,21 +204,97 @@ static int socket_send(void* context, const unsigned char* bytes, size_t size) {
 }
 
 static int socket_receive(void* context, unsigned char* bytes, size_t size) {
-  ot_connection* c = context;
+  transport* t = context;
   ssize_t n;
-  do n = recv(c->fd, bytes, size, 0);
+  do n = recv(t->fd, bytes, size, 0);
   while (n < 0 && errno == EINTR);
   if (n >= 0) return (int)n;
   if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_WANT_READ;
   return errno == ECONNRESET ? MBEDTLS_ERR_NET_CONN_RESET : MBEDTLS_ERR_NET_RECV_FAILED;
 }
 
-// The result of a transfer that returned code, a byte count or an error.
-static long transferred(ot_connection* c, int code) {
-  if (code >= 0) return code;
-  if (code == MBEDTLS_ERR_SSL_WANT_READ) return OT_NET_READ;
-  if (code == MBEDTLS_ERR_SSL_WANT_WRITE) return OT_NET_WRITE;
-  return fail_tls(c, OT_NET_TRANSFER, code);
+// --- Connecting -------------------------------------------------------------
+
+static bool abandoned(attempt* a) {
+  pthread_mutex_lock(&a->lock);
+  bool result = a->abandoned;
+  pthread_mutex_unlock(&a->lock);
+  return result;
+}
+
+static bool handshake(attempt* a, transport* t, char* error, size_t size) {
+  pthread_mutex_lock(&settings_lock);
+  const char* problem = make_settings(error, size);
+  pthread_mutex_unlock(&settings_lock);
+  if (problem) {
+    if (problem != error) snprintf(error, size, "%s", problem);
+    return false;
+  }
+  int code = mbedtls_ssl_setup(&t->ssl, &settings);
+  if (!code) code = mbedtls_ssl_set_hostname(&t->ssl, a->host);
+  mbedtls_ssl_set_bio(&t->ssl, t, socket_send, socket_receive, NULL);
+  while (!code && (code = mbedtls_ssl_handshake(&t->ssl))) {
+    if (code != MBEDTLS_ERR_SSL_WANT_READ && code != MBEDTLS_ERR_SSL_WANT_WRITE) break;
+    struct pollfd ready = {.fd = t->fd,
+                           .events = code == MBEDTLS_ERR_SSL_WANT_READ ? POLLIN : POLLOUT};
+    while (poll(&ready, 1, ABANDONED_CHECK_MS) <= 0)
+      if (abandoned(a)) return false;
+    code = 0;
+  }
+  if (code) describe(error, size, t, code);
+  return !code;
+}
+
+static void* attempt_run(void* argument) {
+  attempt* a = argument;
+  struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM}, *addresses = NULL;
+  int fd = -1, reason = 0;
+  transport* t = NULL;
+  char error[sizeof a->error] = "";
+  int status = getaddrinfo(a->host, a->port, &hints, &addresses);
+  if (status) {
+    reason = OT_NET_RESOLVE;
+    snprintf(error, sizeof error, "%s", gai_strerror(status));
+  } else {
+    for (struct addrinfo* p = addresses; p && fd < 0; p = p->ai_next) fd = connect_address(p);
+    if (fd < 0) {
+      reason = OT_NET_CONNECT;
+      strerror_r(-fd, error, sizeof error);
+    }
+    freeaddrinfo(addresses);
+  }
+  if (fd >= 0 && !(t = calloc(1, sizeof *t))) {
+    close(fd);
+    reason = OT_NET_CONNECT;
+    snprintf(error, sizeof error, "out of memory");
+  }
+  if (t) {
+    t->fd = fd;
+    t->tls = a->tls;
+    mbedtls_ssl_init(&t->ssl);
+    if (t->tls && !handshake(a, t, error, sizeof error)) {
+      reason = OT_NET_TLS;
+      transport_free(t);
+      t = NULL;
+    }
+  }
+  pthread_mutex_lock(&a->lock);
+  bool unwanted = a->abandoned;
+  if (!unwanted) {
+    a->transport = t;
+    a->reason = reason;
+    memcpy(a->error, error, sizeof error);
+    a->done = true;
+    ssize_t written;
+    do written = write(a->signal, "", 1);
+    while (written < 0 && errno == EINTR);
+  }
+  pthread_mutex_unlock(&a->lock);
+  if (unwanted) {
+    transport_free(t);
+    attempt_free(a);
+  }
+  return NULL;
 }
 
 // --- Connections ------------------------------------------------------------
@@ -230,11 +305,9 @@ ot_connection* ot_net_open(const char* host, const char* port, bool tls) {
   int ends[2] = {-1, -1};
   if (!c || !a || pipe(ends)) goto failed;
   for (int i = 0; i < 2; i++) fcntl(ends[i], F_SETFD, FD_CLOEXEC);
-  *a = (attempt){.host = strdup(host), .port = strdup(port), .signal = ends[1], .fd = -1};
+  *a = (attempt){.host = strdup(host), .port = strdup(port), .tls = tls, .signal = ends[1]};
   c->attempt = a;
   c->fd = ends[0];
-  c->tls = tls;
-  mbedtls_ssl_init(&c->ssl);
   if (!a->host || !a->port) goto failed;
   pthread_mutex_init(&a->lock, NULL);
   pthread_attr_t detached;
@@ -266,70 +339,70 @@ const char* ot_net_error(const ot_connection* c) { return c->error; }
 long ot_net_start(ot_connection* c) {
   if (c->reason) return OT_NET_ERROR;
   attempt* a = c->attempt;
-  if (a) {
-    pthread_mutex_lock(&a->lock);
-    bool done = a->done;
-    pthread_mutex_unlock(&a->lock);
-    if (!done) return OT_NET_READ;
-    close(c->fd);
-    c->fd = a->fd;
-    int reason = a->reason;
-    if (reason) fail(c, reason, a->error);
-    char* host = a->host;
-    a->host = NULL;
-    c->attempt = NULL;
-    attempt_free(a);
-    long result = reason ? OT_NET_ERROR : 0;
-    if (!result && c->tls) {
-      result = prepare_settings(c);
-      int code = result ? 0 : mbedtls_ssl_setup(&c->ssl, &settings);
-      if (!result && !code) code = mbedtls_ssl_set_hostname(&c->ssl, host);
-      if (code) result = fail_tls(c, OT_NET_TLS, code);
-      mbedtls_ssl_set_bio(&c->ssl, c, socket_send, socket_receive, NULL);
-    }
-    free(host);
-    if (result) return result;
-  }
-  if (!c->tls || c->handshaken) return 0;
-  int code = mbedtls_ssl_handshake(&c->ssl);
+  if (!a) return 0;
+  pthread_mutex_lock(&a->lock);
+  bool done = a->done;
+  pthread_mutex_unlock(&a->lock);
+  if (!done) return OT_NET_READ;
+  close(c->fd);
+  c->attempt = NULL;
+  c->transport = a->transport;
+  c->fd = c->transport ? c->transport->fd : -1;
+  c->reason = a->reason;
+  memcpy(c->error, a->error, sizeof c->error);
+  attempt_free(a);
+  return c->reason ? OT_NET_ERROR : 0;
+}
+
+// The result of a transfer that returned code, a byte count or an error.
+static long transferred(ot_connection* c, int code) {
+  if (code >= 0) return code;
   if (code == MBEDTLS_ERR_SSL_WANT_READ) return OT_NET_READ;
   if (code == MBEDTLS_ERR_SSL_WANT_WRITE) return OT_NET_WRITE;
-  if (code) return fail_tls(c, OT_NET_TLS, code);
-  c->handshaken = true;
-  return 0;
+  c->reason = OT_NET_TRANSFER;
+  describe(c->error, sizeof c->error, c->transport, code);
+  return OT_NET_ERROR;
 }
 
 long ot_net_read(ot_connection* c, void* bytes, size_t size) {
   if (c->reason) return OT_NET_ERROR;
-  if (!c->tls) return transferred(c, socket_receive(c, bytes, size));
+  transport* t = c->transport;
+  if (!t->tls) return transferred(c, socket_receive(t, bytes, size));
   int n;
-  do n = mbedtls_ssl_read(&c->ssl, bytes, size);
+  do n = mbedtls_ssl_read(&t->ssl, bytes, size);
   while (n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET);
   if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return 0;
   // Without the notice, the end of the stream may be someone cutting it short.
-  if (!n) return fail(c, OT_NET_TRANSFER, "the connection closed without ending TLS");
+  if (!n) {
+    c->reason = OT_NET_TRANSFER;
+    snprintf(c->error, sizeof c->error, "the connection closed without ending TLS");
+    return OT_NET_ERROR;
+  }
   return transferred(c, n);
 }
 
 long ot_net_write(ot_connection* c, const void* bytes, size_t size) {
   if (c->reason) return OT_NET_ERROR;
-  return transferred(c, c->tls ? mbedtls_ssl_write(&c->ssl, bytes, size)
-                               : socket_send(c, bytes, size));
+  return transferred(c, c->transport->tls ? mbedtls_ssl_write(&c->transport->ssl, bytes, size)
+                                          : socket_send(c->transport, bytes, size));
 }
 
 void ot_net_close(ot_connection* c) {
   attempt* a = c->attempt;
+  transport* t = c->transport;
   if (a) {
+    close(c->fd);
     pthread_mutex_lock(&a->lock);
     bool done = a->done;
     a->abandoned = true;
     pthread_mutex_unlock(&a->lock);
     if (done) {
-      if (a->fd >= 0) close(a->fd);
+      transport_free(a->transport);
       attempt_free(a);
     }
-  } else if (c->handshaken && !c->reason) mbedtls_ssl_close_notify(&c->ssl);
-  if (c->fd >= 0) close(c->fd);
-  mbedtls_ssl_free(&c->ssl);
+  } else if (t) {
+    if (t->tls && !c->reason) mbedtls_ssl_close_notify(&t->ssl);
+    transport_free(t);
+  }
   free(c);
 }

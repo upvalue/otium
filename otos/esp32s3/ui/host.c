@@ -58,7 +58,8 @@ plutosvg_document_t* otos_load_svg(const char* path, float width, float height) 
 
 /* The runtime's stand-ins for dlopen and dlsym. */
 bool ot_host_library(const char* name) {
-  return strcmp(name, "otium-ui") == 0 || strcmp(name, "sdl") == 0;
+  return strcmp(name, "otium-ui") == 0 || strcmp(name, "sdl") == 0 ||
+         strcmp(name, "otium-net") == 0;
 }
 
 void* ot_host_symbol(const char* name) {

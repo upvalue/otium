@@ -2,6 +2,7 @@
  * unencrypted, as it does without flash encryption. */
 #include "wifi.h"
 
+#include "clock.h"
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
@@ -59,6 +60,7 @@ static void on_event(void* unused, esp_event_base_t base, int32_t id, void* data
     reason = 0;
     status = WIFI_CONNECTED;
     esp_timer_stop(retry);
+    clock_start();
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
     const wifi_event_sta_disconnected_t* event = data;
     address[0] = 0;

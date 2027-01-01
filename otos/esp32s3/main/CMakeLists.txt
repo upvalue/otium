@@ -4,7 +4,7 @@ idf_component_register(
   SRCS board.c crash.c monitor.c natives.c profile.c screen.c sdl.c wifi.c ${otos}/src/kernel.c ${otos}/src/line.c ${otos}/src/ot-kernel.c ${files}
   INCLUDE_DIRS ${otos}/src
   WHOLE_ARCHIVE # The UI calls the SDL functions in sdl.c, which nothing here does.
-  PRIV_REQUIRES runtime ui esp_driver_uart esp_driver_gpio esp_driver_i2c esp_lcd esp_psram esp_timer espcoredump nvs_flash bootloader_support spi_flash littlefs esp_wifi esp_netif esp_event esp_partition)
+  PRIV_REQUIRES runtime ui net pthread esp_driver_uart esp_driver_gpio esp_driver_i2c esp_lcd esp_psram esp_timer espcoredump nvs_flash bootloader_support spi_flash littlefs esp_wifi esp_netif esp_event esp_partition)
 # lib/, the boot file, fonts and icons, readable at /lib and /c/otium-vm.boot as in otos on
 # QEMU, and the board's own module.
 add_custom_command(OUTPUT ${files}

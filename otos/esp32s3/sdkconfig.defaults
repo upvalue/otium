@@ -21,6 +21,24 @@ CONFIG_LCD_RGB_RESTART_IN_VSYNC=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
 
+# HTTPS. Its buffers, over 20 KB for each connection, go in PSRAM. ESP-IDF
+# leaves a certificate's dates unchecked unless told to check them.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+CONFIG_MBEDTLS_HAVE_TIME_DATE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
+# One board needn't spread its first request over five seconds.
+CONFIG_LWIP_SNTP_MAXIMUM_STARTUP_DELAY=500
+# Each connection is made on a thread of its own: see native/net/net.c.
+# See run_otium in main/board.c, which puts the stack in PSRAM.
+CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=16384
+CONFIG_PTHREAD_TASK_PRIO_DEFAULT=0
+CONFIG_MBEDTLS_THREADING_C=y
+CONFIG_MBEDTLS_THREADING_ALT=n
+CONFIG_MBEDTLS_THREADING_PTHREAD=y
+# Development clients, and the connections ext.http keeps open.
+CONFIG_LWIP_MAX_SOCKETS=16
+
 # For the UI's tables: see ui/linker.lf.
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 

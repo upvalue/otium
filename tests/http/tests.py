@@ -148,6 +148,8 @@ def http_tls(t):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certificate, key)
     port = serve(t, context)
-    t.expect(t.otium('tests/http/tls.ot', '--', port, 'trusted', env={'SSL_CERT_FILE': certificate}),
-             contains=['checks passed'])
+    silent = socket.create_server(('127.0.0.1', 0))
+    t.defer(silent.close)
+    t.expect(t.otium('tests/http/tls.ot', '--', port, 'trusted', str(silent.getsockname()[1]),
+                     env={'SSL_CERT_FILE': certificate}), contains=['checks passed'])
     t.expect(t.otium('tests/http/tls.ot', '--', port, 'untrusted'), contains=['checks passed'])

@@ -7,6 +7,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#elif defined(OTIUM_HOST_SOCKETS)
+#include <sys/poll.h>
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -650,7 +652,7 @@ static bool check(ot_state* rt, const char* who, ot_value p, bool input) {
  * ready or the time is up. True when :read can be called again now; false when the
  * thread parked, to dispatch the whole call again, or on an error. */
 static bool custom_wait(ot_state* rt, ot_value* port, ot_value request) {
-#ifdef OTIUM_FREESTANDING
+#if defined(OTIUM_FREESTANDING) && !defined(OTIUM_HOST_SOCKETS)
   (void)port, (void)request;
   return oti_error(rt, "custom ports can't wait for descriptors here");
 #else

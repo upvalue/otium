@@ -1,6 +1,9 @@
-# Builds the libraries Mbed TLS's CMake files do, with its default settings.
+# Builds the libraries Mbed TLS's CMake files do, with its default settings
+# except that several threads may use it, as native/net/net.c needs.
 project('mbedtls', 'c', version: '4.1.2', license: 'Apache-2.0 OR GPL-2.0-or-later',
   default_options: ['c_std=c99', 'warning_level=0', 'werror=false'])
+
+threaded = ['-DMBEDTLS_THREADING_C', '-DMBEDTLS_THREADING_PTHREAD']
 
 public = include_directories('include', 'tf-psa-crypto/include',
   'tf-psa-crypto/drivers/builtin/include')
@@ -74,6 +77,8 @@ mbedtls = static_library('mbedtls',
   'tf-psa-crypto/utilities/asn1write.c', 'tf-psa-crypto/utilities/base64.c',
   'tf-psa-crypto/utilities/constant_time.c', 'tf-psa-crypto/utilities/oid.c',
   'tf-psa-crypto/utilities/pem.c', 'tf-psa-crypto/utilities/pkcs5.c',
-  include_directories: [public, private], gnu_symbol_visibility: 'hidden', pic: true)
+  include_directories: [public, private], gnu_symbol_visibility: 'hidden', pic: true,
+  c_args: threaded, dependencies: dependency('threads'))
 
-mbedtls_dep = declare_dependency(link_with: mbedtls, include_directories: public)
+mbedtls_dep = declare_dependency(link_with: mbedtls, include_directories: public,
+  compile_args: threaded)

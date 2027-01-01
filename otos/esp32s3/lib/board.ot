@@ -7,6 +7,8 @@ the board unless it is called again in time, with 0 to stop; (test-screen!), whi
 border; (random-number limit); (wifi-join! name password), which also
 remembers the network, (wifi-rejoin!), which does nothing when there is none, (wifi-forget!) and (wifi-scan!), none
 of which wait; (touch), the (x y) under a finger or nil, once the screen has started;
+(clock-set?), which is false until the time has come from the network, as
+HTTPS needs it to;
 (profile-start!) and (profile-stop!), for tools/profile.py; and (crash-for-testing!)."
 (ns board)
 

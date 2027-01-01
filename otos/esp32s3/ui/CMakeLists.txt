@@ -3,7 +3,7 @@
 set(native ${CMAKE_CURRENT_LIST_DIR}/../../../native/ui)
 set(lib ${CMAKE_CURRENT_LIST_DIR}/../../../lib)
 if(CMAKE_BUILD_EARLY_EXPANSION)
-  idf_component_register()
+  idf_component_register(PRIV_REQUIRES net)
   return()
 endif()
 set(yoga ${OTOS_DEPS}/yoga/yoga-3.2.1)
@@ -30,7 +30,7 @@ set(HAVE_LONG_DOUBLE 0)
 set(FFI_EXEC_TRAMPOLINE_TABLE 0)
 configure_file(${ffi}/include/ffi.h.in ${generated}/ffi.h @ONLY)
 
-set(bindings ${lib}/ext/ui/native.ot ${lib}/ext/sdl.ot)
+set(bindings ${lib}/ext/ui/native.ot ${lib}/ext/sdl.ot ${lib}/ext/http/connection.ot)
 set(symbols ${generated}/symbols.c)
 add_custom_command(OUTPUT ${symbols}
   COMMAND ${PYTHON} ${CMAKE_CURRENT_LIST_DIR}/symbols.py ${symbols} ${bindings}
@@ -43,6 +43,7 @@ idf_component_register(
   INCLUDE_DIRS include ${generated} ${ffi}/src/xtensa ${ffi}/include
   PRIV_INCLUDE_DIRS config ${native} ${yoga} ${vg}/include ${svg}/source ${ft}/include ${hb}/src
     ${CMAKE_CURRENT_LIST_DIR}/../../src
+  PRIV_REQUIRES net
   LDFRAGMENTS linker.lf)
 # Smaller tables than the desktop's, which are still plenty for one screen's
 # text and icons.

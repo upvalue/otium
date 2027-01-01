@@ -187,6 +187,16 @@ BUILTIN(socket_accept) {
   /* Fails for Unix sockets, which don't delay anything. */
   int yes = 1;
   setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes);
+  /* So that one whose computer went to sleep or lost its network is noticed
+   * in the end, instead of holding a descriptor for ever. */
+  setsockopt(client, SOL_SOCKET, SO_KEEPALIVE, &yes, sizeof yes);
+#ifdef OTIUM_FREESTANDING
+  /* There are few descriptors here, and two hours is the usual wait. */
+  int idle = 30, interval = 10, tries = 3;
+  setsockopt(client, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
+  setsockopt(client, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof interval);
+  setsockopt(client, IPPROTO_TCP, TCP_KEEPCNT, &tries, sizeof tries);
+#endif
   return ot_int(client);
 }
 

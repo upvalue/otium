@@ -165,6 +165,12 @@ def over_tcp(t):
             raise Failure(f'{wrong[:20]!r} was accepted as the token')
         bad.close()
     t.check(good.request('eval', code='(+ 1 2)')['value'] == '3', 'eval with the token')
+    silent = socket.create_connection(('127.0.0.1', port), 10)
+    try:
+        t.check(silent.recv(1) == b'', 'a client that never sends the token is dropped')
+    except ConnectionResetError:
+        pass
+    silent.close()
     source = t.scratch/'sent.ot'
     source.write_text('(ns app.sent)\n(def value 7)\n(* value 6)\n')
     result = subprocess.run([ROOT/'tools/otium-dev', 'load', '--socket', address, source],

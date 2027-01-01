@@ -42,6 +42,9 @@
 
 (def- FRAME_LIMIT (* 4 1024 1024))
 
+;; How long a client has to send the token, in milliseconds.
+(def- TOKEN_TIME 5000)
+
 (def- TOKEN_LIMIT 256)
 
 (def- (drop-client! c)
@@ -147,9 +150,13 @@
                                         :input (make-bytevector 8192 0)
                                         :used 0
                                         :sent 0
+                                        :since (%clock)
                                         :untrusted (and %token #t)}
                                        %clients))
                            (accept))))
+                     (for-each (fn (c)
+                                 (when (and (c :untrusted) (> (- (%clock) (c :since)) TOKEN_TIME)) (drop-client! c)))
+                               %clients)
                      (apply append (map receive-from! %clients))))
 
 (def (%transport-fds)

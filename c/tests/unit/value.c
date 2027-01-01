@@ -10,7 +10,7 @@ static void check(intptr_t n) {
 }
 
 static void arithmetic(intptr_t a, intptr_t b) {
-  const intptr_t low = INTPTR_MIN / 2, high = INTPTR_MAX / 2;
+  const intptr_t low = OTI_IMMEDIATE_MIN, high = OTI_IMMEDIATE_MAX;
   volatile ot_value left = ot_int(a), right = ot_int(b);
   ot_value out;
   bool add_ok = !(b > 0 ? a > high - b : b < 0 && a < low - b);
@@ -41,8 +41,8 @@ TEST(integers_round_trip) {
 }
 
 TEST(arithmetic_at_range_edges) {
-  const intptr_t edges[] = {INTPTR_MIN / 2,     INTPTR_MIN / 2 + 1, -2, -1, 0, 1, 2,
-                            INTPTR_MAX / 2 - 1, INTPTR_MAX / 2};
+  const intptr_t edges[] = {OTI_IMMEDIATE_MIN,     OTI_IMMEDIATE_MIN + 1, -2, -1, 0, 1, 2,
+                            OTI_IMMEDIATE_MAX - 1, OTI_IMMEDIATE_MAX};
   for (size_t i = 0; i < sizeof(edges) / sizeof(edges[0]); i++)
     for (size_t j = 0; j < sizeof(edges) / sizeof(edges[0]); j++) arithmetic(edges[i], edges[j]);
 }
@@ -54,7 +54,7 @@ TEST(random_integers_and_arithmetic) {
     random ^= random << 13;
     random ^= random >> 7;
     random ^= random << 17;
-    intptr_t n = (intptr_t)(random & ((uintptr_t)INTPTR_MAX / 2));
+    intptr_t n = (intptr_t)(random & ((uintptr_t)OTI_IMMEDIATE_MAX));
     check(n);
     check(-n);
     intptr_t operand = (random & 1) ? n : -n;

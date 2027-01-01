@@ -208,8 +208,10 @@ add_test_setup('vm', env: vm_env, exclude_suites: ['native', 'gpu', 'bench'])
 test_kwargs = {'workdir': source_root, 'env': test_env}
 
 # Compiled checks.
-test('unit', unit_tests, suite: 'c', timeout: 300,
-  depends: ffi_fixtures + ffi_extra, kwargs: test_kwargs)
+foreach suite : unit_suites + ['value-portable']
+  test('unit ' + suite, unit_tests, args: suite.replace('-', '_') + '/', suite: 'c',
+    timeout: 300, depends: ffi_fixtures + ffi_extra, kwargs: test_kwargs)
+endforeach
 if ui
   test('ui text', ui_text_checks, suite: 'native', kwargs: test_kwargs)
 endif

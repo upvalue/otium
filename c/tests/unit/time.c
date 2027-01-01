@@ -31,8 +31,8 @@ TEST(clocks_match_host_clocks) {
     intptr_t before = jiffy();
     CHECK(ot_call(rt, "current-jiffy", NULL, 0, &value));
     intptr_t after = jiffy();
-    CHECK(ot_is_int(value));
-    CHECK(before <= ot_to_int(value) && ot_to_int(value) <= after);
+    CHECK(oti_is_integer(value));
+    CHECK(before <= oti_integer_value(value) && oti_integer_value(value) <= after);
     double start = second();
     CHECK(ot_call(rt, "current-second", NULL, 0, &value));
     double end = second(), actual;

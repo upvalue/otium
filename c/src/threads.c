@@ -165,6 +165,7 @@ struct oti_threads {
   /* When fds were last polled, in real time: with runnable threads they are
    * polled at most once a millisecond, not at every switch. */
   uint64_t last_poll;
+  unsigned unpolled; /* Switches since then under the test scheduler. */
   /* Whether any thread may have a watchdog deadline, to skip the scan. */
   bool watchdogs;
   /* Keywords the scheduler compares and returns, interned once at setup. */
@@ -1041,8 +1042,13 @@ static oti_thread* schedule(ot_state* rt) {
   }
   for (;;) {
     expire(rt);
-    if (!ts->fd_waiters || !ts->run.head || ts->test || now(NULL) - ts->last_poll >= 1000000u)
+    /* The test scheduler counts switches, not time, so a seed always polls at
+     * the same ones. Polling at each took most of a run with short slices. */
+    if (!ts->fd_waiters || !ts->run.head ||
+        (ts->test ? ++ts->unpolled >= 64 : now(NULL) - ts->last_poll >= 1000000u)) {
+      ts->unpolled = 0;
       poll_fds(rt, 0);
+    }
     oti_thread* next = pick(ts);
     if (next) {
       ts->preempt = 0;

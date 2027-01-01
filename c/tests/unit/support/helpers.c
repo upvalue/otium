@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "helpers.h"
+#include "internal.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -63,7 +64,7 @@ void check_true(ot_state* rt, const char* source) {
 
 void check_int(ot_state* rt, const char* source, intptr_t expected) {
   ot_value result = eval(rt, source);
-  if (result != ot_int(expected))
+  if (!oti_is_integer(result) || oti_integer_value(result) != expected)
     test_fail(__FILE__, __LINE__, "%s\n  expected %ld, got %s", source, (long)expected,
               printed(rt, result));
 }

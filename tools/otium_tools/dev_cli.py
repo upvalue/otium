@@ -74,7 +74,7 @@ def show_thread(thread):
 
 def pick(args):
     if args.socket:
-        return Path(args.socket)
+        return args.socket if args.socket.startswith('tcp:') else Path(args.socket)
     if args.pid:
         return dev.DIRECTORY / ('%d.sock' % args.pid)
     found = dev.servers()
@@ -154,7 +154,7 @@ def run(args):
 
     path = pick(args)
     try:
-        connection = dev.Connection(path, args.timeout or None)
+        connection = dev.Connection(path, args.timeout or None, os.environ.get('OTIUM_DEV_TOKEN'))
     except FileNotFoundError:
         raise Exit(NO_SERVER, 'no development server at %s' % path)
     except ConnectionRefusedError:
@@ -197,7 +197,13 @@ def command(args, connection):
         status = OK
         for name in args.paths:
             path = str(Path(name).resolve())
-            response = connection.request('load', on_event=paused, path=path, max_chars=args.max_chars)
+            if connection.remote:
+                # The server can't read this computer's files.
+                response = connection.request('eval', on_event=paused, path=path, ns='user',
+                                              code=Path(path).read_text(encoding='utf-8'),
+                                              max_chars=args.max_chars)
+            else:
+                response = connection.request('load', on_event=paused, path=path, max_chars=args.max_chars)
             if 'id' not in response:
                 return report_pause(response)
             if not args.raw and len(args.paths) > 1:
@@ -252,7 +258,7 @@ def command(args, connection):
 def parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--pid', type=int, help='Server process id.')
-    common.add_argument('--socket', help='Server socket path.')
+    common.add_argument('--socket', help='Server socket path, or tcp:HOST:PORT with the token in OTIUM_DEV_TOKEN.')
     common.add_argument('--timeout', type=float, default=10,
                         help='Seconds to wait for a response; 0 waits forever (default: 10).')
     common.add_argument('--raw', action='store_true', help='Print responses as received data.')

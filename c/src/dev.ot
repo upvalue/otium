@@ -24,7 +24,9 @@
 ;; UTF-8 text after its length in four bytes, the highest first. A client is
 ;; {:id :fd :input :used :output :sent}, where the first used bytes of input
 ;; have arrived, and output, when there is any, has gone out up to sent. A
-;; client that sends a bad frame, or falls too far behind, is dropped.
+;; client that sends a bad frame, or falls too far behind, is dropped. When
+;; there is a token, a client's first frame has to be that, and it is
+;; :untrusted and gets nothing until then.
 (defonce %listener nil)
 
 ;; The socket file, and what tells it from another put in its place.
@@ -32,11 +34,15 @@
 
 (defonce %listener-id nil)
 
+(defonce %token nil)
+
 (defonce %clients '())
 
 (defonce %last-client 0)
 
 (def- FRAME_LIMIT (* 4 1024 1024))
+
+(def- TOKEN_LIMIT 256)
 
 (def- (drop-client! c)
   (socket/%close (c :fd))
@@ -66,7 +72,7 @@
 (def (%send id text)
   "Send text to the client numbered id, or to every client when it is 0."
   (thread/atomically (for ((c :in %clients))
-                       (when (or (= id 0) (= id (c :id)))
+                       (when (and (or (= id 0) (= id (c :id))) (not (c :untrusted)))
                          (let ((new (text-frame text))
                                (output (if (c :output)
                                            (bytevector-append (bytevector-copy (c :output) (c :sent)) new)
@@ -81,7 +87,10 @@
   "The text of a frame, or #f when it isn't UTF-8 or has a NUL."
   (let loop ((i start))
     (cond
-      ((= i end) (try (utf8->string bytes start end) (catch _ #f)))
+      ((= i end)
+       (try
+         (utf8->string bytes start end)
+         (catch _ #f)))
       ((= (get bytes i) 0) #f)
       (else (loop (+ i 1))))))
 
@@ -100,17 +109,22 @@
                          (get input (+ at 3)))))
             (end (+ start size)))
         (cond
-          ((> size FRAME_LIMIT) #f)
-          ((< used end)
-           (bytevector-copy! input 0 input at used)
-           (put! c :used (- used at))
-           (reverse texts))
-          (else (let ((text (frame-text input start end))) (and text (loop end (cons text texts))))))))))
+          ((> size
+              (if (c :untrusted)
+                  TOKEN_LIMIT
+                  FRAME_LIMIT))
+           #f)
+          ((< used end) (bytevector-copy! input 0 input at used) (put! c :used (- used at)) (reverse texts))
+          (else (let ((text (frame-text input start end)))
+                  (cond
+                    ((not text) #f)
+                    ((not (c :untrusted)) (loop end (cons text texts)))
+                    ((equal? text %token) (put! c :untrusted nil) (loop end texts))
+                    (else #f)))))))))
 
 (def- (receive-from! c)
   "The requests that have arrived from c."
-  (when (= (c :used) (length (c :input)))
-    (put! c :input (bytevector-append (c :input) (make-bytevector (c :used) 0))))
+  (when (= (c :used) (length (c :input))) (put! c :input (bytevector-append (c :input) (make-bytevector (c :used) 0))))
   (let ((n (socket/%receive! (c :fd) (c :input) (c :used) (length (c :input))))
         (texts (cond
                  ((nil? n) '())
@@ -122,16 +136,21 @@
 (def (%requests)
   "What has arrived from clients, each (client text). Also sends them what is waiting."
   (%flush-output!)
-  (thread/atomically
-    (for-each transmit! %clients)
-    (let accept ()
-      (let ((fd (socket/%accept %listener)))
-        (when (and fd (>= fd 0))
-          (set! %last-client (+ %last-client 1))
-          (set! %clients
-                (cons {:id %last-client :fd fd :input (make-bytevector 8192 0) :used 0 :sent 0} %clients))
-          (accept))))
-    (apply append (map receive-from! %clients))))
+  (thread/atomically (for-each transmit! %clients)
+                     (let accept ()
+                       (let ((fd (socket/%accept %listener)))
+                         (when (and fd (>= fd 0))
+                           (set! %last-client (+ %last-client 1))
+                           (set! %clients
+                                 (cons {:id %last-client
+                                        :fd fd
+                                        :input (make-bytevector 8192 0)
+                                        :used 0
+                                        :sent 0
+                                        :untrusted (and %token #t)}
+                                       %clients))
+                           (accept))))
+                     (apply append (map receive-from! %clients))))
 
 (def (%transport-fds)
   "The sockets to wait on, as %wait-fds takes them."
@@ -144,19 +163,36 @@
                  1)))
     fds))
 
-(def (%open path)
-  "Listen on a socket at path. #f if that fails."
-  (let ((fd (socket/%listen-unix path)))
+(def- (tcp-address path)
+  "The host and port in tcp:HOST:PORT as a list, or #f for the path of a socket file."
+  (and (string-starts-with? path "tcp:")
+       (let ((parts (string-split path ":")))
+         (unless (= (length parts) 3) (error "expected tcp:HOST:PORT" path))
+         (list (parts 1) (parts 2)))))
+
+(def (%open path token)
+  "Listen on a socket file at path, or on tcp:HOST:PORT for clients that know token. #f if that fails."
+  (let ((tcp (tcp-address path))
+        (fd (if tcp
+                (socket/%listen-tcp (car tcp) (cadr tcp))
+                (socket/%listen-unix path))))
     (when (and fd (>= fd 0))
+      (set! %token (and tcp token))
       (set! %listener fd)
-      (set! %listener-path path)
-      (set! %listener-id (socket/%file-id path))
+      (set! %listener-path
+            (if tcp
+                nil
+                path))
+      (set! %listener-id
+            (if tcp
+                nil
+                (socket/%file-id path)))
       #t)))
 
 (def- (close-transport!)
   (for-each drop-client! %clients)
   (socket/%close %listener)
-  (when (eq? (socket/%file-id %listener-path) %listener-id) (delete-file %listener-path)))
+  (when (and %listener-path (eq? (socket/%file-id %listener-path) %listener-id)) (delete-file %listener-path)))
 
 (def- (each-form code f)
   ;; Read one byte at a time so the line count stays at the form being read.
@@ -210,9 +246,9 @@
                     failure)
      :output (get-output-string output)}))
 
-(def (%start! path timeout)
+(def (%start! path timeout &optional (token nil))
   "Open the development socket and copy output printed outside requests to clients."
-  (listen! path timeout)
+  (listen! path timeout token)
   (set! %active #t)
   (let ((original (current-output-port)))
     (set! %output-worker

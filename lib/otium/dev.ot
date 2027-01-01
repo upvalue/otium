@@ -32,12 +32,18 @@
     (unless (%private-directory! directory) (error "cannot use development socket directory" directory))
     (str directory "/" (process/id) ".sock")))
 
-(def (listen! path timeout)
-  "Launcher entry point: select a socket, open it, and set the watchdog."
+(def (listen! path timeout &optional (token nil))
+  "Launcher entry point: select a socket, open it, and set the watchdog. Over
+tcp:HOST:PORT, clients have to send token first, or what OTIUM_DEV_TOKEN is.
+Whoever knows it can run any code here, and nothing is encrypted, so that is
+for a network you trust."
   (let ((path (if (equal? path "")
                   (default-path)
-                  path)))
-    (unless (%open path) (error "cannot listen on socket" path))
+                  path))
+        (token (or token (process/getenv "OTIUM_DEV_TOKEN"))))
+    (when (and (string-starts-with? path "tcp:") (not (and token (>= (string-length token) 8))))
+      (error "a development server on tcp needs a token of at least 8 characters in OTIUM_DEV_TOKEN"))
+    (unless (%open path token) (error "cannot listen on socket" path))
     (set! watchdog timeout)))
 
 (def (%repr value)

@@ -133,6 +133,48 @@ def evaluation(t):
     t.check_in(':ok #f', c.response(9))
 
 
+@test('dev tcp')
+def over_tcp(t):
+    """Over TCP only a client that sends the token first is served, and otium-dev loads its own
+    copy of a file."""
+    token = 'correct-horse'
+    with socket.create_server(('127.0.0.1', 0)) as free:
+        port = free.getsockname()[1]
+    address = f'tcp:127.0.0.1:{port}'
+    environment = {**os.environ, 'OTIUM_DEV_TOKEN': token}
+    process = t.spawn(t.command('--dev=' + address, 'serve'), env=environment)
+    t.defer(process.kill)
+
+    def listening():
+        try:
+            dev.Connection(address, 5, token).close()
+            return True
+        except ConnectionRefusedError:
+            return False
+
+    t.wait(listening, process=process, what='the development port')
+    good = dev.Connection(address, 5, token)
+    for wrong in ('', 'wrong-token', token + 'x', 'x' * 1000):
+        bad = dev.Connection(address, 5, wrong)
+        try:
+            bad.send('eval', code='(println "no")')
+            bad.receive()
+        except (EOFError, ConnectionError):
+            pass
+        else:
+            raise Failure(f'{wrong[:20]!r} was accepted as the token')
+        bad.close()
+    t.check(good.request('eval', code='(+ 1 2)')['value'] == '3', 'eval with the token')
+    source = t.scratch/'sent.ot'
+    source.write_text('(ns app.sent)\n(def value 7)\n(* value 6)\n')
+    result = subprocess.run([ROOT/'tools/otium-dev', 'load', '--socket', address, source],
+                            env=environment,
+                            capture_output=True, text=True, timeout=20)
+    t.check_in('loaded 3 forms', result.stdout + result.stderr)
+    t.check(good.request('eval', ns='app.sent', code='value')['value'] == '7', 'the sent file')
+    good.close()
+
+
 @test('dev interrupt')
 def interrupt(t):
     server = serve(t, watchdog=0)

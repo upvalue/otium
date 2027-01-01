@@ -5,7 +5,7 @@
 #include "internal.h"
 #include <string.h>
 
-#ifdef OTIUM_FREESTANDING
+#if defined(OTIUM_FREESTANDING) && !defined(OTIUM_HOST_SOCKETS)
 /* Without an operating system there are no sockets. */
 BUILTIN(socket_unavailable) {
   return oti_errorf(rt, "%s is not available in this build", self->name) ? OT_NIL : 0;
@@ -20,15 +20,17 @@ BUILTIN(socket_unavailable) {
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <unistd.h>
+#ifndef OTIUM_FREESTANDING
 #include <sys/stat.h>
 #include <sys/un.h>
-#include <unistd.h>
+#endif
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
 
-enum { LISTEN = 1, BACKLOG = 32 };
+enum { LISTENING = 1, BACKLOG = 32 };
 
 /* A string argument as a C string, or NULL after recording an error. */
 static const char* text_argument(ot_state* rt, const oti_builtin_def* self, ot_value v) {
@@ -56,6 +58,10 @@ static int give_up(int fd) {
   return -error;
 }
 
+#ifdef OTIUM_FREESTANDING
+/* A host's sockets, such as lwIP's, have no flags for child processes. */
+static bool prepare(int fd) { return fcntl(fd, F_SETFL, O_NONBLOCK) == 0; }
+#else
 /* /dev/null, for %disconnect. Opened with the first socket, so that closing one
  * needs no descriptor to spare. */
 static int nothing = -1;
@@ -86,6 +92,7 @@ static int remove_stale(const char* path, const struct sockaddr_un* address) {
     return -EADDRINUSE;
   return unlink(path) == 0 ? 0 : -errno;
 }
+#endif
 
 /* A socket listening on or connecting to an address, or -errno. */
 static int open_socket(int family, const struct sockaddr* address, socklen_t size, bool listening) {
@@ -93,7 +100,7 @@ static int open_socket(int family, const struct sockaddr* address, socklen_t siz
   if (fd < 0) return -errno;
   if (!prepare(fd)) return give_up(fd);
   int yes = 1;
-  if (family != AF_UNIX) {
+  if (family == AF_INET || family == AF_INET6) {
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes);
     if (listening) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
   }
@@ -102,14 +109,20 @@ static int open_socket(int family, const struct sockaddr* address, socklen_t siz
       return give_up(fd);
     return fd;
   }
+#ifdef OTIUM_FREESTANDING
+  int bound = bind(fd, address, size);
+#else
   /* Only this user may connect to a socket file. */
   mode_t mask = umask(0077);
   int bound = bind(fd, address, size);
   umask(mask);
+#endif
   if (bound != 0) return give_up(fd);
   if (listen(fd, BACKLOG) != 0) {
     int error = give_up(fd);
+#ifndef OTIUM_FREESTANDING
     if (family == AF_UNIX) unlink(((const struct sockaddr_un*)address)->sun_path);
+#endif
     return error;
   }
   return fd;
@@ -117,6 +130,11 @@ static int open_socket(int family, const struct sockaddr* address, socklen_t siz
 
 static ot_value opened(int fd) { return must_wait(-fd) ? OT_NIL : ot_int(fd); }
 
+#ifdef OTIUM_FREESTANDING
+BUILTIN(socket_unix) {
+  return oti_errorf(rt, "%s is not available in this build", self->name) ? OT_NIL : 0;
+}
+#else
 /* (%listen-unix path) and (%connect-unix path): a descriptor. */
 BUILTIN(socket_unix) {
   const char* path = text_argument(rt, self, rt->stack[first]);
@@ -125,11 +143,12 @@ BUILTIN(socket_unix) {
   if (!*path) return ot_int(-ENOENT);
   if (strlen(path) >= sizeof address.sun_path) return ot_int(-ENAMETOOLONG);
   strcpy(address.sun_path, path);
-  bool listening = self->op == LISTEN;
+  bool listening = self->op == LISTENING;
   int error = listening ? remove_stale(path, &address) : 0;
   if (error) return ot_int(error);
   return opened(open_socket(AF_UNIX, (struct sockaddr*)&address, sizeof address, listening));
 }
+#endif
 
 /* (%listen-tcp host port) and (%connect-tcp host port): a descriptor, or #f
  * when host isn't a numeric address. Looking up a name would wait. */
@@ -143,7 +162,7 @@ BUILTIN(socket_tcp) {
                            .ai_flags = AI_NUMERICHOST | AI_NUMERICSERV},
                   *found;
   if (getaddrinfo(host, port, &hints, &found) != 0) return OT_FALSE;
-  int fd = open_socket(found->ai_family, found->ai_addr, found->ai_addrlen, self->op == LISTEN);
+  int fd = open_socket(found->ai_family, found->ai_addr, found->ai_addrlen, self->op == LISTENING);
   freeaddrinfo(found);
   return opened(fd);
 }
@@ -202,8 +221,13 @@ BUILTIN(socket_close) {
 BUILTIN(socket_disconnect) {
   int fd = -1;
   if (!fd_argument(rt, self, rt->stack[first], &fd)) return 0;
+#ifdef OTIUM_FREESTANDING
+  /* This too makes the socket always ready. */
+  shutdown(fd, SHUT_RDWR);
+#else
   if (dup2(nothing, fd) < 0) return ot_int(-errno);
   fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
   return OT_NIL;
 }
 
@@ -225,10 +249,14 @@ BUILTIN(socket_port) {
 BUILTIN(socket_file_id) {
   const char* path = text_argument(rt, self, rt->stack[first]);
   if (!path) return 0;
+#ifdef OTIUM_FREESTANDING
+  return OT_NIL;
+#else
   struct stat st;
   if (lstat(path, &st) != 0) return OT_NIL;
   uint64_t id = (uint64_t)st.st_ino ^ (uint64_t)st.st_dev << 40;
   return ot_int((intptr_t)(id & INTPTR_MAX / 4));
+#endif
 }
 
 /* (%error-text errno) and (%error-reason errno), which is a keyword. */
@@ -251,9 +279,9 @@ BUILTIN(socket_error) {
 #endif
 
 const oti_builtin_def oti_socket_builtins[] = {
-    SOCKET("%listen-unix", 1, 1, socket_unix, .op = LISTEN),
+    SOCKET("%listen-unix", 1, 1, socket_unix, .op = LISTENING),
     SOCKET("%connect-unix", 1, 1, socket_unix),
-    SOCKET("%listen-tcp", 2, 2, socket_tcp, .op = LISTEN),
+    SOCKET("%listen-tcp", 2, 2, socket_tcp, .op = LISTENING),
     SOCKET("%connect-tcp", 2, 2, socket_tcp),
     SOCKET("%connected", 1, 1, socket_connected),
     SOCKET("%accept", 1, 1, socket_accept),

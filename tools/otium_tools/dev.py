@@ -129,15 +129,23 @@ def encode(value):
 
 
 class Connection:
-    def __init__(self, path, timeout=None):
+    """A connection to a socket file, or to tcp:HOST:PORT, which needs the server's token."""
+    def __init__(self, path, timeout=None, token=None):
         self.path = str(path)
-        self.socket = socket.socket(socket.AF_UNIX)
-        self.socket.settimeout(timeout)
-        try:
-            self.socket.connect(self.path)
-        except OSError:
-            self.socket.close()
-            raise
+        self.remote = self.path.startswith('tcp:')
+        if self.remote:
+            host, port = self.path[4:].rsplit(':', 1)
+            self.socket = socket.create_connection((host.strip('[]'), int(port)), timeout)
+        else:
+            self.socket = socket.socket(socket.AF_UNIX)
+            self.socket.settimeout(timeout)
+            try:
+                self.socket.connect(self.path)
+            except OSError:
+                self.socket.close()
+                raise
+        if self.remote:
+            self.send_text(token or '')
         self.buffer = bytearray()
         self.serial = 0
 
